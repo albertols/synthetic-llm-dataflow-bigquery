@@ -112,6 +112,10 @@ exclude:
   - packages/sdfb-tests/tests/unit/scripts/test_build_full_report.py
   - packages/sdfb-tests/tests/unit/scripts/test_dsg_*.py
   - packages/sdfb-tests/tests/unit/scripts/test_e2e_*.py
+  # The evaluation digest and probes are scripts/e2e/ tooling (personal-GCP
+  # layer), which stays here.
+  - packages/sdfb-tests/tests/unit/scripts/test_evaluation_digest.py
+  - packages/sdfb-tests/tests/unit/scripts/test_evaluation_probes.py
   - packages/sdfb-tests/tests/unit/scripts/test_freetext_crosscheck.py
   # The GUI exporters' tests load scripts/gui/ (the GUI never ships, ADR 0042).
   - packages/sdfb-tests/tests/unit/scripts/test_gui_exporters.py
