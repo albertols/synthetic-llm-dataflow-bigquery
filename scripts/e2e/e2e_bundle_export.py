@@ -119,6 +119,27 @@ def _derive_bundle_name(job_id: str, metrics: dict[str, Any],
   return _derive_timestamp(report)
 
 
+def _unaliased_tables(metrics: dict[str, Any],
+                      mapping: redaction.Mapping) -> list[str]:
+  """Tables named by an evaluation export that this bundle cannot alias.
+
+    An export of `sdfb-eval report --format json` carries a top-level
+    `metrics` list of rows with a `table_name`. The mapping aliases ONE
+    table and its columns: a second table's name and columns would reach
+    `oss/` verbatim, and the leak scan, which only knows registered
+    tokens, would still print clean."""
+  missing: set[str] = set()
+  for obj in metrics.values():
+    rows = obj.get("metrics") if isinstance(obj, dict) else None
+    if not isinstance(rows, list):
+      continue
+    for row in rows:
+      name = row.get("table_name") if isinstance(row, dict) else None
+      if name and name != "__model__" and name not in mapping.identifiers:
+        missing.add(str(name))
+  return sorted(missing)
+
+
 def _parse_labeled(items: list[str], flag: str) -> dict[str, Path]:
   """`label=path` pairs (repeatable CLI flag) → {label: Path}."""
   paths: dict[str, Path] = {}
@@ -157,6 +178,57 @@ def _resolve_history_entry(ap, args, metrics):
                                 redaction.ordered_columns(metrics))
   registry.save(args.history_mappings)
   return entry
+
+
+def _alias_related_tables(registry_path: Path | None, metrics: dict[str, Any],
+                          mapping: redaction.Mapping) -> None:
+  """Alias every table of a relational launch, not only the `gcp` one.
+
+    A relational launch lands several tables in one job, so the bundle
+    carries one artifact per table (`--metrics gcp_<ALIAS>=...`), while
+    `build_mapping` aliases only the `gcp` label's table. The leak scan
+    knows only registered tokens, so sibling names, columns and digests
+    would ship verbatim while it reported clean. No-op without a history
+    registry (ADR 0029), which is what names the siblings."""
+  if not registry_path:
+    return
+  import history_mappings as _hm  # sibling import (path set above)
+
+  registry = _hm.HistoryMappings.load(registry_path)
+  by_fqn = {t["real_fqn"]: t for t in registry.tables if t.get("real_fqn")}
+
+  # 1) Each artifact of a registered table: its registry columns (the first
+  #    registration of a shared column name wins), its identifiers under its
+  #    own alias, and any column the registry has not seen yet.
+  for obj in metrics.values():
+    bq = obj.get("bigquery") if isinstance(obj, dict) else None
+    entry = by_fqn.get((bq or {}).get("source_fqn") or "")
+    if entry is None:
+      continue
+    mapping.preload_columns(entry.get("columns") or {})
+    redaction._collect_identifiers(  # pylint: disable=protected-access
+        obj,
+        bq,
+        mapping,
+        table_alias=entry["alias"])
+    for col in bq.get("columns") or {}:
+      mapping.add_column(col)
+
+  # 2) Every registry entry, artifact or not: siblings with no artifact and
+  #    detached tables of the same model still appear in milestones and
+  #    config snapshots.
+  for real, entry in by_fqn.items():
+    alias = entry.get("alias") or ""
+    parts = redaction._split_fqn(real)  # pylint: disable=protected-access
+    if parts is None:
+      # A dataset, model or organisation name, in any casing prose uses.
+      for variant in (real, real.lower(), real.upper(), real.title()):
+        mapping.add_identifier(variant, alias)
+      continue
+    table = parts[2]
+    mapping.add_identifier(table, alias)
+    mapping.add_identifier(table.lower().replace("_", "-"), alias)
+    mapping.preload_columns(entry.get("columns") or {})
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -246,8 +318,22 @@ def main(argv: list[str] | None = None) -> int:
       preset_columns=history_entry["columns"] if history_entry else None,
       preset_table_alias=history_entry["alias"] if history_entry else None,
   )
+  _alias_related_tables(args.history_mappings, metrics, mapping)
   for text in csv_texts.values():
     _register_csv(mapping, text, redact_values=args.redact_values)
+
+  unaliased = _unaliased_tables(metrics, mapping)
+  if unaliased:
+    names = ", ".join(unaliased)
+    print(
+        f"ERROR: an evaluation export names {len(unaliased)} table(s) this "
+        f"bundle cannot alias ({names}); nothing was written. "
+        "A bundle aliases its own table plus the tables registered in "
+        "--history-mappings: register them there, or for a multi-table "
+        "evaluation use scripts/e2e/evaluation_digest.py, whose oss/ twin "
+        "is aliased for every table.",
+        file=sys.stderr)
+    return 1
 
   base = args.out_root / _derive_bundle_name(args.job_id, metrics, args.report)
   real_dir, oss_dir = base / "real", base / "oss"

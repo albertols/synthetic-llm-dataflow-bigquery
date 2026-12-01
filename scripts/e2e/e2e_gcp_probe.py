@@ -46,6 +46,7 @@ Usage:
         --job-id 2026-07-06_10_51_43-12540741799631893815 \
         --job-id 2026-07-07_02_16_54-16825996369190239543 \
         --out output/e2e_gcp_metrics.json
+        # --bq-workers 8    (concurrent per-column BigQuery probes; 1 = serial)
 """
 
 # Heavy or optional dependencies are imported lazily, where they are used.
@@ -60,6 +61,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import shlex
 import sys
 from typing import Any
 
@@ -91,6 +93,10 @@ _DEFAULT_MILESTONES: list[tuple[str, str]] = [
 # distinct name. Legacy wording regexes above remain as fallback for jobs
 # that predate the instrumented image.
 _SDFB_MILESTONE_RE = re.compile(r"SDFB_MILESTONE name=(?P<name>[a-z0-9_]+)")
+# Key-batch milestones, fields and all (one line each), for the ledger.
+_BATCH_MILESTONE_RE = re.compile(
+    r"SDFB_MILESTONE name=(?P<name>batch_start|batch_done)(?P<fields>(?: .*)?)$"
+)
 
 _DATAFLOW_BASE = "https://dataflow.googleapis.com/v1b3"
 _LOGGING_URL = "https://logging.googleapis.com/v2/entries:list"
@@ -172,17 +178,41 @@ def _quote(fqn: str) -> str:
   return "`" + fqn + "`"
 
 
-def bq_cross_validation(client, source_fqn: str, landing_fqn: str, *,
-                        pk_columns: list[str]) -> dict[str, Any]:
+def _membership_exprs(col: str, same_type: bool) -> tuple[str, str]:
+  """(landing_expr, source_expr) for a source-membership test on `col`.
+
+    Same type on both sides compares natively. A type mismatch (source
+    STRING, landing DATE) cannot run `IN` at all, so both sides compare as
+    `SAFE_CAST(... AS STRING)`; a value that does not cast becomes NULL and
+    never counts as copied.
+    """
+  if same_type:
+    return col, col
+  cast = f"SAFE_CAST({col} AS STRING)"
+  return cast, cast
+
+
+def bq_cross_validation(client,
+                        source_fqn: str,
+                        landing_fqn: str,
+                        *,
+                        pk_columns: list[str],
+                        workers: int = 8) -> dict[str, Any]:
   """Per-column repetition / singularity / sparsity + memorization copy-ratio,
-    computed in-warehouse (no row download) and generic across schemas."""
+    computed in-warehouse (no row download) and generic across schemas.
+
+    Columns are probed concurrently (`workers` threads; 1 = serial): a wide
+    table runs about four queries per column, which serially took an hour.
+    A failed memorization query (a BQ limit on a large source) keeps the
+    column's marginals and records `memorization_error` instead of killing
+    the probe."""
   cols = _columns(client, landing_fqn)
-  src_cols = {c["name"] for c in _columns(client, source_fqn)}
+  src_types = {c["name"]: c["type"] for c in _columns(client, source_fqn)}
+  src_cols = set(src_types)
   src_n = _scalar(client, f"SELECT COUNT(*) FROM {_quote(source_fqn)}")
   lnd_n = _scalar(client, f"SELECT COUNT(*) FROM {_quote(landing_fqn)}")
 
-  per_col: dict[str, Any] = {}
-  for c in cols:
+  def _probe_column(c: dict[str, str]) -> dict[str, Any]:
     name = c["name"]
     col = f"`{name}`"
     is_numeric = c["type"] in {
@@ -218,6 +248,8 @@ def bq_cross_validation(client, source_fqn: str, landing_fqn: str, *,
         "is_constant": (agg["distinct_n"] or 0) <= 1,  # singularity
         "is_pk": name in pk_columns,
     }
+    if name not in src_cols:
+      return entry
     # Memorization: fraction of landing values that also exist in source.
     # Sentinel-aware (2026-07-23 b1_rag run): "0001-01-01"/"9999-12-31"
     # null-substitutes are re-injected at observed frequency BY DESIGN
@@ -228,55 +260,75 @@ def bq_cross_validation(client, source_fqn: str, landing_fqn: str, *,
     # domain-size artifact, not per-row memorization (see
     # `memorization_flags`). SAFE_CAST: BYTES columns must not kill the
     # probe on invalid UTF-8.
-    if name in src_cols:
-      sentinel_re = r"'^(0001|9999)-'"
-      day_re = r"'^[0-9]{4}-[0-9]{2}-[0-9]{2}$'"
-      in_src = f"{col} IN (SELECT DISTINCT {col} FROM {_quote(source_fqn)})"
-      mem = _row(
-          client,
-          f"""
-                SELECT
-                  COUNTIF({in_src}) AS copied,
-                  COUNTIF(REGEXP_CONTAINS(
-                      SAFE_CAST({col} AS STRING), {sentinel_re})) AS sentinel_n,
-                  COUNTIF({in_src} AND NOT IFNULL(REGEXP_CONTAINS(
-                      SAFE_CAST({col} AS STRING), {sentinel_re}), FALSE))
-                    AS copied_nonsentinel,
-                  COUNTIF(REGEXP_CONTAINS(
-                      SAFE_CAST({col} AS STRING), {day_re})) AS day_shaped_n
-                FROM {_quote(landing_fqn)}
-                """,
-      )
-      src_agg = _row(
-          client,
-          f"""
-                SELECT
-                  COUNT(DISTINCT {col}) AS distinct_n,
-                  COUNTIF(TRIM(SAFE_CAST({col} AS STRING)) = '') AS empty_n
-                FROM {_quote(source_fqn)}
-                """,
-      )
-      src_distinct = src_agg["distinct_n"]
-      entry["source_empty_fraction"] = _ratio(src_agg["empty_n"], src_n)
-      entry["source_distinct_ratio"] = _ratio(src_distinct, src_n)
-      copied = mem["copied"]
-      sentinel_n = mem["sentinel_n"] or 0
-      non_null = n - (agg["null_n"] or 0)
-      entry["source_distinct"] = src_distinct
-      entry["copy_ratio"] = _ratio(copied, n)  # memorization
-      entry["novelty_ratio"] = _ratio((n - (copied or 0)), n)
-      entry["sentinel_fraction"] = _ratio(sentinel_n, n)
-      entry["copy_ratio_nonsentinel"] = _ratio(mem["copied_nonsentinel"],
-                                               n - sentinel_n)
-      sub = _row(
-          client,
-          _substantive_copy_sql(_quote(landing_fqn), _quote(source_fqn), col),
-      )
-      entry["copy_ratio_substantive"] = _ratio(sub["copied_substantive"],
-                                               sub["substantive_n"])
-      entry["temporal_day_granularity"] = bool(
-          non_null > 0 and (mem["day_shaped_n"] or 0) >= 0.99 * non_null)
-    per_col[name] = entry
+    same_type = src_types[name] == c["type"]
+    if not same_type:
+      entry["source_type"] = src_types[name]
+    try:
+      _memorization(entry, col, same_type, n, agg["null_n"] or 0)
+    except Exception as exc:  # pylint: disable=broad-exception-caught
+      # Any BQ failure (a CPU-seconds-per-byte limit on a large source)
+      # loses this column's memorization only; the marginals stand.
+      entry["memorization_error"] = f"{type(exc).__name__}: {str(exc)[:300]}"
+    return entry
+
+  def _memorization(entry: dict[str, Any], col: str, same_type: bool, n: int,
+                    null_n: int) -> None:
+    sentinel_re = r"'^(0001|9999)-'"
+    day_re = r"'^[0-9]{4}-[0-9]{2}-[0-9]{2}$'"
+    landing_expr, source_expr = _membership_exprs(col, same_type)
+    in_src = (f"{landing_expr} IN (SELECT DISTINCT {source_expr} "
+              f"FROM {_quote(source_fqn)})")
+    mem = _row(
+        client,
+        f"""
+              SELECT
+                COUNTIF({in_src}) AS copied,
+                COUNTIF(REGEXP_CONTAINS(
+                    SAFE_CAST({col} AS STRING), {sentinel_re})) AS sentinel_n,
+                COUNTIF({in_src} AND NOT IFNULL(REGEXP_CONTAINS(
+                    SAFE_CAST({col} AS STRING), {sentinel_re}), FALSE))
+                  AS copied_nonsentinel,
+                COUNTIF(REGEXP_CONTAINS(
+                    SAFE_CAST({col} AS STRING), {day_re})) AS day_shaped_n
+              FROM {_quote(landing_fqn)}
+              """,
+    )
+    src_agg = _row(
+        client,
+        f"""
+              SELECT
+                COUNT(DISTINCT {col}) AS distinct_n,
+                COUNTIF(TRIM(SAFE_CAST({col} AS STRING)) = '') AS empty_n
+              FROM {_quote(source_fqn)}
+              """,
+    )
+    src_distinct = src_agg["distinct_n"]
+    entry["source_empty_fraction"] = _ratio(src_agg["empty_n"], src_n)
+    entry["source_distinct_ratio"] = _ratio(src_distinct, src_n)
+    copied = mem["copied"]
+    sentinel_n = mem["sentinel_n"] or 0
+    non_null = n - null_n
+    entry["source_distinct"] = src_distinct
+    entry["copy_ratio"] = _ratio(copied, n)  # memorization
+    entry["novelty_ratio"] = _ratio((n - (copied or 0)), n)
+    entry["sentinel_fraction"] = _ratio(sentinel_n, n)
+    entry["copy_ratio_nonsentinel"] = _ratio(mem["copied_nonsentinel"],
+                                             n - sentinel_n)
+    sub = _row(
+        client,
+        _substantive_copy_sql(
+            _quote(landing_fqn), _quote(source_fqn), col, same_type=same_type),
+    )
+    entry["copy_ratio_substantive"] = _ratio(sub["copied_substantive"],
+                                             sub["substantive_n"])
+    entry["temporal_day_granularity"] = bool(
+        non_null > 0 and (mem["day_shaped_n"] or 0) >= 0.99 * non_null)
+
+  from concurrent.futures import ThreadPoolExecutor
+
+  with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+    entries = list(pool.map(_probe_column, cols))
+  per_col = {c["name"]: entry for c, entry in zip(cols, entries, strict=True)}
 
   return {
       "source_fqn": source_fqn,
@@ -432,22 +484,28 @@ _MEM_COPY_RATIO_THRESHOLD = 0.3
 _MEM_KANON_MIN_COUNT = 10
 
 
-def _substantive_copy_sql(landing_q: str, source_q: str, col: str) -> str:
+def _substantive_copy_sql(landing_q: str,
+                          source_q: str,
+                          col: str,
+                          same_type: bool = True) -> str:
   """SQL for the substantive copy count: landing values that are non-NULL,
     non-trimmed-empty, non-date-sentinel AND equal a RARE source value.
 
     Empty strings are re-emitted at observed frequency by design (empty
     parity — the 2026-08-07 A_TABLE R1 read 62.8% "copies" on a 62.4%-empty
     column from exactly this artifact), and frequent source values are
-    k-anonymous enum mass; neither is memorization.
+    k-anonymous enum mass; neither is memorization. A source/landing type
+    mismatch compares both sides as STRING (`_membership_exprs`), so the
+    rare-value subquery groups by position (the expression may be a cast).
     """
   sentinel_re = r"'^(0001|9999)-'"
+  landing_expr, source_expr = _membership_exprs(col, same_type)
   substantive = (f"{col} IS NOT NULL "
                  f"AND TRIM(SAFE_CAST({col} AS STRING)) != '' "
                  f"AND NOT IFNULL(REGEXP_CONTAINS("
                  f"SAFE_CAST({col} AS STRING), {sentinel_re}), FALSE)")
-  in_rare_src = (f"{col} IN (SELECT {col} FROM {source_q} "
-                 f"GROUP BY {col} HAVING COUNT(*) < {_MEM_KANON_MIN_COUNT})")
+  in_rare_src = (f"{landing_expr} IN (SELECT {source_expr} FROM {source_q} "
+                 f"GROUP BY 1 HAVING COUNT(*) < {_MEM_KANON_MIN_COUNT})")
   return f"""
         SELECT
           COUNTIF({substantive} AND {in_rare_src}) AS copied_substantive,
@@ -886,6 +944,7 @@ def _worker_log_milestones(
   scanned = 0
   stall_max = 0.0
   packages: dict[str, str] = {}
+  batch_events: list[dict[str, str]] = []
   for _ in range(15):  # bounded paging
     if token:
       body["pageToken"] = token
@@ -900,6 +959,7 @@ def _worker_log_milestones(
       if sm2:
         found.setdefault(f"sdfb.{sm2.group('name')}", ts)
       _note_pool_ladder(pool_ladder, pool_col_rx, text, ts)
+      batch_events.extend(_batch_events(text))
       for label, rx in compiled:
         if label not in found and rx.search(text):
           found[label] = ts
@@ -926,6 +986,115 @@ def _worker_log_milestones(
           round(stall_max, 1) if stall_max else None,
       "worker_packages":
           packages,
+      "batch_ledger":
+          _batch_ledger(batch_events),
+      # Paging stopped with entries left: every count above is partial.
+      "truncated":
+          bool(token),
+  }
+
+
+def _batch_events(text: str) -> list[dict[str, str]]:
+  """``batch_start`` / ``batch_done`` milestones in one log entry, as
+    field dicts (``name`` included) — a standalone twin of
+    ``sdfb_core.observability.parse_milestone``."""
+  out = []
+  for line in text.splitlines():
+    m = _BATCH_MILESTONE_RE.search(line)
+    if not m:
+      continue
+    event = {"name": m.group("name")}
+    try:
+      tokens = shlex.split(m.group("fields"))
+    except ValueError:  # a truncated payload: keep what the name says
+      tokens = []
+    for tok in tokens:
+      if "=" in tok:
+        k, v = tok.split("=", 1)
+        event[k] = v
+    out.append(event)
+  return out
+
+
+def _int_field(event: dict[str, str], key: str) -> int:
+  try:
+    return int(event.get(key, 0))
+  except ValueError:
+    return 0
+
+
+def _batch_ledger(events: list[dict[str, str]]) -> dict[str, dict[str, Any]]:
+  """Per table: batches, re-executed batches, unfinished attempts, and
+    keys/rows counted once per batch next to the raw sums.
+
+    A Dataflow re-execution (lease expiry, control-plane errors) re-runs
+    a fused stage and logs its batches again — the 2026-11 b2 run logged
+    13.49M keys against a 10M-key parent while landing exact counts. A
+    batch is identified by ``keys_digest`` (its key set, stable when a
+    regroup moves the ``batch_id``) and, on images before that field, by
+    ``batch_id``; it is re-executed when its digest or its batch_id was
+    started under more than one ``attempt`` (pre-``attempt`` logs: more
+    than one ``batch_start``). An attempt is unfinished when it has a
+    ``batch_start`` and no ``batch_done``. ``*_once`` counts one
+    completed attempt per batch; a regroup that changed the key set too
+    stays two batches."""
+  per_table: dict[str, list[dict[str, str]]] = {}
+  for event in events:
+    per_table.setdefault(event.get("table") or "(untagged)", []).append(event)
+  return {t: _table_ledger(evs) for t, evs in sorted(per_table.items())}
+
+
+def _table_ledger(events: list[dict[str, str]]) -> dict[str, Any]:
+  attempts_by_id: dict[str, set[str]] = {}
+  attempts_by_digest: dict[str, set[str]] = {}
+  open_starts: dict[tuple[str, str], int] = {}
+  done_by_batch: dict[str, dict[str, str]] = {}
+  batch_ids_by_batch: dict[str, set[str]] = {}
+  raw = {"keys_started_raw": 0, "keys_done_raw": 0, "rows_raw": 0}
+  for i, event in enumerate(events):
+    bid = event.get("batch_id", "")
+    digest = event.get("keys_digest")
+    batch = f"d:{digest}" if digest else f"b:{bid}"
+    batch_ids_by_batch.setdefault(batch, set()).add(bid)
+    attempt = event.get("attempt")
+    slot = (bid, attempt or "")
+    if event["name"] == "batch_start":
+      raw["keys_started_raw"] += _int_field(event, "keys")
+      # No attempt field: every start line is its own attempt.
+      token = attempt or f"line{i}"
+      attempts_by_id.setdefault(bid, set()).add(token)
+      if digest:
+        attempts_by_digest.setdefault(digest, set()).add(token)
+      open_starts[slot] = open_starts.get(slot, 0) + 1
+    else:
+      raw["keys_done_raw"] += _int_field(event, "keys")
+      raw["rows_raw"] += _int_field(event, "rows")
+      done_by_batch[batch] = event  # one completed attempt per batch
+      if open_starts.get(slot, 0) > 0:
+        open_starts[slot] -= 1
+
+  def _reexecuted(batch: str) -> bool:
+    if batch.startswith("d:") and len(attempts_by_digest.get(batch[2:],
+                                                             ())) > 1:
+      return True
+    return any(
+        len(attempts_by_id.get(bid, ())) > 1
+        for bid in batch_ids_by_batch[batch])
+
+  return {
+      "batches":
+          len(batch_ids_by_batch),
+      "reexecuted_batches":
+          sum(1 for b in batch_ids_by_batch if _reexecuted(b)),
+      "unfinished_attempts":
+          sum(open_starts.values()),
+      **raw,
+      "keys_once":
+          sum(_int_field(e, "keys") for e in done_by_batch.values()),
+      "rows_once":
+          sum(_int_field(e, "rows") for e in done_by_batch.values()),
+      "dedupe_by":
+          "keys_digest" if attempts_by_digest else "batch_id",
   }
 
 
@@ -1059,6 +1228,12 @@ def main(argv: list[str] | None = None) -> int:
       default="",
       help="optional 'label=regex;label=regex' overrides for log mining",
   )
+  ap.add_argument(
+      "--bq-workers",
+      type=int,
+      default=8,
+      help="concurrent per-column BigQuery probes (1 = serial)",
+  )
   ap.add_argument("--out", required=True)
   args = ap.parse_args(argv)
 
@@ -1083,7 +1258,11 @@ def main(argv: list[str] | None = None) -> int:
           identity,
       "bigquery":
           bq_cross_validation(
-              client, args.source_fqn, args.landing_fqn, pk_columns=pk_columns),
+              client,
+              args.source_fqn,
+              args.landing_fqn,
+              pk_columns=pk_columns,
+              workers=args.bq_workers),
       "quality":
           bq_quality(client, args.quality_dataset, args.run_ids),
       "dataflow":
