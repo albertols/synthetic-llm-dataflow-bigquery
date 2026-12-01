@@ -36,7 +36,7 @@ import subprocess
 from collections.abc import Mapping
 from pathlib import Path
 
-GENERATOR_VERSION_BASE = "0.6.1"
+GENERATOR_VERSION_BASE = "0.7.0"
 
 BUILD_COMMIT_ENV = "SDFB_BUILD_COMMIT"
 BUILD_BRANCH_ENV = "SDFB_BUILD_BRANCH"
