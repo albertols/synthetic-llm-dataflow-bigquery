@@ -13,8 +13,8 @@
 #  limitations under the License.
 """Pytest config + shared fixtures.
 
-Design: docs/DESIGN.md §6 Throughput
-(ADR 0034).
+Design: docs/DESIGN.md §3 Serving; §6 Throughput
+(ADR 0034, 0047).
 """
 
 # Test module: pytest fixtures and white-box access are intentional.
@@ -24,6 +24,31 @@ from __future__ import annotations
 
 import pytest
 from sdfb_tests.fixtures import load_ddl, load_reference
+
+# ---------------------------------------------------------------------------
+# Opt-in markers: tests that need one machine's local stack (ADR 0047).
+# ---------------------------------------------------------------------------
+
+# A test carrying one of these runs only when `-m` names the marker, e.g.
+# `pytest -m "local_llm or emulator"`. The documented default selection
+# (`-m "not gpu and not gcp"`) names neither, so it stays green in CI and on
+# a machine with no server, no weights and no emulators.
+OPT_IN_MARKERS = ("local_llm", "emulator")
+
+
+def pytest_collection_modifyitems(config, items):
+  """Skip opt-in tests whose marker the `-m` expression does not name."""
+  expression = config.getoption("markexpr") or ""
+  for item in items:
+    unnamed = [
+        m for m in OPT_IN_MARKERS
+        if item.get_closest_marker(m) and m not in expression
+    ]
+    if unnamed:
+      names = " and ".join(unnamed)
+      item.add_marker(
+          pytest.mark.skip(reason=f"opt-in: run with -m naming {names}"))
+
 
 # ---------------------------------------------------------------------------
 # Process-global state isolation.

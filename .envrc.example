@@ -33,6 +33,16 @@
 # export TRANSFORMERS_OFFLINE=1
 
 # -----------------------------------------------------------------------------
+# Apple Silicon local stack (ADR 0047) — BigQuery and GCS emulators.
+# `scripts/local/run_local.py` and the `emulator` tests set these themselves;
+# uncomment only to point ad-hoc `google-cloud-*` code in this shell at the
+# emulators. Never set them on a machine that should reach real GCP.
+# -----------------------------------------------------------------------------
+# export BIGQUERY_EMULATOR_HOST="http://127.0.0.1:9050"
+# export STORAGE_EMULATOR_HOST="http://127.0.0.1:4443"
+# export GOOGLE_CLOUD_PROJECT="sdfb-local"
+
+# -----------------------------------------------------------------------------
 # Python — keep buffered output off so logs appear in real time.
 # -----------------------------------------------------------------------------
 export PYTHONUNBUFFERED=1

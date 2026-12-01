@@ -120,6 +120,10 @@ exclude:
   # The GUI exporters' tests load scripts/gui/ (the GUI never ships, ADR 0042).
   - packages/sdfb-tests/tests/unit/scripts/test_gui_exporters.py
   - packages/sdfb-tests/tests/unit/scripts/test_history_mappings.py
+  # The local stack's tests load scripts/local/ (Apple Silicon development
+  # only, ADR 0047; the client and its unit test do ship).
+  - packages/sdfb-tests/tests/unit/scripts/test_local_stack.py
+  - packages/sdfb-tests/tests/integration/test_local_stack.py
   - packages/sdfb-tests/tests/unit/scripts/test_make_release_*.py
   - packages/sdfb-tests/tests/unit/scripts/test_redact*.py
   - packages/sdfb-tests/tests/unit/scripts/test_redaction.py
