@@ -228,10 +228,10 @@ def test_a_flag_after_the_separator_overrides_the_launcher_defaults():
   ])
   argv = run_local.build_argv(args, passthrough)
   assert "--client_type=vllm_local" in argv
-  resolved, _beam = launcher.parse_args(argv)
+  resolved = launcher.parse_args(argv)[0]
   assert resolved.client_type == "fake"
   # Without the override, the local client and the repo-relative weights.
-  resolved, _beam = launcher.parse_args(run_local.build_argv(args, []))
+  resolved = launcher.parse_args(run_local.build_argv(args, []))[0]
   assert resolved.client_type == "vllm_local"
   assert resolved.model_uri == run_local.DEFAULT_MODEL
   assert not Path(resolved.model_uri).is_absolute()
