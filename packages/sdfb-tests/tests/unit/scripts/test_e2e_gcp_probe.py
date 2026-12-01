@@ -849,3 +849,188 @@ def test_substantive_sql_excludes_empty_and_frequent_source_values(
   flat = " ".join(sql.split())
   assert "HAVING COUNT(*) <" in flat
   assert "TRIM(" in flat
+
+
+# --------------------------------------------------------------------------
+# bq_cross_validation: concurrent column probes, source/landing type
+# mismatch, per-column error isolation.
+# --------------------------------------------------------------------------
+class _XvRow(dict):
+  """A BigQuery Row stand-in: name access, `keys()`, and index 0."""
+
+  def __getitem__(self, key):
+    if isinstance(key, int):
+      return list(self.values())[key]
+    return super().__getitem__(key)
+
+
+class _XvClient:
+  """Answers each per-column query by its shape; raises on the memorization
+    query of every column named in `fail_mem`."""
+
+  def __init__(self, fail_mem: frozenset[str] = frozenset()):
+    self.fail_mem = fail_mem
+    self.sqls: list[str] = []
+
+  def query(self, sql, job_config=None):
+    self.sqls.append(sql)
+    col = next(iter(re.findall(r"`(c_[a-z]+)`", sql)), "")
+    if "SELECT COUNT(*) FROM" in sql:
+      row = _XvRow(n=100)
+    elif "copied_substantive" in sql:
+      row = _XvRow(copied_substantive=1, substantive_n=50)
+    elif "AS copied," in sql:
+      if col in self.fail_mem:
+        raise RuntimeError("Query exceeded resource limits " + "x" * 400)
+      row = _XvRow(
+          copied=10, sentinel_n=0, copied_nonsentinel=10, day_shaped_n=0)
+    elif "APPROX_TOP_COUNT" in sql:
+      row = _XvRow(
+          n=100,
+          distinct_n=len(col) * 7,
+          null_n=0,
+          empty_n=0,
+          zero_n=0,
+          top_count=3)
+    else:  # the source-side distinct/empty aggregate
+      row = _XvRow(distinct_n=40, empty_n=0)
+    return _FakeQueryJob([row])
+
+
+def _patch_schemas(monkeypatch, probe_module, landing, source):
+  schemas = {"p.d.landing": landing, "p.d.source": source}
+  monkeypatch.setattr(probe_module, "_columns",
+                      lambda client, fqn: schemas[fqn])
+
+
+def test_membership_exprs_native_on_same_type_cast_on_mismatch(probe_module):
+  assert probe_module._membership_exprs("`c`", True) == ("`c`", "`c`")
+  assert probe_module._membership_exprs("`c`",
+                                        False) == ("SAFE_CAST(`c` AS STRING)",
+                                                   "SAFE_CAST(`c` AS STRING)")
+
+
+def test_substantive_sql_casts_and_groups_by_position_on_mismatch(probe_module):
+  sql = probe_module._substantive_copy_sql(
+      "`p.d.landing`", "`p.d.source`", "`c`", same_type=False)
+  flat = " ".join(sql.split())
+  assert "SAFE_CAST(`c` AS STRING) IN (SELECT SAFE_CAST(`c` AS STRING)" in flat
+  assert "GROUP BY 1" in flat
+
+
+def test_cross_validation_type_mismatch_casts_and_records_source_type(
+    probe_module, monkeypatch):
+  _patch_schemas(
+      monkeypatch,
+      probe_module,
+      landing=[{
+          "name": "c_day",
+          "type": "DATE"
+      }],
+      source=[{
+          "name": "c_day",
+          "type": "STRING"
+      }])
+  client = _XvClient()
+  out = probe_module.bq_cross_validation(
+      client, "p.d.source", "p.d.landing", pk_columns=[])
+  entry = out["columns"]["c_day"]
+  assert entry["source_type"] == "STRING"
+  assert entry["copy_ratio"] == 0.1
+  mem_sql = next(s for s in client.sqls if "AS copied," in s)
+  assert "SAFE_CAST(`c_day` AS STRING) IN (SELECT DISTINCT" in mem_sql
+
+
+def test_cross_validation_same_type_compares_natively(probe_module,
+                                                      monkeypatch):
+  _patch_schemas(
+      monkeypatch,
+      probe_module,
+      landing=[{
+          "name": "c_id",
+          "type": "INT64"
+      }],
+      source=[{
+          "name": "c_id",
+          "type": "INT64"
+      }])
+  client = _XvClient()
+  out = probe_module.bq_cross_validation(
+      client, "p.d.source", "p.d.landing", pk_columns=[])
+  assert "source_type" not in out["columns"]["c_id"]
+  mem_sql = next(s for s in client.sqls if "AS copied," in s)
+  assert "`c_id` IN (SELECT DISTINCT `c_id` FROM" in mem_sql
+
+
+def test_cross_validation_memorization_failure_keeps_marginals(
+    probe_module, monkeypatch):
+  cols = [{
+      "name": "c_big",
+      "type": "STRING"
+  }, {
+      "name": "c_ok",
+      "type": "STRING"
+  }]
+  _patch_schemas(monkeypatch, probe_module, landing=cols, source=cols)
+  out = probe_module.bq_cross_validation(
+      _XvClient(frozenset({"c_big"})),
+      "p.d.source",
+      "p.d.landing",
+      pk_columns=[])
+  big, ok = out["columns"]["c_big"], out["columns"]["c_ok"]
+  assert big["memorization_error"].startswith("RuntimeError: Query exceeded")
+  assert len(big["memorization_error"]) == len("RuntimeError: ") + 300
+  assert big["top_value_share"] == 0.03 and big["is_constant"] is False
+  assert "copy_ratio" not in big
+  assert "memorization_error" not in ok and ok["copy_ratio"] == 0.1
+
+
+def test_cross_validation_landing_only_column_skips_memorization(
+    probe_module, monkeypatch):
+  _patch_schemas(
+      monkeypatch,
+      probe_module,
+      landing=[{
+          "name": "c_new",
+          "type": "STRING"
+      }],
+      source=[])
+  client = _XvClient()
+  out = probe_module.bq_cross_validation(
+      client, "p.d.source", "p.d.landing", pk_columns=[])
+  assert out["columns"]["c_new"]["in_source_schema"] is False
+  assert "copy_ratio" not in out["columns"]["c_new"]
+  assert not any("AS copied," in s for s in client.sqls)
+
+
+def test_cross_validation_parallel_matches_serial_in_column_order(
+    probe_module, monkeypatch):
+  names = ["c_zeta", "c_alpha", "c_mid", "c_b", "c_omega", "c_kappa"]
+  cols = [{"name": n, "type": "STRING"} for n in names]
+  _patch_schemas(monkeypatch, probe_module, landing=cols, source=cols)
+  serial = probe_module.bq_cross_validation(
+      _XvClient(), "p.d.source", "p.d.landing", pk_columns=[], workers=1)
+  parallel = probe_module.bq_cross_validation(
+      _XvClient(), "p.d.source", "p.d.landing", pk_columns=[], workers=8)
+  assert list(parallel["columns"]) == names
+  assert parallel == serial
+
+
+def test_main_accepts_bq_workers_flag(probe_module, monkeypatch, tmp_path):
+  seen = {}
+
+  def fake_xv(client, source_fqn, landing_fqn, *, pk_columns, workers=8):
+    seen["workers"] = workers
+    return {}
+
+  monkeypatch.setattr(probe_module, "preflight_adc", lambda p: (None, ""))
+  monkeypatch.setattr(probe_module, "_whoami", lambda s: "someone")
+  monkeypatch.setattr(probe_module, "_bq_client", lambda p: None)
+  monkeypatch.setattr(probe_module, "bq_cross_validation", fake_xv)
+  monkeypatch.setattr(probe_module, "bq_quality", lambda *a: {})
+  rc = probe_module.main([
+      "--project", "p", "--source-fqn", "p.d.source", "--landing-fqn",
+      "p.d.landing", "--bq-workers", "3", "--out",
+      str(tmp_path / "out.json")
+  ])
+  assert rc == 0 and seen["workers"] == 3

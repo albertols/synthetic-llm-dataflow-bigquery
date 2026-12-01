@@ -75,6 +75,11 @@ class Mapping:
     self.values: dict[str, str] = {}  # exact data-value replacements
     self._col_n = 0
     self._val_n = 0
+    # Bumped on every column registration; with the dict's identity and
+    # size it keys the embedded-column regex cache.
+    self._col_version = 0
+    self._embedded_key: tuple[int, int, int] | None = None
+    self._embedded_re: re.Pattern[str] | None = None
 
   # -- registration ------------------------------------------------------
   def add_identifier(self, real: str | None, placeholder: str) -> None:
@@ -88,10 +93,12 @@ class Mapping:
     for real, alias in preset.items():
       if real and real not in self.columns:
         self.columns[real] = alias
+        self._col_version += 1
 
   def add_column(self, real: str, *, role: str | None = None) -> None:
     if not real or real in self.columns:
       return
+    self._col_version += 1
     if role == "pk":
       n = sum(1 for v in self.columns.values() if v.startswith("PK_COL"))
       self.columns[real] = "PK_COL" if n == 0 else f"PK_COL_{n + 1}"
@@ -125,7 +132,28 @@ class Mapping:
     for real, placeholder in self._ident_pairs():
       if real in s:
         s = s.replace(real, placeholder)
-    return _EMAIL_RE.sub(_EMAIL_PLACEHOLDER, s)
+    s = _EMAIL_RE.sub(_EMAIL_PLACEHOLDER, s)
+    return self._redact_embedded_columns(s)
+
+  def _redact_embedded_columns(self, s: str) -> str:
+    """Whole-word replace column names embedded in a longer string.
+
+        The exact-match lookup in `redact_scalar` never sees a column inside
+        a milestone (`cols=A,B`) or a config snapshot stored as one JSON
+        string; a relational bundle leaked every key column that way. Names
+        are matched longest first so `ID_EXT` wins over `ID`, and only at
+        identifier boundaries so `ID` never touches `USER_ID`."""
+    key = (id(self.columns), len(self.columns), self._col_version)
+    if self._embedded_key != key:
+      names = sorted((c for c in self.columns if c), key=len, reverse=True)
+      alternation = "|".join(re.escape(c) for c in names)
+      self._embedded_re = re.compile(
+          rf"(?<![A-Za-z0-9_])({alternation})(?![A-Za-z0-9_])"
+      ) if names else None
+      self._embedded_key = key
+    if self._embedded_re is None:
+      return s
+    return self._embedded_re.sub(lambda m: self.columns[m.group(1)], s)
 
   def redact_json(self, obj: Any) -> Any:
     if isinstance(obj, dict):

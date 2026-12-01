@@ -211,3 +211,56 @@ def test_redact_text_scrubs_network_tags_from_experiments():
   )
   assert "corp-net-a" not in out and "corp-egress-b" not in out
   assert "NETWORK_TAG_1" in out and "NETWORK_TAG_2" in out
+
+
+# --------------------------------------------------------------------------
+# Column names embedded in longer strings (milestones, JSON-string configs)
+# --------------------------------------------------------------------------
+def _key_mapping():
+  m = red.Mapping()
+  m.add_column("ID", role="pk")
+  m.add_column("ID_EXT")
+  m.add_column("NAME")
+  m.add_column("USER_ID")
+  return m
+
+
+def test_embedded_columns_in_milestone_are_aliased():
+  m = _key_mapping()
+  out = m.redact_scalar("SDFB_MILESTONE fk_resolved cols=ID,NAME")
+  assert out == "SDFB_MILESTONE fk_resolved cols=PK_COL,COL_002"
+
+
+def test_embedded_columns_in_json_string_config_are_aliased():
+  m = _key_mapping()
+  snapshot = '{"pk_cols": ["ID"], "fk": {"USER_ID": "ID_EXT"}}'
+  out = m.redact_json({"config_snapshot": snapshot})["config_snapshot"]
+  for real in ("\"ID\"", "USER_ID", "ID_EXT", "NAME"):
+    assert real not in out
+  assert out == '{"pk_cols": ["PK_COL"], "fk": {"COL_003": "COL_001"}}'
+
+
+def test_embedded_columns_leave_substrings_alone():
+  m = red.Mapping()
+  m.add_column("ID")
+  assert m.redact_scalar("GRID USER_ID IDX ID2") == "GRID USER_ID IDX ID2"
+  assert m.redact_scalar("key ID.") == "key COL_001."
+
+
+def test_embedded_columns_prefer_the_longest_name():
+  m = red.Mapping()
+  m.add_column("ID")
+  m.add_column("ID_EXT")
+  assert m.redact_scalar("join ID_EXT on ID") == "join COL_002 on COL_001"
+
+
+def test_embedded_column_regex_rebuilds_on_a_same_size_rename():
+  m = red.Mapping()
+  m.add_column("OLD_NAME")
+  assert m.redact_scalar("x OLD_NAME") == "x COL_001"
+  m.columns = {"NEW_NAME": "COL_001"}  # same size, different key
+  assert m.redact_scalar("x NEW_NAME") == "x COL_001"
+
+
+def test_embedded_columns_noop_without_columns():
+  assert red.Mapping().redact_scalar("cols=A,B") == "cols=A,B"

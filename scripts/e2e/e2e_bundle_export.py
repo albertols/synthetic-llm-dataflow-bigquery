@@ -180,6 +180,57 @@ def _resolve_history_entry(ap, args, metrics):
   return entry
 
 
+def _alias_related_tables(registry_path: Path | None, metrics: dict[str, Any],
+                          mapping: redaction.Mapping) -> None:
+  """Alias every table of a relational launch, not only the `gcp` one.
+
+    A relational launch lands several tables in one job, so the bundle
+    carries one artifact per table (`--metrics gcp_<ALIAS>=...`), while
+    `build_mapping` aliases only the `gcp` label's table. The leak scan
+    knows only registered tokens, so sibling names, columns and digests
+    would ship verbatim while it reported clean. No-op without a history
+    registry (ADR 0029), which is what names the siblings."""
+  if not registry_path:
+    return
+  import history_mappings as _hm  # sibling import (path set above)
+
+  registry = _hm.HistoryMappings.load(registry_path)
+  by_fqn = {t["real_fqn"]: t for t in registry.tables if t.get("real_fqn")}
+
+  # 1) Each artifact of a registered table: its registry columns (the first
+  #    registration of a shared column name wins), its identifiers under its
+  #    own alias, and any column the registry has not seen yet.
+  for obj in metrics.values():
+    bq = obj.get("bigquery") if isinstance(obj, dict) else None
+    entry = by_fqn.get((bq or {}).get("source_fqn") or "")
+    if entry is None:
+      continue
+    mapping.preload_columns(entry.get("columns") or {})
+    redaction._collect_identifiers(  # pylint: disable=protected-access
+        obj,
+        bq,
+        mapping,
+        table_alias=entry["alias"])
+    for col in bq.get("columns") or {}:
+      mapping.add_column(col)
+
+  # 2) Every registry entry, artifact or not: siblings with no artifact and
+  #    detached tables of the same model still appear in milestones and
+  #    config snapshots.
+  for real, entry in by_fqn.items():
+    alias = entry.get("alias") or ""
+    parts = redaction._split_fqn(real)  # pylint: disable=protected-access
+    if parts is None:
+      # A dataset, model or organisation name, in any casing prose uses.
+      for variant in (real, real.lower(), real.upper(), real.title()):
+        mapping.add_identifier(variant, alias)
+      continue
+    table = parts[2]
+    mapping.add_identifier(table, alias)
+    mapping.add_identifier(table.lower().replace("_", "-"), alias)
+    mapping.preload_columns(entry.get("columns") or {})
+
+
 def main(argv: list[str] | None = None) -> int:
   ap = argparse.ArgumentParser(description=__doc__)
   ap.add_argument(
@@ -267,6 +318,7 @@ def main(argv: list[str] | None = None) -> int:
       preset_columns=history_entry["columns"] if history_entry else None,
       preset_table_alias=history_entry["alias"] if history_entry else None,
   )
+  _alias_related_tables(args.history_mappings, metrics, mapping)
   for text in csv_texts.values():
     _register_csv(mapping, text, redact_values=args.redact_values)
 
@@ -276,9 +328,10 @@ def main(argv: list[str] | None = None) -> int:
     print(
         f"ERROR: an evaluation export names {len(unaliased)} table(s) this "
         f"bundle cannot alias ({names}); nothing was written. "
-        "A bundle aliases one table: for a multi-table evaluation use "
-        "scripts/e2e/evaluation_digest.py, whose oss/ twin is aliased for "
-        "every table.",
+        "A bundle aliases its own table plus the tables registered in "
+        "--history-mappings: register them there, or for a multi-table "
+        "evaluation use scripts/e2e/evaluation_digest.py, whose oss/ twin "
+        "is aliased for every table.",
         file=sys.stderr)
     return 1
 
