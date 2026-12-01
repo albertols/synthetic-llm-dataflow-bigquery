@@ -243,6 +243,12 @@ export const ADRS: readonly AdrRef[] = [
     title: "A driving tuple is a candidate key of its owner",
     file: "0046-driving-key-candidate-keys.md",
   },
+  {
+    number: "0047",
+    section: 3,
+    title: "A local Apple Silicon stack: the production client over vllm-metal, BigQuery and GCS emulators",
+    file: "0047-local-macos-inference-and-emulators.md",
+  },
 ];
 
 const BY_NUMBER = new Map(ADRS.map((adr) => [adr.number, adr]));

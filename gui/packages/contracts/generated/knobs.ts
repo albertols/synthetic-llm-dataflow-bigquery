@@ -1362,12 +1362,15 @@ export const knobs: KnobsFile = {
       "choices": [
         "vllm",
         "mlx",
-        "fake"
+        "fake",
+        "vllm_local"
       ],
-      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:411",
+      "comment": "vllm_local (ADR 0047) is the Apple Silicon development client; the Flex template's own parameter check does not accept it.",
+      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:413",
       "source_token": "client_type",
       "related_adrs": [
-        "0014"
+        "0014",
+        "0047"
       ],
       "docs": []
     },
@@ -1395,7 +1398,7 @@ export const knobs: KnobsFile = {
       ],
       "help": "vLLM --dtype. Unset (the default) derives it from --gpu: t4 -> float16, l4 -> bfloat16; a value given here wins. auto = checkpoint dtype (bf16 for Gemma/Qwen). float16 is REQUIRED on T4 for fp16-safe bf16 checkpoints (Qwen); refused for gemma-family models (fp16 Gemma emits empty output)",
       "comment": "None = derived from gpu (DTYPE_OF_GPU); an explicit value wins.",
-      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:414",
+      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:416",
       "source_token": "vllm_dtype",
       "related_adrs": [
         "0014"
@@ -1420,7 +1423,7 @@ export const knobs: KnobsFile = {
       "composer_param": "vllm_max_model_len",
       "flex_param": "vllm_max_model_len",
       "help": "vLLM --max-model-len cap. Without it vLLM sizes the KV cache for the checkpoint's NATIVE context (Qwen3-2507: 262K → 36GiB KV, kills the T4 EngineCore at startup). 8192 fits every registry model/GPU pairing and dwarfs the synthesis prompts. Empty = no cap (native context).",
-      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:415",
+      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:417",
       "source_token": "vllm_max_model_len",
       "related_adrs": [],
       "docs": []
@@ -1448,7 +1451,7 @@ export const knobs: KnobsFile = {
         "fixed"
       ],
       "help": "auto (default) = a fleet sized by --initial_workers stays that size (THROUGHPUT_BASED with min = max = that size, so it also drains to 0 at the end), otherwise Dataflow's THROUGHPUT_BASED. fixed = same pin, and --initial_workers is required. throughput = always let Dataflow scale (the 2026-09-07/08 multi runs lost ~4 min per job to mid-job scale-downs between the parent and child stages, ADR 0034 D9).",
-      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:416",
+      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:418",
       "source_token": "autoscaling",
       "related_adrs": [
         "0034"
@@ -1473,7 +1476,7 @@ export const knobs: KnobsFile = {
       "composer_param": "initial_workers",
       "flex_param": "initial_workers",
       "help": "Initial Dataflow worker count (ADR 0034). Empty = Dataflow's own default: the 2026-08-29 R6 pair started on 2 workers and autoscaled to 4 only ~4 min into the first generate stage, so C_TABLE ran 8 min at a quarter of its steady-state rate. A scale run starts at its max_num_workers. Pinned from the launcher like disk_size_gb; an explicit Beam --num_workers on the launch wins.",
-      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:417",
+      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:419",
       "source_token": "initial_workers",
       "related_adrs": [
         "0034"
@@ -1504,7 +1507,7 @@ export const knobs: KnobsFile = {
       ],
       "help": "The workers' GPU profile (default l4). The Composer DAG picks the worker machine from it; the launcher derives --vllm_dtype from it when that is unset (ADR 0043).",
       "comment": "The launch's GPU, worker topology and launcher VM: the Composer DAG turns them into the Flex launch's machine, experiments and launcher machine type; the launcher derives vllm_dtype from gpu and records all three.",
-      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:422",
+      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:424",
       "source_token": "gpu",
       "related_adrs": [
         "0043"
@@ -1533,7 +1536,7 @@ export const knobs: KnobsFile = {
         "single"
       ],
       "help": "Worker SDK-container topology of a vLLM launch (default multi, ADR 0034). The Composer DAG turns it into the launch's experiments; a direct launch passes Beam's experiments itself, and this value is only recorded.",
-      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:423",
+      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:425",
       "source_token": "sdk_containers",
       "related_adrs": [
         "0034"
@@ -1558,7 +1561,7 @@ export const knobs: KnobsFile = {
       "composer_param": "launcher_machine_type",
       "flex_param": "launcher_machine_type",
       "help": "Machine type of the Flex Template launcher VM (default e2-standard-8). The Composer DAG launches with it; a direct launch only records it.",
-      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:424",
+      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:426",
       "source_token": "launcher_machine_type",
       "related_adrs": [],
       "docs": []
@@ -2144,7 +2147,7 @@ export const knobs: KnobsFile = {
       "flex_param": "model_uri",
       "required": true,
       "help": "gs://<bucket>/synthetic/models/<family>/<model>/<version>/",
-      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:412",
+      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:414",
       "source_token": "model_uri",
       "related_adrs": [],
       "docs": []
@@ -3880,7 +3883,7 @@ export const knobs: KnobsFile = {
     }
   ],
   "exported_from": {
-    "commit": "ebd3eb9aa02f0edbca906ba232f2d26bb450b389",
+    "commit": "2fde13ee5df747880208615b03f6dd012e9f8e48",
     "dirty": []
   }
 };
