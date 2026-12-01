@@ -2,6 +2,8 @@
 
 Fast iteration loop on the M4 against a **real** LLM, no Dataflow time, no GPU image. See [ADR 0010](adr/0010-m4-local-smoke-mlx.md) for why MLX (not vLLM) on Apple Silicon.
 
+> **Prefer the local stack for integration work** ([ADR 0047](adr/0047-local-macos-inference-and-emulators.md), [`MAC_SETUP_FROM_SCRATCH.md`](../MAC_SETUP_FROM_SCRATCH.md) §11). The MLX client on this page runs the model in-process with **no guided decoding** and its own request path; the local stack runs the production `VLLMModelClient` against a vllm-metal server (guided JSON, `n` choices, the same parse) and lands rows in a BigQuery emulator. This page stays valid for a quick prompt check.
+
 ## TL;DR
 
 ```bash

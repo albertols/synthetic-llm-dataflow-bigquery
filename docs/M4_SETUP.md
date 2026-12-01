@@ -82,11 +82,13 @@ If you ever see `ModuleNotFoundError: No module named 'sdfb_core'` after a sync,
 Optional extras for M4 work:
 
 ```bash
-uv sync --group dev --extra embedding --extra library   # RAG (§7) / library (§6) dev
+uv sync --all-packages --group dev --extra embedding --extra library   # RAG (§7) / library (§6) dev
 uv sync --package sdfb-beam --extra mlx                  # real-LLM smoke (see M4_LOCAL_SMOKE.md)
 ```
 
 **Do NOT install `--extra gpu` on the M4.** vLLM is CUDA-only and the `[gpu]` extra is marked `sys_platform == 'linux'`, so it's a no-op here by design — vLLM only ever runs inside the Dataflow container ([ADR 0010](adr/0010-m4-local-smoke-mlx.md)). On the M4 you exercise the LLM path through MLX, never vLLM. The `[gpu]` extra is resolved only when the linux GPU image is built (`docker/Dockerfile`).
+
+Since [ADR 0047](adr/0047-local-macos-inference-and-emulators.md) a Mac can also run the **production client** against a local server: vllm-metal, the vLLM project's Metal backend, installed outside this project's Python, plus BigQuery and GCS emulators. That is the local stack — setup and daily commands in [`MAC_SETUP_FROM_SCRATCH.md`](../MAC_SETUP_FROM_SCRATCH.md) §11.
 
 ### 4. Sanity check — the laptop test suite must pass on the M4
 

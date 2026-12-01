@@ -9,6 +9,12 @@ Measured numbers behind these releases live in [`docs/releases/`](docs/releases/
 ## [Unreleased]
 
 ### 🚀 Added
+- **A local stack for Apple Silicon** ([ADR 0047](docs/adr/0047-local-macos-inference-and-emulators.md), setup in [`MAC_SETUP_FROM_SCRATCH.md`](MAC_SETUP_FROM_SCRATCH.md) §11): the pipeline runs end to end on a Mac with a real LLM and no GCP project. Development only; nothing a Dataflow deployment uses changes.
+- `--client_type=vllm_local` (`serving.client_type: vllm_local`): `VLLMLocalModelClient`, the production `VLLMModelClient` with only the server command replaced (`vllm serve` from [vllm-metal](https://github.com/vllm-project/vllm-metal), installed outside the project's Python). The request, guided JSON, strict parse, reuse probe and teardown are inherited. It serves a local directory, starts the server offline, and refuses a `gs://` URI; the Flex template's parameter check does not accept the value.
+- `scripts/local/`: `bootstrap_macos.sh` (Colima, vllm-metal, the `local` extra, `--weights`), `stack.sh up|status|down` (BigQuery and GCS emulators, pinned in `compose.yaml`, seeded from the test fixtures), `run_local.py` (the unchanged launcher on `FnApiRunner` against the emulators) and `emulator_shims.py` (loopback-only redirection of the Google and Beam clients, with the BigQuery client's retries capped).
+- `sdfb-beam[local]`: the `openai` client on darwin/arm64 (the server is not a project dependency). The Linux image resolves the same 287 packages as before.
+- Opt-in pytest markers `local_llm` and `emulator`: their tests run only when `-m` names them (`pytest -m "local_llm or emulator"`), so `pytest -m "not gpu and not gcp"` is unchanged on every machine.
+- [`config/generator.local.example.yaml`](config/generator.local.example.yaml): the local stack's config file.
 
 ### 🔧 Changed
 
@@ -19,6 +25,8 @@ Measured numbers behind these releases live in [`docs/releases/`](docs/releases/
 ### 🗑️ Removed
 
 ### 📗 Docs
+- [vllm-metal vs vllm-mlx](docs/designs/2026-12-01-local-llm-server-bakeoff.md): the two Apple Silicon servers measured against this project's production request, with the harness to reproduce it (`scripts/local/bakeoff_servers.py`).
+- [`MAC_SETUP_FROM_SCRATCH.md`](MAC_SETUP_FROM_SCRATCH.md) is tracked and gains §11, the local stack. The extras commands there and in `docs/M4_SETUP.md` now name the workspace (`uv sync --all-packages --group dev --extra …`): the form without `--all-packages` fails on this virtual workspace.
 
 ## [v0.7.0] — 2026-12-01
 
