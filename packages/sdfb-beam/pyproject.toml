@@ -73,6 +73,14 @@ mlx = [
     "mlx>=0.18.0; sys_platform == 'darwin' and platform_machine == 'arm64'",
     "mlx-lm>=0.18.0; sys_platform == 'darwin' and platform_machine == 'arm64'",
 ]
+# Apple Silicon local stack (ADR 0047): `VLLMLocalModelClient` talks to a
+# local OpenAI-compatible server through the same `openai` client as
+# production. The server itself lives OUTSIDE this environment (it does not
+# support Python 3.14), so this extra is the client library only. The marker
+# keeps it off linux/amd64: the GPU image never resolves it.
+local = [
+    "openai>=1.40.0; sys_platform == 'darwin' and platform_machine == 'arm64'",
+]
 
 [build-system]
 requires = ["hatchling"]

@@ -25,6 +25,9 @@ Runtime modes:
       --runner=DataflowRunner --client_type=vllm --model_uri=gs://…
   - Local smoke on M4 (MLX backend, see docs/M4_LOCAL_SMOKE.md):
       --runner=DirectRunner --client_type=mlx --model_uri=./models/…
+  - Local stack on Apple Silicon (a local OpenAI-compatible server behind
+    the production client, ADR 0047; launched by scripts/local/run_local.py):
+      --runner=FnApiRunner --client_type=vllm_local --model_uri=models/…
   - Deterministic CI integration test (no real LLM):
       --runner=DirectRunner --client_type=fake
 
@@ -33,10 +36,11 @@ REFs:
   - docs/DEPLOYMENT_PREREQUISITES.md
   - docs/MODEL_LAYOUT.md
 
-Design: docs/DESIGN.md §2 Engines; §4 Relational generation; §5 Fidelity;
-§6 Throughput; §7 Validation and the dead-letter queue; §8 Configuration
+Design: docs/DESIGN.md §2 Engines; §3 Serving; §4 Relational generation;
+§5 Fidelity; §6 Throughput; §7 Validation and the dead-letter queue;
+§8 Configuration
 (ADR 0019, 0022, 0023, 0024, 0027, 0028, 0029, 0030, 0031, 0032, 0034, 0035,
-0036, 0037, 0038, 0039, 0043, 0044, 0045, 0046).
+0036, 0037, 0038, 0039, 0043, 0044, 0045, 0046, 0047).
 """
 
 # Heavy or optional dependencies are imported lazily, where they are used.
@@ -669,7 +673,7 @@ def parse_args(  # noqa: PLR0915 — one flat list of flags; splitting it hides 
       "--env", help="Environment tier selecting thresholds (dev|uat|prd)")
   p.add_argument(
       "--thresholds_uri", help="gs:// or local path to thresholds.yml")
-  p.add_argument("--client_type", choices=["vllm", "mlx", "fake"])
+  p.add_argument("--client_type", choices=["vllm", "mlx", "fake", "vllm_local"])
   p.add_argument(
       "--vllm_dtype",
       choices=["auto", "float16", "bfloat16"],
@@ -1220,6 +1224,12 @@ def build_model_client(
   if client_type == "mlx":
     from sdfb_beam.handlers.mlx_client import MLXModelClient
     return MLXModelClient(model_uri=model_uri)
+  if client_type == "vllm_local":
+    from sdfb_beam.handlers.vllm_local_client import VLLMLocalModelClient
+    # ADR 0047: the production client over a local Apple Silicon server.
+    # No dtype flag: the local server runs the checkpoint's own precision.
+    return VLLMLocalModelClient(
+        model_uri=model_uri, max_model_len=str(vllm_max_model_len).strip())
   raise ValueError(f"Unknown client_type: {client_type}")
 
 
@@ -1448,7 +1458,8 @@ def _constraint_clauses(schema: TableSchema) -> dict[str, str]:
 
 def resolve_engine_strictness(client_type: str) -> bool:
   """True for real-LLM client types (``vllm`` on Dataflow/L4, ``mlx`` on
-    the M4 DirectRunner) — a failed generation must be loud (strict
+    the M4 DirectRunner, ``vllm_local`` on the Apple Silicon local stack)
+    — a failed generation must be loud (strict
     free-text fallback, BLOCKER gate fails the job), not silently degrade
     into memorized reference data. Only the deterministic ``fake`` client
     (CPU smoke run, produces fake data regardless) stays lenient."""

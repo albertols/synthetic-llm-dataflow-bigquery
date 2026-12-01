@@ -16,6 +16,9 @@ seven deliberate changes `config_parity.DELIBERATE_CHANGES` lists.
 
 The goldens are master's and never edited: each comparison applies the
 table to the golden first.
+
+Design: docs/DESIGN.md §3 Serving
+(ADR 0047).
 """
 from __future__ import annotations
 
@@ -52,6 +55,19 @@ def test_every_deliberate_change_is_the_yaml_default_and_changes_a_golden():
     assert master != now, dotted
   assert cp.master_golden("namespaces") != cp.raw_golden("namespaces")
   assert cp.master_golden("parser") != cp.raw_golden("parser")
+
+
+def test_added_choices_only_extend_a_master_choice_list():
+  """ADR 0047: a value added since master is appended to master's own
+    choices; it replaces none and moves no default."""
+  raw, now = cp.raw_golden("parser"), cp.master_golden("parser")
+  assert set(cp.ADDED_CHOICES) == {"serving.client_type"}
+  for dotted, added in cp.ADDED_CHOICES.items():
+    dest = dotted.split(".", 1)[1]
+    assert dotted not in cp.DELIBERATE_CHANGES
+    assert not set(added) & set(raw[dest]["choices"])
+    assert now[dest]["choices"] == [*raw[dest]["choices"], *added]
+    assert now[dest]["default"] == raw[dest]["default"]
 
 
 def test_the_changes_touch_no_constant_or_pipeline_golden():
