@@ -18,8 +18,6 @@ pin what the subclass is allowed to differ in (the argv, the spawn
 environment) and that nothing else does: the request a local run sends is the
 production client's own `generate_json`. The real server is exercised by the
 `local_llm` tests.
-
-Design: docs/DESIGN.md §3 Serving (ADR 0047).
 """
 
 # Test module: white-box access and fixtures-as-arguments are intentional.

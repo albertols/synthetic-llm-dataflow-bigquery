@@ -36,7 +36,8 @@ Two facts shape it:
 Development only. The Flex template's parameter check does not accept
 `client_type=vllm_local`, so it cannot be launched on Dataflow.
 
-Design: docs/DESIGN.md §3 Serving (ADR 0014, 0047).
+Design: docs/DESIGN.md §3 Serving
+(ADR 0014, 0047).
 """
 
 from __future__ import annotations
