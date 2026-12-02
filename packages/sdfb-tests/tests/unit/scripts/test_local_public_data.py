@@ -273,6 +273,15 @@ def test_fetch_refuses_bytes_that_are_not_the_pinned_object(
     public_data.read(tmp_path)
 
 
+def test_the_command_says_what_to_run_when_nothing_was_downloaded(
+    public_data, tmp_path, monkeypatch, capsys):
+  monkeypatch.setattr(public_data, "CACHE", tmp_path)
+  assert public_data.main(["check"]) == 1
+  captured = capsys.readouterr()
+  assert "public_data.py fetch" in captured.err
+  assert "Traceback" not in captured.err
+
+
 def test_a_table_becomes_a_nullable_bigquery_schema(public_data, tables):
   assert public_data.bigquery_schema(tables["users"]) == [
       {

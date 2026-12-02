@@ -137,6 +137,11 @@ def url(name: str) -> str:
   return f"{SOURCE_URL}/{name}/{name}-000000000000.parquet"
 
 
+def _shown(path: Path) -> str:
+  """`path` as a message shows it: relative to the repository if inside."""
+  return str(path.relative_to(REPO) if path.is_relative_to(REPO) else path)
+
+
 def cache_path(name: str, cache: Path = CACHE) -> Path:
   return cache / f"{name}.parquet"
 
@@ -186,7 +191,7 @@ def read(cache: Path = CACHE) -> Tables:
   """The cached tables, whole."""
   if not cached(cache):
     raise FileNotFoundError(
-        f"no complete thelook_ecommerce copy in {cache}: run "
+        f"no complete thelook_ecommerce copy in {_shown(cache)}: run "
         "`uv run python scripts/local/public_data.py fetch`")
   return {name: pq.read_table(cache_path(name, cache)) for name in SNAPSHOT}
 
@@ -371,15 +376,19 @@ def main(argv: list[str] | None = None) -> int:
       default=DEFAULT_USERS,
       help="users in the subset; 0 keeps every row (default: %(default)s)")
   args = parser.parse_args(sys.argv[1:] if argv is None else argv)
-  if args.command == "fetch":
-    written = fetch()
-    for path in written:
-      print(f"downloaded {path.relative_to(REPO)}")
-    print(f"thelook_ecommerce is in {CACHE.relative_to(REPO)}")
-    return 0
-  tables = closed_subset(read(), args.users or None)
-  print(summary(tables))
-  verify(tables)
+  try:
+    if args.command == "fetch":
+      for path in fetch(CACHE):
+        print(f"downloaded {_shown(path)}")
+      print(f"thelook_ecommerce is in {_shown(CACHE)}")
+      return 0
+    tables = closed_subset(read(CACHE), args.users or None)
+    print(summary(tables))
+    verify(tables)
+  except (FileNotFoundError, SnapshotMismatchError, IntegrityError) as error:
+    # What to do next is in the message; a traceback would bury it.
+    print(error, file=sys.stderr)
+    return 1
   return 0
 
 
