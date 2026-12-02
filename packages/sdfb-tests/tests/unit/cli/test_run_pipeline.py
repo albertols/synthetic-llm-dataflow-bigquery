@@ -149,7 +149,7 @@ def test_parse_args_rejects_unknown_engine_value():
 
 
 def test_build_model_client_fake():
-  """Fake client builds without touching vLLM / MLX imports."""
+  """Fake client builds without touching vLLM imports."""
   c = build_model_client("fake", "ignored")
   assert c is not None
 
@@ -364,15 +364,15 @@ def test_parse_args_seed_defaults_empty():
     "client_type,expected",
     [
         ("vllm", True),
-        ("mlx", True),
+        ("vllm_local", True),
         ("fake", False),
     ],
 )
 def test_resolve_engine_strictness(client_type, expected):
-  """vllm and mlx are real-LLM paths (Dataflow/L4 and M4 DirectRunner
-    respectively) — a failed generation must be loud, not silently
-    degrade into memorized reference data. Only the deterministic fake
-    client (CPU smoke) stays lenient."""
+  """vllm and vllm_local are real-LLM paths (Dataflow/L4 and the Apple
+    Silicon local stack respectively) — a failed generation must be loud,
+    not silently degrade into memorized reference data. Only the
+    deterministic fake client (CPU smoke) stays lenient."""
   assert resolve_engine_strictness(client_type) is expected
 
 

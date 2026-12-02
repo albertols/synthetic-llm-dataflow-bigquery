@@ -16,23 +16,24 @@
 Production (Linux + L4 + CUDA):
   - `vllm_client.py` — vLLM-backed; owns the vLLM server on the worker.
 
-M4 local smoke (Apple Silicon):
-  - `mlx_client.py` — `mlx-lm`-backed (gated by `[mlx]` extra).
+Local stack (Apple Silicon development):
+  - `vllm_local_client.py` — the production client over a local vllm-metal
+    server (gated by the `[local]` extra).
 
 Test / development:
   - `fake_client.py` — deterministic `ModelClient` for CI and DirectRunner.
 
 All three satisfy the `ModelClient` Protocol; engines never know which one
-is in use. See ADR 0006, ADR 0010 and ADR 0014.
+is in use. See ADR 0006, ADR 0014 and ADR 0047.
 
 Design: docs/DESIGN.md §2 Engines; §3 Serving
-(ADR 0006, 0010, 0014).
+(ADR 0006, 0014, 0047).
 """
 
 from sdfb_beam.handlers.fake_client import FakeModelClient
 
-# vllm_client and mlx_client are intentionally NOT imported at package level —
-# they have heavy / platform-specific runtime deps. Import them only at the
-# call site (or via the factory in `sdfb_beam.cli.run_pipeline`).
+# vllm_client and vllm_local_client are intentionally NOT imported at package
+# level — they have heavy / platform-specific runtime deps. Import them only
+# at the call site (or via the factory in `sdfb_beam.cli.run_pipeline`).
 
 __all__ = ["FakeModelClient"]

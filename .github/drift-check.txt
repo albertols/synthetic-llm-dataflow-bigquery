@@ -68,3 +68,13 @@ validation_data_history
 # so a file that still carries it would launch a template named after the
 # literal marker.
 {{EVALUATOR_VERSION}}
+
+# 2026-12-02 — the in-process MLX client is retired (ADR 0047 D7; ADR 0010
+# is superseded). `client_type=vllm_local` replaces it: the client module,
+# its class, its hello-world script and its smoke-test page are gone. ADR
+# 0010 and ADR 0047 name them; the changelog describes them without the names.
+mlx_client
+MLXModelClient
+hello_synthetic_mlx
+M4_LOCAL_SMOKE
+--extra mlx

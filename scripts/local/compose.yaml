@@ -1,0 +1,58 @@
+#  Copyright 2026 The synthetic-llm-dataflow-bigquery Authors
+#
+#  Licensed under the Apache License, Version 2.0 (the "License");
+#  you may not use this file except in compliance with the License.
+#  You may obtain a copy of the License at
+#
+#      https://www.apache.org/licenses/LICENSE-2.0
+#
+#  Unless required by applicable law or agreed to in writing, software
+#  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#  See the License for the specific language governing permissions and
+#  limitations under the License.
+
+# The local stack's two emulators (ADR 0047). Development only: nothing here
+# is part of a deployment, and both services listen on loopback.
+#
+#   scripts/local/stack.sh up      # start, wait until healthy, seed
+#   scripts/local/stack.sh down    # stop and discard every table and object
+#
+# Both keep their state in memory, so `down` is a clean slate. Versions are
+# pinned: an emulator's SQL dialect and job responses change between releases,
+# and the pipeline's load jobs depend on both.
+name: sdfb-local
+
+services:
+  gcs:
+    image: fsouza/fake-gcs-server:1.56.1
+    # `-external-url` is the address a client on the HOST is told to continue
+    # a resumable upload at; the BigQuery emulator reaches the same server as
+    # `gcs:4443` over the compose network.
+    command:
+      - -scheme=http
+      - -port=4443
+      - -backend=memory
+      - -external-url=http://127.0.0.1:4443
+    ports:
+      - "127.0.0.1:4443:4443"
+
+  bigquery:
+    image: ghcr.io/goccy/bigquery-emulator:0.8.1
+    command:
+      - --project=sdfb-local
+      - --log-level=info
+    environment:
+      # Load jobs from, and extract jobs to, `gs://` go to the GCS emulator.
+      STORAGE_EMULATOR_HOST: http://gcs:4443
+      # The emulator is a Go program in a container with no memory limit of
+      # its own, so its collector lets the heap grow until the VM runs out:
+      # measured in a 2 GB VM, the third relational launch was OOM-killed.
+      # With a limit it collects and a dozen fit. It still keeps every query's
+      # result, so memory and response times grow until `stack.sh reset`.
+      GOMEMLIMIT: 1024MiB
+    ports:
+      - "127.0.0.1:9050:9050"   # REST
+      - "127.0.0.1:9060:9060"   # gRPC (Storage Read / Write API)
+    depends_on:
+      - gcs

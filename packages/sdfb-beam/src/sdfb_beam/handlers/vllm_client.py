@@ -1081,8 +1081,8 @@ class VLLMModelClient:
     """Parse guided-decoding output into a dict; None if not a JSON object.
 
         Guided JSON makes the content a bare JSON object, so a strict
-        `json.loads` is enough — no lenient brace-scanning like the MLX path
-        (which has no token-level grammar constraint).
+        `json.loads` is enough: no lenient brace-scanning is needed, as it
+        would be without a token-level grammar constraint.
         """
     if not content:
       return None

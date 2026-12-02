@@ -65,6 +65,10 @@ export const ADRS: Readonly<Record<string, { file: string; title: string }>> = {
   },
   "0043": { file: "0043-generator-config.md", title: "Generator config: a typed model, a catalogue, file wins" },
   "0045": { file: "0045-whole-model-launches.md", title: "Whole-model launches" },
+  "0047": {
+    file: "0047-local-macos-inference-and-emulators.md",
+    title: "A local Apple Silicon stack: the production client over vllm-metal, BigQuery and GCS emulators",
+  },
 };
 
 export const adrLink = (number: string): ConceptLink | null => {

@@ -189,12 +189,21 @@ def _fake_launch(monkeypatch, *extra: str):
     return {}
 
   monkeypatch.setattr(rp, "build_relational_pipeline", capture)
+  # The key is declared, as a launch of this table declares it. Left
+  # undeclared, `customer_id` is sampled from the fixture's ten values, most
+  # of the twenty rows collide, and which of them the per-batch schema check
+  # keeps depends on how the runner bundles the two generation batches: 3
+  # rows when one worker instance takes both, 6 when each has its own. Prism
+  # (what `DirectRunner` resolves to) splits by timing, so two runs of the
+  # same spec could land different rows. With the key synthesized per row,
+  # every bundling lands the same twenty.
   args, beam_argv = rp.parse_args([
       "--reference_table=proj.src.customers",
       "--landing_table=proj.land.customers", "--dlq_table=proj.q.dlq",
       "--num_rows=20", "--run_id=r1",
       "--model_uri=gs://b/synthetic/models/m/v1/", "--client_type=fake",
-      "--seed=7", "--relationships_uri=", "--runner=DirectRunner", *extra
+      "--seed=7", "--relationships_uri=", "--identity_cols=customer_id",
+      "--runner=DirectRunner", *extra
   ])
   registry = RelationshipRegistry()
   plan = rp.plan_launch(["proj.land.customers"], "proj.src.customers", True,
@@ -253,7 +262,10 @@ def test_build_layers_true_without_tables_is_a_noop(tmp_path, monkeypatch):
   assert on_values == off_values
   assert on.reference_rows == off.reference_rows
   rows = _landed(tmp_path / "on", on)
-  assert rows and rows == _landed(tmp_path / "off", off)
+  # Every requested row, so the comparison is of two full outputs and not of
+  # whatever survived a purge.
+  assert len(rows) == 20
+  assert rows == _landed(tmp_path / "off", off)
 
 
 def _param(name: str) -> dict:

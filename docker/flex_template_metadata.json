@@ -191,10 +191,10 @@
     {
       "name": "client_type",
       "label": "Model client type",
-      "helpText": "vllm (production), mlx (M4 local smoke), fake (CI fixture).",
+      "helpText": "vllm (production), fake (CI fixture).",
       "isOptional": true,
       "regexes": [
-        "^(vllm|mlx|fake)$"
+        "^(vllm|fake)$"
       ]
     },
     {

@@ -30,7 +30,7 @@ sdfb_core but `config.defaults`: everything else may import it.
 
 Design: docs/DESIGN.md §3 Serving; §4 Relational generation; §5 Fidelity;
 §8 Configuration
-(ADR 0014, 0028, 0030, 0031, 0033, 0037, 0038, 0043, 0045).
+(ADR 0014, 0028, 0030, 0031, 0033, 0037, 0038, 0043, 0045, 0047).
 """
 from __future__ import annotations
 
@@ -408,7 +408,9 @@ DTYPE_OF_GPU: dict[str, VllmDtype] = {"t4": "float16", "l4": "bfloat16"}
 class ServingSettings(_Section):
   """The model, the vLLM server and the worker fleet."""
   SECTION = "serving"
-  client_type: Literal["vllm", "mlx", "fake"] = _flag()
+  # vllm_local (ADR 0047) is the Apple Silicon development client; the
+  # Flex template's own parameter check does not accept it.
+  client_type: Literal["vllm", "fake", "vllm_local"] = _flag()
   model_uri: str | None = _flag()
   # None = derived from gpu (DTYPE_OF_GPU); an explicit value wins.
   vllm_dtype: VllmDtype | None = _flag()

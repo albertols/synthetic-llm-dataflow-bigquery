@@ -21,10 +21,11 @@ two-table relational launch with fixed seeds.
 
 The goldens are never regenerated. What the branch changes on purpose is one
 table, `DELIBERATE_CHANGES`, which `master_golden` applies to a golden before
-it is compared (ADR 0043).
+it is compared (ADR 0043). A value a flag accepts since master, with its
+default untouched, is listed in `ADDED_CHOICES` instead (ADR 0047).
 
-Design: docs/DESIGN.md §4 Relational generation; §8 Configuration
-(ADR 0043, 0045).
+Design: docs/DESIGN.md §3 Serving; §4 Relational generation; §8 Configuration
+(ADR 0043, 0045, 0047).
 """
 from __future__ import annotations
 
@@ -258,6 +259,20 @@ def _typed(argv: list[str], dest: str) -> bool:
 
 _REQUIRED_PREFIX = "the following arguments are required: "
 
+# Values a flag accepts that master's did not, appended to master's own list
+# and changing no default: dotted key -> the added values. `vllm_local` is
+# the Apple Silicon development client (ADR 0047).
+ADDED_CHOICES: dict[str, tuple[str, ...]] = {
+    "serving.client_type": ("vllm_local",),
+}
+
+# Values master's flag accepted that this one refuses, taken out of master's
+# list and changing no default: dotted key -> the removed values. `mlx` was
+# the in-process Apple Silicon client, retired for `vllm_local` (ADR 0047).
+REMOVED_CHOICES: dict[str, tuple[str, ...]] = {
+    "serving.client_type": ("mlx",),
+}
+
 
 def _not_required_any_more(error: str, dest: str) -> str:
   if not error.startswith(_REQUIRED_PREFIX):
@@ -294,6 +309,12 @@ def _apply_to_parser(golden: dict[str, Any]) -> dict[str, Any]:
     }) if master == ABSENT else golden[dest]
     action["default"] = _resolved(dotted, now)
     action["required"] = False
+  for dotted, removed in REMOVED_CHOICES.items():
+    action = golden[dotted.split(".", 1)[1]]
+    action["choices"] = [c for c in action["choices"] if c not in removed]
+  for dotted, added in ADDED_CHOICES.items():
+    action = golden[dotted.split(".", 1)[1]]
+    action["choices"] = [*action["choices"], *added]
   return golden
 
 

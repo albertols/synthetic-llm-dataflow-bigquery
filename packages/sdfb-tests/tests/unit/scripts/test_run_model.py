@@ -68,9 +68,25 @@ def fixture_argv(tmp_path):
   ]
 
 
+@pytest.fixture(autouse=True)
+def _own_sigint_handler():
+  """Python's own Ctrl-C handler while a test here runs.
+
+  Several of these tests send this process a SIGINT. A Beam job server
+  started by any earlier test leaves its handler on that signal for the rest
+  of the process (`StopOnExitJobServer.start`), so the stop would first shut
+  that server down under the pipeline tests still to come, and only then
+  reach the handler it wrapped."""
+  previous = signal.signal(signal.SIGINT, signal.default_int_handler)
+  yield
+  signal.signal(signal.SIGINT, previous)
+
+
 class _Proc:
-  """A fake launcher process: `wait()` writes Beam's job-created line and
-  returns the batch's code; a hung one blocks until `terminate()`."""
+  """A fake launcher process: it exits when first waited for, writing Beam's
+  job-created line and taking the batch's code; a hung one blocks until
+  `terminate()`. As with a real process, waiting for it again returns the
+  same code and writes nothing more."""
 
   def __init__(self, owner, cmd, stdout, index):
     self.owner = owner
@@ -81,6 +97,14 @@ class _Proc:
     self.terminated = False
     self.killed = False
     self._ended = threading.Event()
+    # `Fleet.stop()` waits for a launcher that its own batch thread is also
+    # waiting for, and that thread closes the log the moment its wait
+    # returns. So the process exits ONCE, under this lock: the second wait
+    # finds it exited and only reads the code. Writing the job line on every
+    # wait put the second write on a closed log whenever a stop arrived
+    # while another launcher was still in `wait()`.
+    self._exit = threading.Lock()
+    self._exited = False
 
   def poll(self):
     return self.returncode
@@ -100,14 +124,17 @@ class _Proc:
       self.owner.arrive()
       self._ended.wait(120)
       return self.returncode
-    time.sleep(self.owner.pause)
-    if self.index not in self.owner.no_id:
-      self.stdout.write(f"INFO Created job with id: [job-{self.index}]\n")
-    for job_id in self.owner.more_ids.get(self.index, ()):
-      self.stdout.write(f"INFO Created job with id: [{job_id}]\n")
-    with self.owner.lock:
-      self.owner.running -= 1
-    self.returncode = self.owner.codes.get(self.index, 0)
+    with self._exit:
+      if not self._exited:
+        self._exited = True
+        time.sleep(self.owner.pause)
+        if self.index not in self.owner.no_id:
+          self.stdout.write(f"INFO Created job with id: [job-{self.index}]\n")
+        for job_id in self.owner.more_ids.get(self.index, ()):
+          self.stdout.write(f"INFO Created job with id: [{job_id}]\n")
+        with self.owner.lock:
+          self.owner.running -= 1
+        self.returncode = self.owner.codes.get(self.index, 0)
     return self.returncode
 
 

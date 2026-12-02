@@ -55,7 +55,6 @@ History note: the 2026-07 engine-fix/E2E-tooling cycle and the 2026-08 fidelity/
 - **Reference snapshot pattern** — cached parquet under `gs://{project}-dataflow/reference/{table}/sample.parquet` as a deterministic alternative to live SELECT.
 - **PII allow-list** — mask / format-template sensitive columns before they touch embeddings or validation reports.
 - **B.2 routing parity** — B.2 through the relational/constraint seams B.1 already has; head-to-head fidelity numbers to finalize the library lock.
-- **Apple Silicon MLX `ModelClient`** — drop-in for `VLLMModelClient` so M4-local runs become a full alternative to the FakeClient.
 - **CI gating** — Mode B checkpoint blocks PR merges; thresholds.yml is the source of truth.
 
 **Explicit non-goals for M2**:

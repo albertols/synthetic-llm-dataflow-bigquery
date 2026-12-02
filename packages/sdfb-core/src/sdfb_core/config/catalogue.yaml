@@ -646,12 +646,13 @@ settings:
   serving.client_type:
     label: Model client
     group: LLM
-    purpose: 'Which ModelClient generates: vllm (a server the worker owns), mlx (local Apple smoke) or
-      fake (no model).'
+    purpose: 'Which ModelClient generates: vllm (a server the worker owns), vllm_local (the same
+      client over a local server, Apple Silicon development) or fake (no model).'
     up: 'vllm: real free-text pools on a GPU worker.'
     down: 'fake: exercises the whole Dataflow → BigQuery path without a GPU.'
     adrs:
     - '0014'
+    - '0047'
   serving.vllm_dtype:
     label: vLLM dtype
     group: LLM

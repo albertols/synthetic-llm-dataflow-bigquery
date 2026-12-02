@@ -44,7 +44,8 @@ gpu = [
     # transformers >= 5; v0.21.0 deprecates transformers v4). Older vLLM
     # fails at config parse: "rope_scaling should have a 'rope_type' key".
     # Marked linux-only — vLLM ships no macOS wheels, and it only ever runs
-    # inside the GPU container anyway (the M4 spike is not viable; ADR 0010).
+    # inside the GPU container anyway (on a Mac the local stack runs
+    # vllm-metal outside this environment instead; ADR 0047).
     "vllm>=0.21.0; sys_platform == 'linux'",
     "torch>=2.4.0; sys_platform == 'linux'",
     # VLLMModelClient owns the vLLM OpenAI server directly (ADR 0014) + talks
@@ -66,12 +67,13 @@ embedding = [
 library = [
     "sdgx>=0.2.0",  # hitsz-ids/synthetic-data-generator; revisit vs DataDreamer
 ]
-# Apple Silicon local smoke test backend — see docs/M4_LOCAL_SMOKE.md.
-# Installed ONLY on the M4; NEVER baked into the GPU image (would conflict
-# with vllm + torch on linux/amd64).
-mlx = [
-    "mlx>=0.18.0; sys_platform == 'darwin' and platform_machine == 'arm64'",
-    "mlx-lm>=0.18.0; sys_platform == 'darwin' and platform_machine == 'arm64'",
+# Apple Silicon local stack (ADR 0047): `VLLMLocalModelClient` talks to a
+# local OpenAI-compatible server through the same `openai` client as
+# production. The server itself lives OUTSIDE this environment (it does not
+# support Python 3.14), so this extra is the client library only. The marker
+# keeps it off linux/amd64: the GPU image never resolves it.
+local = [
+    "openai>=1.40.0; sys_platform == 'darwin' and platform_machine == 'arm64'",
 ]
 
 [build-system]

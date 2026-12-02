@@ -1,6 +1,8 @@
 # ADR 0010 — M4 local smoke test via MLX, not DirectRunner-with-Docker
 
-- **Status**: accepted (2026-05-19)
+- **Status**: superseded by [ADR 0047](0047-local-macos-inference-and-emulators.md) (2026-12-02)
+
+> **Superseded.** This record is kept as history. The in-process MLX client it introduced (`client_type=mlx`, `MLXModelClient`, the `mlx` extra, `scripts/hello_synthetic_mlx.py` and `docs/M4_LOCAL_SMOKE.md`) was removed when ADR 0047's local stack replaced it: `client_type=vllm_local` runs the production client over a local vllm-metal server, with guided JSON and the production request, which the MLX path never had. Option 2 below ("vLLM on Metal … experimental at best") is the judgement that changed; the measurement behind the change is [the server bake-off](../designs/2026-12-01-local-llm-server-bakeoff.md). Day-to-day commands: [`docs/LOCAL_STACK.md`](../LOCAL_STACK.md).
 
 ## Context
 
