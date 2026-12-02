@@ -84,7 +84,7 @@ flowchart LR
 | **Model location** | `model_name` goes to `--model` as given | A `gs://` prefix is pulled to local disk once per worker (no model hub at run time, [ADR 0001](0001-no-managed-gcp-services.md)) |
 | **dtype against the GPU** | Not checked | Refuses bfloat16 below compute capability 8.0, and a float16 downcast for a family that emits empty output in float16 |
 | **GPU memory** | The flags the caller passes; the docstring advises lower values on 16 GB GPUs | `gpu-memory-utilization` from **free** VRAM at spawn (the embedder shares the GPU), `max-model-len` clamped to what the KV cache can hold |
-| **Where the engine can run** | Needs Beam and a runner to reach the model | `sdfb-core` imports no Beam: the same engine runs against a fake client on a laptop, MLX on Apple Silicon ([ADR 0010](0010-m4-local-smoke-mlx.md)) and vLLM on Dataflow ([ADR 0006](0006-generation-engine-abc.md)) |
+| **Where the engine can run** | Needs Beam and a runner to reach the model | `sdfb-core` imports no Beam: the same engine runs against a fake client on a laptop, a local vllm-metal server on Apple Silicon ([ADR 0047](0047-local-macos-inference-and-emulators.md), which replaced ADR 0010's MLX client) and vLLM on Dataflow ([ADR 0006](0006-generation-engine-abc.md)) |
 
 What is **not** a difference: both can use the chat endpoint
 (`VLLMChatModelHandler`), and Beam's handlers pass `response_format` or

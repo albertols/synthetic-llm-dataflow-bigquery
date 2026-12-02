@@ -21,7 +21,7 @@ Launch tooling submits Dataflow jobs using an image already pushed by CI (`--sdk
 ## Consequences
 
 - **Enables**: audited provenance (workflow run + SHA in image tag), reproducible builds across machines, faster iteration via the registry layer cache, CI-held registry credentials (devs never see them).
-- **Costs**: no fully-offline dev loop — a fresh image requires a workflow_dispatch. Smoke testing against a real model on M4 falls back to MLX (see [ADR 0010](0010-m4-local-smoke-mlx.md)).
+- **Costs**: no fully-offline dev loop — a fresh image requires a workflow_dispatch. Smoke testing against a real model on M4 falls back to MLX (see [ADR 0010](0010-m4-local-smoke-mlx.md)); since [ADR 0047](0047-local-macos-inference-and-emulators.md) it is the local stack instead, vllm-metal behind the production client, and the MLX client is removed.
 - **Forbids**: committing `docker build` or `docker push` shell scripts; bypassing CI to publish images; treating manually-built images as deployable.
 
 ## Related
