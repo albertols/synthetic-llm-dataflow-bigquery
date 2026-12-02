@@ -482,7 +482,7 @@ export const generatorGuides: Readonly<Record<GeneratorKnobId, GeneratedGuide>> 
     "tip": "Set it in a config file (--config_uri); a cache it shapes is rebuilt under the new value."
   },
   "client_type": {
-    "purpose": "Which ModelClient generates: vllm (a server the worker owns), mlx (local Apple smoke) or fake (no model).",
+    "purpose": "Which ModelClient generates: vllm (a server the worker owns), vllm_local (the same client over a local server, Apple Silicon development) or fake (no model).",
     "up": "vllm: real free-text pools on a GPU worker.",
     "down": "fake: exercises the whole Dataflow → BigQuery path without a GPU."
   },
