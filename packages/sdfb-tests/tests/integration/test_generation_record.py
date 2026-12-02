@@ -167,20 +167,42 @@ def test_no_metadata_read_off_dataflow(monkeypatch):
   dofn.setup()
 
 
-def test_a_version_mismatch_warns_once(tmp_path, monkeypatch, caplog):
+def _mismatch_warnings(caplog) -> list[str]:
+  return [
+      r.getMessage()
+      for r in caplog.records
+      if "name=generator_version_mismatch" in r.getMessage()
+  ]
+
+
+def test_a_version_mismatch_warns_and_records_the_workers_version(
+    tmp_path, monkeypatch, caplog):
   monkeypatch.setattr(pipeline_mod, "generator_version", lambda: _VERSION)
   with caplog.at_level(logging.INFO, logger="sdfb.milestone"):
     (row,) = _run(tmp_path,
                   _record(launcher_version="0.6.1-other-1111111"))["vr"]
   assert row["generator_version"] == _VERSION  # the worker's, not the launcher's
-  warnings = [
-      r.getMessage()
-      for r in caplog.records
-      if "name=generator_version_mismatch" in r.getMessage()
-  ]
-  assert len(warnings) == 1
-  assert "launcher=0.6.1-other-1111111" in warnings[0]
-  assert f"worker={_VERSION}" in warnings[0]
+  # One and the same warning, from every DoFn instance the runner set up for
+  # the step. How many that is belongs to the runner: Prism (what
+  # `DirectRunner` resolves to) may give the step one instance or several,
+  # by timing, so the count is not asserted here but in the test below.
+  (warning,) = set(_mismatch_warnings(caplog))
+  assert "launcher=0.6.1-other-1111111" in warning
+  assert f"worker={_VERSION}" in warning
+
+
+def test_a_version_mismatch_warns_once_per_worker_instance(monkeypatch, caplog):
+  """The guarantee as the DoFn gives it: `setup()` warns, once; the rows it
+    then builds do not."""
+  monkeypatch.setattr(pipeline_mod, "generator_version", lambda: _VERSION)
+  dofn = pipeline_mod._BuildValidationRunDoFn(  # pylint: disable=protected-access
+      record=_record(launcher_version="0.6.1-other-1111111"),
+      prebuilt_row={"run_id": "r"})
+  with caplog.at_level(logging.INFO, logger="sdfb.milestone"):
+    dofn.setup()
+    rows = [next(dofn.process(None)) for _ in range(3)]
+  assert len(_mismatch_warnings(caplog)) == 1
+  assert all(r["generator_version"] == _VERSION for r in rows)
 
 
 def test_the_record_pickles():

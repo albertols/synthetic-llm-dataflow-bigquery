@@ -21,6 +21,7 @@ Measured numbers behind these releases live in [`docs/releases/`](docs/releases/
 ### ⚡ Performance
 
 ### 🐛 Fixed
+- Three tests no longer fail intermittently in CI. Two asserted something that depends on how the runner bundles rows, and Beam's `DirectRunner` hands a pipeline to Prism, which splits bundles by timing: `test_build_layers_true_without_tables_is_a_noop` compared two runs of a launch that declared no key (17 of 20 sampled keys collided, and the per-batch schema check kept 3 rows or 6 depending on the split; the launch now declares its identity column and every bundling lands the same 20), and `test_a_version_mismatch_warns_once` counted a warning that `_BuildValidationRunDoFn.setup()` logs once per DoFn instance (the pipeline test now checks the warning, and a new test drives the DoFn directly for the once-per-instance guarantee). The third, `test_a_stop_reports_every_job_a_batch_created`, raced inside its own fake launcher process: `Fleet.stop()` and the batch thread both wait for the same launcher, and the fake wrote its job line on every wait, the second time to a log already closed. The fake now exits once, as a real process does; `scripts/launch/run_model.py` is unchanged. The whole default suite passes with every pipeline forced onto a four-way bundle split.
 
 ### 🗑️ Removed
 
