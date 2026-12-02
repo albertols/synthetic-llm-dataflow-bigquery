@@ -73,7 +73,6 @@ def test_only_the_launch_hooks_are_overridden():
 
 def test_server_command_serves_the_directory_under_its_own_name(server_bin):
   client = VLLMLocalModelClient(MODEL, port=9001)
-  client._served_model_name = MODEL
   cmd = client._server_command()
   assert cmd[:3] == [server_bin, "serve", MODEL]
   assert cmd[cmd.index("--served-model-name") + 1] == MODEL
@@ -87,9 +86,24 @@ def test_server_command_serves_the_directory_under_its_own_name(server_bin):
   assert "vllm.entrypoints.openai.api_server" not in cmd
 
 
+def test_the_served_name_is_known_before_setup():
+  """Production learns it in `setup()`, after a possible pull; a local
+    directory is served in place, and the foreground runner
+    (`scripts/local/serve_llm.py`) builds the command without a setup."""
+  assert VLLMLocalModelClient(MODEL)._served_model_name == MODEL
+
+
+def test_the_server_environment_is_offline_and_otherwise_this_process_s(
+    monkeypatch):
+  monkeypatch.setenv("HF_HUB_OFFLINE", "0")
+  monkeypatch.setenv("SDFB_MARKER", "kept")
+  env = local.server_environment()
+  assert env["HF_HUB_OFFLINE"] == env["TRANSFORMERS_OFFLINE"] == "1"
+  assert env["SDFB_MARKER"] == "kept"
+
+
 def test_empty_max_model_len_sends_no_cap(server_bin):
   client = VLLMLocalModelClient(MODEL, max_model_len="")
-  client._served_model_name = MODEL
   assert "--max-model-len" not in client._server_command()
 
 
@@ -117,7 +131,6 @@ def test_spawn_runs_offline_and_registers_cleanup(server_bin, monkeypatch):
   monkeypatch.setattr(local.sys, "platform", "darwin")
   monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
   client = VLLMLocalModelClient(MODEL)
-  client._served_model_name = MODEL
   with mock.patch.object(local.subprocess, "Popen") as popen, \
       mock.patch.object(local.atexit, "register") as register:
     client._spawn_server()
@@ -152,7 +165,6 @@ def test_request_is_the_production_request():
   """`generate_json` is inherited, so the chat request carries the schema in
     `response_format` and the sampling overrides exactly as on Dataflow."""
   client = VLLMLocalModelClient(MODEL)
-  client._served_model_name = MODEL
   client._client = mock.MagicMock()
   choice = mock.MagicMock()
   choice.message.content = '{"values": ["a"]}'

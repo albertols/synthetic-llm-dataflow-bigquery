@@ -16,12 +16,16 @@
 Opt-in: every test here needs something only a set-up Mac has, so each runs
 only when `-m` names its marker (`tests/conftest.py`).
 
-    scripts/local/stack.sh up
-    uv run pytest -m emulator -q                  # ~30 s: BigQuery + GCS
+    uv run pytest -m emulator -q                  # ~2 min: BigQuery + GCS
     uv run pytest -m local_llm -q                 # the real model
     uv run pytest -m "local_llm or emulator" -q   # everything, end to end
 
-  emulator    the BigQuery and GCS emulators answer on loopback
+The emulator tests RESET the stack first (`scripts/local/stack.sh reset`): a
+session starts from fresh emulators, and what had landed in them is gone.
+
+  emulator    the BigQuery and GCS emulators answer on loopback; the
+              relational tests also need the public tables in data/
+              (`scripts/local/bootstrap_macos.sh --data`, once)
   local_llm   vllm-metal is installed and the weights are under models/
 
 Having opted in, a missing prerequisite FAILS with what to run; it does not
@@ -31,11 +35,14 @@ What the three groups prove:
 
   emulator              the pipeline's own readers, and the unchanged
                         launcher with Beam's FILE_LOADS sinks, work against
-                        the emulators (fake client, so it is fast)
+                        the emulators (fake client, so it is fast); and a
+                        relational launch of each public-data model lands
+                        its whole component with every key intact
   local_llm             the production request, sent by the local client to
                         a real server, returns schema-valid JSON
   local_llm + emulator  one launch, real model and emulators: rows land, the
-                        run is recorded PASSED, and the server was used
+                        run is recorded PASSED, and the server was used; and
+                        one relational launch whose text comes from the model
 
 Design: docs/DESIGN.md §1 Architecture; §3 Serving (ADR 0047).
 """
@@ -50,10 +57,10 @@ import importlib
 import logging
 import re
 import shutil
+import subprocess
 import sys
 import uuid
 from pathlib import Path
-from urllib.request import urlopen
 
 import pytest
 
@@ -64,6 +71,21 @@ PROJECT = "sdfb-local"
 SOURCE = f"{PROJECT}.synthetic_source.customers"
 LANDING = f"{PROJECT}.synthetic_data.customers"
 QUALITY = f"{PROJECT}.synthetic_data_quality"
+
+# The three relationship models a local launch can name on the public data:
+# model file, landing dataset, and the tables one launch of `order_items`
+# generates.
+RELATIONAL = {
+    "solution_guides":
+        ("config/relationships/gcp_public_fk_example.yaml", "thelook_synthetic",
+         ("users", "orders", "order_items")),
+    "star": ("scripts/local/relationships/thelook_star.yaml", "thelook_star",
+             ("distribution_centers", "products", "users", "orders",
+              "order_items")),
+    "inventory": ("scripts/local/relationships/thelook_inventory.yaml",
+                  "thelook_inventory", ("distribution_centers", "products",
+                                        "inventory_items", "order_items")),
+}
 
 # The pool schema `B1RagEngine._pool_json_schema` sends for a column with a
 # declared format: `pattern` constrains decoding itself.
@@ -95,20 +117,24 @@ def _script(name: str):
 
 @pytest.fixture(scope="session")
 def emulators():
-  """Shims installed for the session; fails when an emulator is down."""
+  """A FRESH pair of emulators, with the shims installed for the session.
+
+    The stack is reset first: the BigQuery emulator keeps every query's
+    result and slows down as they pile up, so a session on one that has
+    been busy would not measure the same thing twice. Whatever had landed
+    is discarded, as `stack.sh reset` says.
+    """
+  reset = subprocess.run([str(_LOCAL / "stack.sh"), "reset"],
+                         capture_output=True,
+                         text=True,
+                         check=False)
+  if reset.returncode != 0:
+    pytest.fail("scripts/local/stack.sh reset failed; is a Docker runtime "
+                "installed (scripts/local/bootstrap_macos.sh)?\n" +
+                reset.stderr[-800:])
   shims = _script("emulator_shims")
-  for name, url in (("BigQuery",
-                     f"{shims.DEFAULT_BIGQUERY_HOST}/bigquery/v2/projects/"
-                     f"{PROJECT}/datasets"),
-                    ("GCS", f"{shims.DEFAULT_GCS_HOST}/storage/v1/b")):
-    try:
-      with urlopen(url, timeout=3):
-        pass
-    except OSError as exc:
-      pytest.fail(f"the {name} emulator does not answer at {url} ({exc}); "
-                  "run scripts/local/stack.sh up")
   shims.install()
-  _script("seed_emulators").seed()
+  shims.require_running()
   return shims
 
 
@@ -117,6 +143,15 @@ def bigquery_client(emulators):  # pylint: disable=unused-argument
   """A google-cloud-bigquery client on the emulator."""
   from google.cloud import bigquery
   return bigquery.Client()
+
+
+@pytest.fixture(scope="session")
+def public_tables(emulators):  # pylint: disable=unused-argument
+  """The public tables, seeded; fails when they were never downloaded."""
+  if not _script("public_data").cached():
+    pytest.fail("no public tables in data/thelook_ecommerce; run "
+                "scripts/local/bootstrap_macos.sh --data")
+  _script("seed_emulators").seed(public=True)
 
 
 @pytest.fixture(scope="session")
@@ -177,20 +212,61 @@ def milestones():
   logger.removeHandler(handler)
 
 
-def _launch(engine: str, extra: list[str]) -> str:
-  """One local launch of `customers`; returns its run id."""
-  run_id = f"it-{engine}-{uuid.uuid4().hex[:8]}"
+def _run_local(argv: list[str]) -> None:
+  """One local launch; it must succeed."""
   # The launcher sets the process arguments and the working directory, as a
   # script may; a test puts both back.
   with pytest.MonkeyPatch.context() as patch:
     patch.setattr(sys, "argv", list(sys.argv))
     patch.chdir(Path.cwd())
-    rc = _script("run_local").main([
-        "--table", "customers", "--engine", engine, "--num_rows", "20",
-        "--run_id", run_id, "--", "--write_disposition=overwrite", *extra
-    ])
-  assert rc == 0
+    assert _script("run_local").main(argv) == 0
+
+
+def _launch(engine: str, extra: list[str]) -> str:
+  """One local launch of `customers`; returns its run id."""
+  run_id = f"it-{engine}-{uuid.uuid4().hex[:8]}"
+  _run_local([
+      "--table", "customers", "--engine", engine, "--num_rows", "20",
+      "--run_id", run_id, "--", *extra
+  ])
   return run_id
+
+
+def _launch_relational(name: str, num_rows: int, extra: list[str]) -> str:
+  """One launch of `order_items` under a public-data model; its run id."""
+  model, landing = RELATIONAL[name][:2]
+  run_id = f"it-{name}-{uuid.uuid4().hex[:8]}"
+  _run_local([
+      "--table", "order_items", "--source_dataset", "thelook_ecommerce",
+      "--landing_dataset", landing, "--relationships", model, "--num_rows",
+      str(num_rows), "--run_id", run_id, "--", *extra
+  ])
+  return run_id
+
+
+def _assert_component_landed_with_its_keys(client, name: str,
+                                           run_id: str) -> dict[str, int]:
+  """Every table of the component landed, recorded PASSED, with unique
+    primary keys and no orphan foreign key; returns the rows per table."""
+  from sdfb_core.contracts.relationships import parse_relationship_model
+
+  model, landing, tables = RELATIONAL[name]
+  checks = _script("peek").key_checks(
+      client, parse_relationship_model((_REPO / model).read_text()), landing)
+  assert {check.table for check in checks} == set(tables)
+  assert [check for check in checks if check.violations] == []
+  rows = {check.table: check.rows for check in checks}
+  assert all(rows.values()), rows
+  records = _rows(
+      client, "SELECT landing_table, status, dlq_count "
+      f"FROM `{QUALITY}.validation_runs` "
+      f"WHERE STARTS_WITH(run_id, '{run_id}-')")
+  assert {
+      r["landing_table"]: (r["status"], r["dlq_count"]) for r in records
+  } == {
+      f"{PROJECT}.{landing}.{table}": ("PASSED", 0) for table in tables
+  }
+  return rows
 
 
 def _rows(client, sql: str) -> list:
@@ -245,6 +321,50 @@ def test_launch_with_the_fake_client_lands_rows(bigquery_client):
   """The unchanged launcher and Beam's FILE_LOADS sinks, on the emulators."""
   run_id = _launch("b1_rag", ["--client_type=fake"])
   _assert_landed_and_recorded(bigquery_client, run_id)
+
+
+@pytest.mark.emulator
+@pytest.mark.parametrize("name", sorted(RELATIONAL))
+def test_a_relational_launch_lands_a_component_with_its_keys_intact(
+    name, bigquery_client, public_tables):  # pylint: disable=unused-argument
+  """One job per model, on the public tables: every table of the component
+    lands, no key repeats and no foreign key is orphaned."""
+  run_id = _launch_relational(name, 100, ["--client_type=fake"])
+  rows = _assert_component_landed_with_its_keys(bigquery_client, name, run_id)
+  if name == "inventory":
+    # The model's last edge is one-to-one in the source, so no stock item
+    # is sold twice in what landed.
+    (sold,) = _rows(
+        bigquery_client, "SELECT COUNT(*) AS n, "
+        "COUNT(DISTINCT inventory_item_id) AS k "
+        f"FROM `{PROJECT}.thelook_inventory.order_items`")
+    assert sold["n"] == sold["k"] == rows["order_items"]
+    # A root with its own row count in the model keeps it.
+    assert rows["distribution_centers"] == 10
+  else:
+    assert rows["users"] == 100
+
+
+@pytest.mark.emulator
+def test_the_public_subset_in_the_emulator_is_referentially_closed(
+    bigquery_client, public_tables):  # pylint: disable=unused-argument
+  """What was loaded, checked where it landed and by SQL: the seed's own
+    verification ran on the tables before the load, not after it."""
+  peek, public_data = _script("peek"), _script("public_data")
+  for edge in public_data.FOREIGN_KEYS:
+    sql = peek.orphan_sql(f"{PROJECT}.thelook_ecommerce.{edge.child}",
+                          edge.cols,
+                          f"{PROJECT}.thelook_ecommerce.{edge.parent}",
+                          edge.ref_cols)
+    (orphans,) = _rows(bigquery_client, sql)
+    assert orphans["n"] == 0, edge
+  (catalog,) = _rows(
+      bigquery_client,
+      f"SELECT COUNT(*) AS n FROM `{PROJECT}.thelook_synthetic.products`")
+  (source,) = _rows(
+      bigquery_client,
+      f"SELECT COUNT(*) AS n FROM `{PROJECT}.thelook_ecommerce.products`")
+  assert catalog["n"] == source["n"] > 0
 
 
 # ---------------------------------------------------------------------------
@@ -307,3 +427,19 @@ def test_launch_with_the_real_model_lands_rows(engine, bigquery_client,
   _assert_landed_and_recorded(bigquery_client, run_id)
   # A run that never reached the model would prove nothing about serving.
   assert {"vllm_ready", "vllm_reuse"} & set(milestones), milestones
+
+
+@pytest.mark.local_llm
+@pytest.mark.emulator
+def test_a_relational_launch_takes_its_text_from_the_model(
+    bigquery_client, public_tables, local_server_ready, milestones):  # pylint: disable=unused-argument
+  """About three minutes. With the product's defaults the public tables
+    need no model at all (every text column is grown from its shape), so
+    the expansion is switched off to put the model in the loop."""
+  run_id = _launch_relational("solution_guides", 40,
+                              ["--freetext_expansion=off"])
+  rows = _assert_component_landed_with_its_keys(bigquery_client,
+                                                "solution_guides", run_id)
+  assert rows["users"] == 40
+  assert {"vllm_ready", "vllm_reuse"} & set(milestones), milestones
+  assert "freetext_pool_built" in milestones

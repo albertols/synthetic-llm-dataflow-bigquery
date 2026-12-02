@@ -13,34 +13,23 @@
 #  limitations under the License.
 
 # Generator config for the Apple Silicon local stack (ADR 0047): BigQuery and
-# GCS emulators, and the test-fixture tables seeded into them.
-# Sparse on purpose, like every environment file: it pins only what differs
-# from config/generator.yaml. `scripts/local/run_local.py` passes it as
-# --config_uri and adds the per-table flags.
+# GCS emulators. Sparse on purpose, like every environment file: it pins only
+# what differs from config/generator.yaml. `scripts/local/run_local.py`
+# passes it as --config_uri and adds the per-run flags.
 #
 # A key set here wins over its flag (ADR 0043), so this file holds only what
-# is true of the environment. The model client and the weights are NOT pinned
-# here: the launcher passes them as flags, and a run can override them
-# (`-- --client_type=fake`).
+# is true of the environment. The model client, the weights and the
+# relationship model are NOT pinned here: the launcher passes them as flags,
+# and a run can override them (`-- --client_type=fake`, `--relationships`).
+#
+# Runs on the two test-fixture tables use generator.local.fixtures.example.yaml
+# instead, which adds what those ten-row tables need.
 config_version: 1
 io:
   # Tables `scripts/local/seed_emulators.py` creates in the emulator.
   dlq_table: sdfb-local.synthetic_data_quality.dlq
   validation_runs_table: sdfb-local.synthetic_data_quality.validation_runs
-  # The landing dataset starts empty; the first run creates each table.
+  # A landing dataset starts empty; the first run creates each table.
   create_if_not_exists: 'true'
-free_text:
-  # Both lines exist so that a run on the `customers` fixture really calls
-  # the model; without them it would prove nothing about serving. Its only
-  # text column, `email`, averages 16 characters: at the default (20) it is
-  # profiled as categorical, and under the default expansion (identifiers)
-  # it is grown from its shape with no LLM call. Remove both for tables with
-  # real free text.
-  free_text_min_mean_len: 10
-  freetext_expansion: 'off'
-relational:
-  # Single-table runs: the example models in config/relationships describe
-  # other tables.
-  relationships_uri: ''
 guardrails:
   env: dev

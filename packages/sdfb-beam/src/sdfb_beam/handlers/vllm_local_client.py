@@ -111,6 +111,10 @@ class VLLMLocalModelClient(VLLMModelClient):
         port=port,
         host=host,
         startup_timeout_s=startup_timeout_s)
+    # Always a directory served in place, so the name is known now and not
+    # only once setup has run: the foreground runner (scripts/local/
+    # serve_llm.py) builds the command without starting anything.
+    self._served_model_name = model_uri
 
   def _server_command(self) -> list[str]:
     """Build the `vllm serve <dir> ...` argv.
@@ -139,18 +143,25 @@ class VLLMLocalModelClient(VLLMModelClient):
           "client_type=vllm_local runs a Metal server and exists for Apple "
           "Silicon development only; on Dataflow use client_type=vllm.")
     cmd = self._server_command()
-    env = os.environ.copy()
-    # Hard constraint 2: weights come from the local directory, never the
-    # Hub. Offline mode also skips the server's revision lookups at startup.
-    env["HF_HUB_OFFLINE"] = "1"
-    env["TRANSFORMERS_OFFLINE"] = "1"
     logger.info("Spawning local vLLM server: %s", " ".join(cmd))
     # The executable is run directly, not through a wrapper, so the
     # inherited teardown's SIGTERM reaches the server itself.
-    self._server = subprocess.Popen(cmd, env=env)  # pylint: disable=consider-using-with
+    self._server = subprocess.Popen(cmd, env=server_environment())  # pylint: disable=consider-using-with
     # An in-process runner does not promise a DoFn teardown; a server that
     # outlives the launch would keep the checkpoint in memory.
     atexit.register(_terminate, self._server)
+
+
+def server_environment() -> dict[str, str]:
+  """This process's environment, with the server's offline switches set.
+
+    Hard constraint 2: weights come from the local directory, never the Hub.
+    Offline mode also skips the server's revision lookups at startup.
+    """
+  env = os.environ.copy()
+  env["HF_HUB_OFFLINE"] = "1"
+  env["TRANSFORMERS_OFFLINE"] = "1"
+  return env
 
 
 def _server_binary() -> str:

@@ -21,7 +21,10 @@ default suite, rather than on the next person's Mac.
     loopback
   - Beam's BigQuery client really does take its endpoint from the patched
     class attribute (the one assumption about Beam internals)
-  - the launcher builds the production launcher's own flags
+  - the launcher builds the production launcher's own flags, for a fixture
+    table and for a relational launch on the public data
+  - the foreground server runner starts what a launch would have started
+  - the inspection tool's key checks ask the questions they claim to
   - the compose file pins its images and binds loopback only
 
 The stack itself is exercised by `tests/integration/test_local_stack.py`.
@@ -36,6 +39,7 @@ from __future__ import annotations
 
 import importlib
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -48,7 +52,9 @@ from apitools.base.py import base_api
 from google.auth.credentials import AnonymousCredentials
 from google.cloud.bigquery import retry as bq_retry
 from sdfb_beam.cli import run_pipeline as launcher
+from sdfb_beam.handlers.vllm_local_client import SERVER_BIN_ENV
 from sdfb_core.config.resolve import parse_config_text, resolve
+from sdfb_core.contracts.relationships import parse_relationship_model
 
 _REPO = Path(__file__).resolve().parents[5]
 _LOCAL = _REPO / "scripts" / "local"
@@ -157,7 +163,59 @@ def test_launcher_builds_the_pipeline_flags_for_a_fixture_table():
   # The emulator keeps no constraints: the fixture DDL's key is declared.
   assert "--pk_cols=customer_id" in argv
   assert "--identity_cols=customer_id" in argv
+  # Off, not the default folder scan: a developer's own models may be there.
+  assert "--relationships_uri=" in argv
+  # A second run starts from the state the first one did.
+  assert "--write_disposition=overwrite" in argv
+  assert f"--config_uri={run_local.FIXTURE_CONFIG}" in argv
   assert argv[-1] == "--client_type=fake"
+
+
+def test_launcher_builds_a_relational_launch_on_the_public_data():
+  run_local = _load("run_local")
+  model = "config/relationships/gcp_public_fk_example.yaml"
+  args, passthrough = run_local.parse_args([
+      "--table", "order_items", "--source_dataset", "thelook_ecommerce",
+      "--relationships", model
+  ])
+  argv = run_local.build_argv(args, passthrough)
+  assert "--reference_table=sdfb-local.thelook_ecommerce.order_items" in argv
+  # Its own landing dataset: the fixtures also have an `orders`.
+  assert "--landing_table=sdfb-local.thelook_synthetic.order_items" in argv
+  assert f"--relationships_uri={model}" in argv
+  assert f"--config_uri={run_local.DEFAULT_CONFIG}" in argv
+  # Keys come from the model.
+  assert not [flag for flag in argv if flag.startswith("--pk_cols")]
+  # The file must not win over the flag (ADR 0043).
+  resolved = launcher.parse_args(argv)[0]
+  assert resolved.relationships_uri == model
+  assert resolved.write_disposition == "overwrite"
+
+
+def test_launcher_lands_where_it_is_told():
+  run_local = _load("run_local")
+  args, _ = run_local.parse_args([
+      "--table", "order_items", "--source_dataset", "thelook_ecommerce",
+      "--landing_dataset", "thelook_star", "--relationships", "m.yaml"
+  ])
+  assert "--landing_table=sdfb-local.thelook_star.order_items" in (
+      run_local.build_argv(args, []))
+  # The fixtures' `orders` is not the public one: no fixture key, no
+  # fixture config, for a table that only shares the name.
+  args, _ = run_local.parse_args([
+      "--table", "orders", "--source_dataset", "thelook_ecommerce", "--pk_cols",
+      "order_id"
+  ])
+  assert args.config == run_local.DEFAULT_CONFIG
+  assert args.pk_cols == "order_id"
+
+
+def test_launcher_refuses_a_key_next_to_a_relationship_model(capsys):
+  run_local = _load("run_local")
+  with pytest.raises(SystemExit):
+    run_local.parse_args(
+        ["--table", "orders", "--relationships", "m.yaml", "--pk_cols", "id"])
+  assert "the keys come from the model" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("flag",
@@ -203,18 +261,40 @@ def test_compose_pins_its_images_and_binds_loopback_only():
     tag = service["image"].rsplit(":", 1)[1]
     assert tag[0].isdigit(), service["image"]
     assert all(p.startswith("127.0.0.1:") for p in service["ports"])
+  # Without a limit the emulator's heap grows until the VM kills it: two
+  # relational launches were enough (measured, 1.9 GiB VM).
+  assert compose["services"]["bigquery"]["environment"]["GOMEMLIMIT"]
 
 
-def test_local_example_config_pins_the_environment_not_the_client():
-  """A key in the file wins over its flag, so the file must not pin what a
-    run needs to choose: the client (`-- --client_type=fake`) or the weights."""
-  text = (_REPO / "config/generator.local.example.yaml").read_text()
-  values = parse_config_text(text, source="example")
+@pytest.mark.parametrize("name", [
+    "config/generator.local.example.yaml",
+    "config/generator.local.fixtures.example.yaml"
+])
+def test_local_example_configs_pin_the_environment_not_the_run(name):
+  """A key in the file wins over its flag, so a file must not pin what a
+    run needs to choose: the client (`-- --client_type=fake`), the weights,
+    or the relationship model (`--relationships`)."""
+  values = parse_config_text((_REPO / name).read_text(), source=name)
   assert "serving" not in values
+  assert "relational" not in values
   config = resolve({"run_id": "r"}, values).config
   assert config.io.dlq_table.startswith("sdfb-local.")
   assert config.io.create_if_not_exists == "true"
-  assert config.relational.relationships_uri == ""
+
+
+def test_only_the_fixture_config_changes_free_text():
+  """The two keys exist so a ten-row fixture reaches the model; the public
+    tables run on the product's own defaults."""
+
+  def free_text(name: str) -> dict:
+    text = (_REPO / name).read_text()
+    return parse_config_text(text, source=name).get("free_text", {})
+
+  assert free_text("config/generator.local.example.yaml") == {}
+  assert free_text("config/generator.local.fixtures.example.yaml") == {
+      "free_text_min_mean_len": 10,
+      "freetext_expansion": "off"
+  }
 
 
 def test_a_flag_after_the_separator_overrides_the_launcher_defaults():
@@ -235,3 +315,163 @@ def test_a_flag_after_the_separator_overrides_the_launcher_defaults():
   assert resolved.client_type == "vllm_local"
   assert resolved.model_uri == run_local.DEFAULT_MODEL
   assert not Path(resolved.model_uri).is_absolute()
+
+
+# ---------------------------------------------------------------------------
+# The foreground server runner (`stack.sh llm`).
+# ---------------------------------------------------------------------------
+
+
+def test_the_foreground_server_is_the_one_a_launch_starts(monkeypatch):
+  """Same argv, same served name: that is what makes a launch reuse it."""
+  monkeypatch.setenv(SERVER_BIN_ENV, sys.executable)
+  serve_llm = _load("serve_llm")
+  model = serve_llm.DEFAULT_MODEL
+  assert serve_llm.server_command(model, "4096") == [
+      sys.executable, "serve", model, "--served-model-name", model, "--host",
+      "127.0.0.1", "--port", "8000", "--gpu-memory-utilization", "0.7",
+      "--max-model-len", "4096"
+  ]
+  launcher_default = _load("run_local").DEFAULT_MODEL
+  assert launcher_default == model
+
+
+def test_the_foreground_server_runs_offline(monkeypatch, tmp_path):
+  monkeypatch.setenv(SERVER_BIN_ENV, sys.executable)
+  monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
+  serve_llm = _load("serve_llm")
+  (tmp_path / "weights").mkdir()
+  (tmp_path / "weights" / "config.json").write_text("{}")
+  monkeypatch.setattr(serve_llm, "REPO", tmp_path)
+  monkeypatch.chdir(tmp_path)
+  started = []
+  monkeypatch.setattr(serve_llm.os, "execve",
+                      lambda path, argv, env: started.append((path, argv, env)))
+  assert serve_llm.main(["--model", "weights"]) == 0
+  assert len(started) == 1
+  path, argv, env = started[0]
+  assert path == argv[0] == sys.executable
+  assert argv[2] == "weights"
+  # Hard constraint 2: the server never reaches for the Hub.
+  assert env["HF_HUB_OFFLINE"] == env["TRANSFORMERS_OFFLINE"] == "1"
+
+
+def test_the_foreground_server_names_the_setup_step_when_weights_are_missing(
+    monkeypatch, tmp_path, capsys):
+  serve_llm = _load("serve_llm")
+  monkeypatch.setattr(serve_llm, "REPO", tmp_path)
+  monkeypatch.chdir(tmp_path)
+  monkeypatch.setattr(serve_llm.os, "execve",
+                      lambda *_: pytest.fail("started a server"))
+  assert serve_llm.main(["--model", "absent"]) == 1
+  assert "bootstrap_macos.sh --weights" in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------------------
+# The inspection tool (`peek.py`).
+# ---------------------------------------------------------------------------
+
+
+def test_peek_counts_duplicated_keys_and_orphan_keys():
+  peek = _load("peek")
+  assert peek.duplicate_key_sql(
+      "p.d.t",
+      ("a", "b")) == ("SELECT COUNT(*) AS n FROM (SELECT `a`, `b` FROM `p.d.t` "
+                      "GROUP BY `a`, `b` HAVING COUNT(*) > 1)")
+  # A set difference: the emulator has no indexes for an anti join.
+  assert peek.orphan_sql(
+      "p.d.child", ("x", "y"), "p.d.parent",
+      ("k",
+       "y")) == ("SELECT COUNT(*) AS n FROM (SELECT `x`, `y` FROM `p.d.child` "
+                 "WHERE `x` IS NOT NULL AND `y` IS NOT NULL "
+                 "EXCEPT DISTINCT SELECT `k`, `y` FROM `p.d.parent`)")
+
+
+class _Landed:
+  """A BigQuery client that has `tables` in one dataset and counts nothing
+    wrong; it records the SQL it was asked."""
+
+  project = "p"
+
+  def __init__(self, tables: list[str]) -> None:
+    self._tables = tables
+    self.asked: list[str] = []
+
+  def list_tables(self, dataset: str):
+    del dataset
+    return [type("T", (), {"table_id": name}) for name in self._tables]
+
+  def query(self, sql: str):
+    self.asked.append(sql)
+    return type("Job", (), {"result": lambda self: [{"n": 0}]})()
+
+
+def test_peek_checks_the_keys_of_what_landed_and_only_that():
+  peek = _load("peek")
+  model = parse_relationship_model(
+      (_REPO / "config/relationships/gcp_public_fk_example.yaml").read_text())
+  client = _Landed(["orders", "order_items", "products"])
+  checks = peek.key_checks(client, model, "landed")
+  # `users` did not land: no check of it, and no edge into it.
+  assert [(c.table, c.check) for c in checks] == [
+      ("orders", "pk(order_id) unique"),
+      ("order_items", "pk(id) unique"),
+      ("order_items", "(order_id, user_id) -> orders(order_id, user_id)"),
+      # The external parent is read where a launch reads it: the landing
+      # dataset, under its table name.
+      ("order_items", "(product_id) -> products(id)"),
+  ]
+  assert "FROM `p.landed.products`" in client.asked[-1]
+  assert not any("synthetic_data" in sql for sql in client.asked)
+
+
+def test_peek_renders_an_aligned_table():
+  peek = _load("peek")
+  assert peek.render(["table", "rows"],
+                     [["users", 200], ["order_items", None]]).splitlines() == [
+                         "table        rows",
+                         "-----------  ----",
+                         "users        200",
+                         "order_items  NULL",
+                     ]
+  assert len(peek.cell("x" * 500)) == peek.MAX_CELL
+  assert peek.cell("two\nlines") == "two lines"
+
+
+@pytest.mark.parametrize("argv", [
+    ["tables"],
+    ["schema", "thelook_ecommerce.users"],
+    ["head", "thelook_synthetic.orders", "-n", "3"],
+    ["sql", "SELECT 1"],
+    ["runs"],
+    ["dlq", "--run_id", "r1"],
+    ["fk", "config/relationships/gcp_public_fk_example.yaml"],
+    ["gcs", "ls", "seed/"],
+    ["gcs", "cat", "gs://sdfb-local/seed/thelook_ecommerce/users.jsonl"],
+])
+def test_peek_accepts_every_documented_command(argv):
+  args = _load("peek").build_parser().parse_args(argv)
+  assert callable(args.run)
+
+
+def test_a_stopped_emulator_is_reported_in_one_line(shims, monkeypatch):
+  shims.install()
+  # A loopback port nothing listens on.
+  monkeypatch.setenv("BIGQUERY_EMULATOR_HOST", "http://127.0.0.1:9")
+  with pytest.raises(SystemExit) as stopped:
+    shims.require_running()
+  message = str(stopped.value)
+  assert "BigQuery emulator does not answer" in message
+  assert "scripts/local/stack.sh up" in message
+
+
+def test_the_stack_script_parses_and_names_its_commands():
+  script = str(_LOCAL / "stack.sh")
+  assert subprocess.run(["bash", "-n", script], check=False).returncode == 0
+  usage = subprocess.run(["bash", script, "nonsense"],
+                         capture_output=True,
+                         text=True,
+                         check=False)
+  assert usage.returncode == 2
+  assert usage.stderr.strip().endswith(
+      "up|status|logs|seed|reset|down|stop-vm|llm")

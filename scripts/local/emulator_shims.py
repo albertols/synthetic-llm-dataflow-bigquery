@@ -121,6 +121,32 @@ def install(
   _cap_bigquery_retries(RETRY_DEADLINE_S)
 
 
+def require_running(project: str = DEFAULT_PROJECT) -> None:
+  """Exit with one line, not a retry traceback, when an emulator is down.
+
+    Call it after `install`. An emulator that stopped (the BigQuery one is
+    killed when the VM runs out of memory) otherwise surfaces as a connection
+    error several layers down in whichever client asked first.
+    """
+  from urllib.error import URLError
+  from urllib.request import urlopen
+
+  bigquery_host = os.environ["BIGQUERY_EMULATOR_HOST"]
+  gcs_host = os.environ["STORAGE_EMULATOR_HOST"]
+  probes = {
+      "BigQuery": f"{bigquery_host}/bigquery/v2/projects/{project}/datasets",
+      "GCS": f"{gcs_host}/storage/v1/b",
+  }
+  for name, url in probes.items():
+    try:
+      with urlopen(url, timeout=3):
+        pass
+    except (URLError, OSError) as error:
+      raise SystemExit(
+          f"the {name} emulator does not answer at {url} ({error}). "
+          "Start the stack: scripts/local/stack.sh up") from error
+
+
 def _cap_bigquery_retries(seconds: float) -> None:
   """Bound google-cloud-bigquery's default retry deadlines, in place.
 

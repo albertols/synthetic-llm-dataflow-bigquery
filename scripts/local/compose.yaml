@@ -45,6 +45,12 @@ services:
     environment:
       # Load jobs from, and extract jobs to, `gs://` go to the GCS emulator.
       STORAGE_EMULATOR_HOST: http://gcs:4443
+      # The emulator is a Go program in a container with no memory limit of
+      # its own, so its collector lets the heap grow until the VM runs out:
+      # measured in a 2 GB VM, the third relational launch was OOM-killed.
+      # With a limit it collects and a dozen fit. It still keeps every query's
+      # result, so memory and response times grow until `stack.sh reset`.
+      GOMEMLIMIT: 1024MiB
     ports:
       - "127.0.0.1:9050:9050"   # REST
       - "127.0.0.1:9060:9060"   # gRPC (Storage Read / Write API)

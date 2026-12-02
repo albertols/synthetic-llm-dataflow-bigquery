@@ -18,6 +18,9 @@
 #
 #   scripts/local/bootstrap_macos.sh              tools + Python client
 #   scripts/local/bootstrap_macos.sh --weights    also download the model
+#   scripts/local/bootstrap_macos.sh --data       also download the public
+#                                                 tables (thelook_ecommerce)
+#   scripts/local/bootstrap_macos.sh --weights --data
 #
 # Installs, with Homebrew:
 #   colima, docker, docker-compose   a headless Docker runtime for the
@@ -28,7 +31,9 @@
 #
 # The weights are a ONE-OFF download made here, at setup time, into models/
 # (gitignored). Nothing reaches for the Hugging Face Hub at runtime: the
-# server is started offline.
+# server is started offline. The public tables are a one-off download too,
+# 47 MB into data/ (gitignored), from a public bucket that needs no account;
+# scripts/local/public_data.py pins their checksums.
 
 set -euo pipefail
 
@@ -41,6 +46,19 @@ MODEL_FILES=(
   model-00003-of-00004.safetensors model-00004-of-00004.safetensors
   model.safetensors.index.json tokenizer.json tokenizer_config.json vocab.json
 )
+
+weights=false
+data=false
+for arg in "$@"; do
+  case "${arg}" in
+    --weights) weights=true ;;
+    --data) data=true ;;
+    *)
+      echo "usage: $0 [--weights] [--data]" >&2
+      exit 2
+      ;;
+  esac
+done
 
 if [ "$(uname -s)" != "Darwin" ] || [ "$(uname -m)" != "arm64" ]; then
   echo "the local stack is for Apple Silicon Macs" >&2
@@ -62,7 +80,7 @@ fi
 
 (cd "${repo}" && uv sync --all-packages --group dev --extra local)
 
-if [ "${1:-}" = "--weights" ]; then
+if [ "${weights}" = true ]; then
   if [ -f "${MODEL_DIR}/model-00004-of-00004.safetensors" ]; then
     echo "weights already at ${MODEL_DIR}"
   else
@@ -73,4 +91,8 @@ if [ "${1:-}" = "--weights" ]; then
   fi
 fi
 
-echo "done. Next: scripts/local/stack.sh up"
+if [ "${data}" = true ]; then
+  (cd "${repo}" && uv run python scripts/local/public_data.py fetch)
+fi
+
+echo "done. Next: scripts/local/stack.sh up (docs/LOCAL_STACK.md)"

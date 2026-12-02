@@ -1,0 +1,83 @@
+#  Copyright 2026 The synthetic-llm-dataflow-bigquery Authors
+#
+#  Licensed under the Apache License, Version 2.0 (the "License");
+#  you may not use this file except in compliance with the License.
+#  You may obtain a copy of the License at
+#
+#      https://www.apache.org/licenses/LICENSE-2.0
+#
+#  Unless required by applicable law or agreed to in writing, software
+#  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#  See the License for the specific language governing permissions and
+#  limitations under the License.
+
+# Local relationship model (ADR 0047) over the public `thelook_ecommerce`
+# tables that `scripts/local/seed_emulators.py --public` loads into the
+# BigQuery emulator. One chain of four tables, every link a driving edge:
+#
+#   distribution_centers ──< products ──< inventory_items ──── order_items
+#
+# What it adds to the other two public models: the last link is ONE-TO-ONE.
+# In the source every order item sells its own inventory item, so the
+# measured fan-out of that edge is exactly 1 and one order item is generated
+# per landed inventory item.
+#
+#   uv run python scripts/local/run_local.py --table order_items \
+#     --source_dataset thelook_ecommerce --landing_dataset thelook_inventory \
+#     --relationships scripts/local/relationships/thelook_inventory.yaml
+#
+# `order_items.order_id` and `user_id` have no parent in this model: they are
+# generated as plain columns. It lives here, not in config/relationships/,
+# because that folder's example models ship in the Solution Guides copy and
+# the local stack does not.
+model: local_thelook_inventory
+description: products -> inventory_items -> order_items, the last edge one-to-one
+
+tables:
+
+  distribution_centers:
+    pk: [id]
+    identity: [id]
+    # Its own row count, the source's: as a root it would otherwise take the
+    # launch's num_rows, and every center brings some 340 products with it.
+    num_rows: 10
+    note: root
+
+  products:
+    pk: [id]
+    identity: [id]
+    fk:
+      - cols:     [distribution_center_id]
+        ref:      distribution_centers
+        ref_cols: [id]
+
+  inventory_items:
+    pk: [id]
+    identity: [id]
+    fk:
+      # Driving edge widened with the distribution center, so a stock item
+      # sits in the center its product belongs to (ADR 0036).
+      - cols:     [product_id, product_distribution_center_id]
+        ref:      products
+        ref_cols: [id, distribution_center_id]
+        drives:   true
+      # Implied: products already carries the center.
+      - cols:     [product_distribution_center_id]
+        ref:      distribution_centers
+        ref_cols: [id]
+
+  order_items:
+    pk: [id]
+    identity: [id]
+    fk:
+      # Driving and one-to-one; widened with product_id so the item sold is
+      # the product of the stock item it came from.
+      - cols:     [inventory_item_id, product_id]
+        ref:      inventory_items
+        ref_cols: [id, product_id]
+        drives:   true
+      # Implied: inventory_items already carries product_id from products.
+      - cols:     [product_id]
+        ref:      products
+        ref_cols: [id]

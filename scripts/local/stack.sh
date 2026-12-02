@@ -13,17 +13,25 @@
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
 
-# The local stack's emulators (ADR 0047): BigQuery and GCS, under Colima.
+# The local stack (ADR 0047): the BigQuery and GCS emulators, under Colima.
 #
-#   scripts/local/stack.sh up       start Colima if needed, start both
-#                                   emulators, wait until they answer, seed
-#   scripts/local/stack.sh status   what is running and whether it answers
-#   scripts/local/stack.sh down     stop the emulators; every table and
-#                                   object is discarded (state is in memory)
-#   scripts/local/stack.sh stop-vm  `down`, then stop the Colima VM too
+#   scripts/local/stack.sh up          start Colima if needed, start both
+#                                      emulators, wait until they answer, seed
+#   scripts/local/stack.sh status      what is running and whether it answers
+#   scripts/local/stack.sh logs [svc]  follow the emulators' logs (bigquery,
+#                                      gcs, or both)
+#   scripts/local/stack.sh seed [...]  seed again; arguments go to
+#                                      seed_emulators.py (--public --users N)
+#   scripts/local/stack.sh reset       down, then up: a clean slate, reseeded
+#   scripts/local/stack.sh down        stop the emulators; every table and
+#                                      object is discarded (state is in memory)
+#   scripts/local/stack.sh stop-vm     `down`, then stop the Colima VM too
+#   scripts/local/stack.sh llm [...]   run the model server in the foreground
+#                                      (serve_llm.py); launches then reuse it
 #
-# The LLM server is NOT started here: the pipeline's client starts it on the
-# first generation and stops it at the end, as on a Dataflow worker.
+# Without `llm` the model server is not started here: the pipeline's client
+# starts it on the first generation and stops it at the end, as on a
+# Dataflow worker. Day-to-day commands: docs/LOCAL_STACK.md.
 
 set -euo pipefail
 
@@ -32,6 +40,7 @@ repo="$(cd "${here}/../.." && pwd)"
 
 BIGQUERY_URL="http://127.0.0.1:9050"
 GCS_URL="http://127.0.0.1:4443"
+LLM_URL="http://127.0.0.1:8000"
 
 # Homebrew's docker-compose is a standalone binary; Docker Desktop and
 # OrbStack ship it as the `docker compose` plugin. Either works.
@@ -73,14 +82,25 @@ ensure_runtime() {
   colima start --cpu 2 --memory 2 --disk 20
 }
 
-case "${1:-}" in
+up() {
+  ensure_runtime
+  compose up -d
+  wait_for "GCS emulator" "${GCS_URL}/storage/v1/b"
+  wait_for "BigQuery emulator" \
+    "${BIGQUERY_URL}/bigquery/v2/projects/sdfb-local/datasets"
+  seed
+}
+
+seed() {
+  (cd "${repo}" && uv run python scripts/local/seed_emulators.py "$@")
+}
+
+command="${1:-}"
+[ "$#" -gt 0 ] && shift
+
+case "${command}" in
   up)
-    ensure_runtime
-    compose up -d
-    wait_for "GCS emulator" "${GCS_URL}/storage/v1/b"
-    wait_for "BigQuery emulator" \
-      "${BIGQUERY_URL}/bigquery/v2/projects/sdfb-local/datasets"
-    (cd "${repo}" && uv run python scripts/local/seed_emulators.py)
+    up
     ;;
   status)
     compose ps
@@ -88,6 +108,21 @@ case "${1:-}" in
       && echo "GCS emulator: up" || echo "GCS emulator: down"
     answers "${BIGQUERY_URL}/bigquery/v2/projects/sdfb-local/datasets" \
       && echo "BigQuery emulator: up" || echo "BigQuery emulator: down"
+    answers "${LLM_URL}/v1/models" \
+      && echo "model server: up on port 8000 (launches reuse it)" \
+      || echo "model server: not running (a launch starts its own)"
+    docker stats --no-stream --format \
+      'memory {{.Name}}: {{.MemUsage}}' 2>/dev/null || true
+    ;;
+  logs)
+    compose logs --tail 50 --follow "$@"
+    ;;
+  seed)
+    seed "$@"
+    ;;
+  reset)
+    compose down
+    up
     ;;
   down)
     compose down
@@ -96,8 +131,12 @@ case "${1:-}" in
     compose down
     colima stop
     ;;
+  llm)
+    cd "${repo}"
+    exec uv run python scripts/local/serve_llm.py "$@"
+    ;;
   *)
-    echo "usage: $0 up|status|down|stop-vm" >&2
+    echo "usage: $0 up|status|logs|seed|reset|down|stop-vm|llm" >&2
     exit 2
     ;;
 esac
