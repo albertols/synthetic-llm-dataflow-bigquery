@@ -1,8 +1,9 @@
 # ADR 0047 — A local Apple Silicon stack: the production client over vllm-metal, BigQuery and GCS emulators
 
-**Status:** ACCEPTED on an Apple M6 / 32 GB (2026-12-01) — the opt-in suite (`pytest -m "local_llm or emulator"`, 8 tests, one real-model launch per engine among them) is green on branch `vllm-local-macos`; see Acceptance.
-**Evidence:** the server bake-off, [`docs/designs/2026-12-01-local-llm-server-bakeoff.md`](../designs/2026-12-01-local-llm-server-bakeoff.md) (raw results `runs/local_bakeoff/*.json`), and the emulator checks recorded under Context.
-**Amends:** [ADR 0010](0010-m4-local-smoke-mlx.md) — it ruled out vLLM on Apple Silicon ("Metal support is experimental at best"); an official Metal backend now exists and passes this project's request.
+**Status:** ACCEPTED on an Apple M6 / 32 GB (2026-12-01; extended 2026-12-02 with D7–D9) — the opt-in suite (`pytest -m "local_llm or emulator"`, 13 tests: one real-model launch per engine, one relational launch per public-data model, one relational launch written by the model) is green on branch `vllm-local-macos`; see Acceptance.
+**Evidence:** the server bake-off, [`docs/designs/2026-12-01-local-llm-server-bakeoff.md`](../designs/2026-12-01-local-llm-server-bakeoff.md) (raw results `runs/local_bakeoff/*.json`), the emulator checks recorded under Context, and the timings in [`docs/LOCAL_STACK.md`](../LOCAL_STACK.md) §11.
+**Supersedes:** [ADR 0010](0010-m4-local-smoke-mlx.md) — it ruled out vLLM on Apple Silicon ("Metal support is experimental at best"); an official Metal backend now exists and passes this project's request, and the in-process MLX client ADR 0010 introduced is removed (D7).
+**Companion:** [`docs/LOCAL_STACK.md`](../LOCAL_STACK.md), the day-to-day guide (commands, the three relationship models, troubleshooting).
 **Extends:** [ADR 0014](0014-vllm-model-client-owns-server.md) — the client still owns its server; only the command that starts it changes.
 **Keeps:** [ADR 0001](0001-no-managed-gcp-services.md) (nothing managed, nothing external: the server is local and offline) · [ADR 0008](0008-ci-driven-builds.md) (images are still built in CI; no image is built or run locally) · [ADR 0041](0041-evaluation-standalone-package.md) (`FnApiRunner`, not Prism, for an in-process run).
 
@@ -27,7 +28,9 @@ The emulator is not BigQuery, and three of its behaviours shape the design (0.8.
 |---|---|
 | "Already exists", "not found on delete" and unsupported SQL come back as HTTP 500 with reason `internalError`, which google-cloud-bigquery retries for 10 minutes per call (40 for a query job). A `create_dataset(exists_ok=True)` on an existing dataset held a script for 8 minutes. | The shims cap the client's default retry deadlines at 5 s. The pipeline's best-effort probes (`INFORMATION_SCHEMA.PARTITIONS`, absent in the emulator) then fail fast into the `except` they already have. |
 | A numeric `maxLength` / `precision` / `scale` in a table schema is rejected. | Seeded tables use `derive_bq_load_schema`, the name/type/mode/description projection the pipeline's own load jobs already use. |
-| The reply to an uploaded load job carries no state; the Python client reads that as "not started" and re-submits. | Seeding writes rows with `insert_rows_json`. The driver-side stores that load with `load_table_from_json` (pool, stats and fan-out caches) stay off locally; they are optional by design. |
+| The reply to an uploaded load job carries no state; the Python client reads that as "not started" and re-submits. A load job that reads `gs://` from the GCS emulator completes normally. | The fixtures are seeded with `insert_rows_json`, the public tables with load jobs from the bucket (D8). The driver-side stores that load with `load_table_from_json` (pool, stats and fan-out caches) stay off locally; they are optional by design. |
+| It keeps every query's result, in a dataset of its own that never expires, and its Go heap had no limit: in a 2 GB VM the third relational launch was OOM-killed. With `GOMEMLIMIT` a dozen fit, each a little slower than the last; dropping the result datasets afterwards kept memory flat but not speed, and cost more than a restart. | The emulator is treated as disposable (D9): `GOMEMLIMIT` in the compose file, a reset that reseeds in seconds, a launcher note when results have piled up, and an emulator test session that starts from a reset. |
+| It has no indexes: an anti join of two 70,000-row tables did not finish in ten minutes. | The key check of `peek.py fk` is a set difference (`EXCEPT DISTINCT`), two seconds on the same tables. |
 
 ## Decision
 
@@ -82,7 +85,7 @@ It **refuses any host that is not loopback HTTP**: anonymous credentials are nev
 
 ### D4 — two emulators under Colima, pinned
 
-`scripts/local/compose.yaml` pins `ghcr.io/goccy/bigquery-emulator:0.8.1` and `fsouza/fake-gcs-server:1.56.1` (both publish `linux/arm64`), bound to loopback, state in memory. [Colima](https://github.com/abiosoft/colima) is the runtime: installed from Homebrew with no GUI and no licence step. `stack.sh up` starts both and seeds the fixture tables; `down` is a clean slate.
+`scripts/local/compose.yaml` pins `ghcr.io/goccy/bigquery-emulator:0.8.1` and `fsouza/fake-gcs-server:1.56.1` (both publish `linux/arm64`), bound to loopback, state in memory, and the BigQuery one with `GOMEMLIMIT` set (the Context table says why). [Colima](https://github.com/abiosoft/colima) is the runtime: installed from Homebrew with no GUI and no licence step. `stack.sh up` starts both and seeds the tables; `down` is a clean slate.
 
 ### D5 — tests are opt-in by marker name
 
@@ -92,17 +95,50 @@ Two markers, `local_llm` and `emulator`. A conftest hook skips a test carrying o
 
 | Left alone | Why |
 |---|---|
-| `docker/flex_template_metadata.json` (`^(vllm\|mlx\|fake)$`) | the template refuses `vllm_local`, so the value cannot reach a Dataflow launch |
+| `docker/flex_template_metadata.json` accepts `^(vllm\|fake)$` | the template refuses `vllm_local`, so the value cannot reach a Dataflow launch (D7 took `mlx` out of that pattern; it adds nothing to it) |
 | `composer/` (`("vllm", "fake")`) | same |
-| `docker/Dockerfile`, the `gpu` extra | the new `local` extra carries a darwin/arm64 marker; the image's dependency set is identical (287 packages before and after, compared from `uv export`) |
-| the config catalogue and rendered `generator.yaml` | editing its prose would move `generator_defaults_digest` for every production launch |
+| `docker/Dockerfile`, the `gpu` extra | the `local` extra carries a darwin/arm64 marker; the image's dependency set is identical (compared from `uv export`) |
 
-## The four `client_type` values
+### D7 — the in-process MLX client is retired
+
+`client_type=mlx` (`MLXModelClient`, ADR 0010) is removed, with its `mlx` extra, `scripts/hello_synthetic_mlx.py` and `docs/M4_LOCAL_SMOKE.md`. It ran `mlx-lm` inside the pipeline's process with the schema pasted into the prompt: no guided decoding, `seed`, `top_p` and `top_k` accepted and ignored, `n` choices generated one after another. Nothing automated used it, it shipped in the Solution Guides copy although it could not run on Dataflow, and a green run on it said little about vLLM. `vllm_local` covers what it was for, with the production request.
+
+Two launch surfaces change with it, and both are visible to a deployment:
+
+| Surface | Change | Effect |
+|---|---|---|
+| `docker/flex_template_metadata.json` | `client_type` accepts `^(vllm\|fake)$` | a launch with `mlx` is refused by the template; before, it failed on the worker, where the dependency is not installed |
+| the config reference (`catalogue.yaml`, rendered `generator.yaml`) | the `client_type` comment names `vllm`, `vllm_local`, `fake` | `generator_defaults_digest` changes once: a `generator_defaults_mismatch` WARNING if image and DAG are deployed out of step. No default value changes |
+
+The frozen configuration goldens are not regenerated: `config_parity.REMOVED_CHOICES` takes the value out of master's list the way `ADDED_CHOICES` appends one, and a test holds both to that.
+
+What is lost, plainly: a real-model check with no server to install, and the only local path that was shown to load Gemma 4 E4B. vllm-metal has been measured here with Qwen 2.5 7B only; Gemma 4 on it, and the stack on a 24 GB Mac, are untested.
+
+### D8 — public relational data, fetched once and never committed
+
+Local launches need related tables, and the ones the Solution Guides deployment uses (`bigquery-public-data.thelook_ecommerce`) cannot be queried without a GCP project. The same tables are published as Parquet in the public bucket Google's [Analytics Lakehouse solution](https://github.com/GoogleCloudPlatform/terraform-google-analytics-lakehouse) copies from, readable with no account. `scripts/local/public_data.py` downloads six of them into `data/` (gitignored), pinned by size and MD5, and `seed_emulators.py` loads a **referentially closed subset**: a deterministic sample of users with everything they reach, checked for unique keys and zero orphans, composite keys as tuples, before anything is loaded. In the pinned export all six primary keys are unique and none of the eight foreign keys has an orphan.
+
+Three relationship models run on it. One is the deployment's own (`config/relationships/gcp_public_fk_example.yaml`); the other two exist for the local stack and live in `scripts/local/relationships/`, outside the folder whose example models ship. Each has a panel in [`docs/LOCAL_STACK.md`](../LOCAL_STACK.md) §5.
+
+| Model | Shapes it exercises |
+|---|---|
+| the deployment's | 1:N chain, widened driving edge, implied edge, external parent |
+| `thelook_star.yaml` | five tables and two roots in one job, an independent (star-dimension) edge |
+| `thelook_inventory.yaml` | chained driving edges, the last one-to-one |
+
+The public tables keep to their own datasets (`thelook_ecommerce`, landing in `thelook_synthetic`): the fixtures also have an `orders`. The relationship model is a launcher **flag** (`--relationships`), and the local config file no longer sets `relationships_uri`, for the reason D3 gives for the client. A true diamond (a conditional edge) is not in this data.
+
+### D9 — the emulator is disposable, and the rest is inspectable
+
+The BigQuery emulator's memory and response times grow with every query until it is restarted (Context). Rather than work around that inside it, the stack makes a restart cheap and visible: `stack.sh reset` reseeds in seconds, the launcher and `peek.py tables` print a note once results have piled up, a stopped emulator is reported in one line, and the emulator test session starts from a reset.
+
+`scripts/local/peek.py` answers the daily questions with no Cloud SDK: tables, rows, any query, the latest `validation_runs`, the DLQ, bucket objects, and `fk`, which counts duplicated primary keys and orphan keys of a relationship model on what landed. `stack.sh llm` runs the server in the foreground with the client's own command and environment; the reuse probe the client inherits then makes every launch attach to it, so its log is in view and the model is loaded once.
+
+## The three `client_type` values
 
 ```mermaid
 flowchart TB
   classDef gpu   fill:#7a3fd1,color:#fff,stroke:#5a2f9d
-  classDef cpu   fill:#1baf7a,color:#fff,stroke:#127a55
   classDef data  fill:#6b7280,color:#fff,stroke:#4b5563
 
   subgraph V["vllm — production"]
@@ -110,9 +146,6 @@ flowchart TB
   end
   subgraph VL["vllm_local — this ADR"]
     L1["🧠 VLLMLocalModelClient<br/>same request"]:::gpu --> L2["🧠 vllm-metal, Metal<br/>guided JSON"]:::gpu
-  end
-  subgraph M["mlx — ADR 0010"]
-    M1["⚙️ MLXModelClient<br/>own request"]:::cpu --> M2["🧠 mlx-lm in-process<br/>schema in the prompt"]:::gpu
   end
   subgraph F["fake — CI"]
     F1["⚪ FakeModelClient"]:::data --> F2["⚪ canned or echoed<br/>no model"]:::data
@@ -123,13 +156,14 @@ flowchart TB
 |---|---|---|---|---|---|
 | `vllm` | Dataflow L4/T4 | vLLM, owned by the client | yes | yes | yes |
 | `vllm_local` | Apple Silicon | vllm-metal, owned by the same client code | yes | yes | **no** |
-| `mlx` | Apple Silicon | none (in-process) | no | yes | yes (historical) |
 | `fake` | anywhere | none | n/a | no | yes |
 
 ## Alternatives considered
 
 - **vllm-mlx as the server.** Faster to install (`uv tool install`), a rich feature set, but its own CLI and its own constrained-decoding path, and it failed gates the production request needs. Measured, not assumed: see the write-up.
-- **Keep `MLXModelClient` and add guided decoding to it.** That would be a second implementation of what vLLM does, maintained here, and still a different request path.
+- **Keep `MLXModelClient` and add guided decoding to it.** That would be a second implementation of what vLLM does, maintained here, and still a different request path. It was first left in place beside the new client, then removed (D7).
+- **Committed sample data, or a seeded generator.** Rows in git were ruled out (no data in the repository), and invented tables would not be the ones the deployment generates from.
+- **Persisting the emulator's tables across restarts** (`--database`). It reloads every stored query result as well, so a restart freed nothing; an in-memory emulator that reseeds in seconds is simpler.
 - **A local sink instead of shimming Beam.** `build_pipeline()` accepts any sink, and a load-job sink over `load_json_rows` was the named fallback. It was not needed: the real `WriteToBigQuery` works with the shim, and keeping the production sink in a local run is the more useful test.
 - **Native emulator binaries without Docker.** Less memory, but nothing reusable in CI, and a second way to run the same thing.
 - **Docker Desktop / OrbStack.** Both work with the same compose file (`stack.sh` accepts either compose command); neither can be installed unattended.
@@ -142,21 +176,25 @@ flowchart TB
 - The inherited reuse probe binds to **any** healthy server on the port that lists the model name. On a worker that is the point (ADR 0014); on a Mac it means a server left running, or another tool serving the same directory on port 8000, is used without a word. `vllm_reuse` in the log says so.
 - vllm-metal is young (0.x) and tracks a newer vLLM than the image's lock. A schema accepted locally is strong evidence, not proof, for the pinned production version; the Dataflow E2E run remains the acceptance for a release.
 - Two more things to keep installed on a development Mac (Colima, vllm-metal) and 14 GiB of weights.
-- `MLXModelClient` is now the weaker local path. It is left in place; retiring it is a separate decision.
+- There is one local real-model path, not two, and it is the production client. A Mac that cannot hold the checkpoint has the fake client and Dataflow, as before ADR 0010.
+- The BigQuery emulator has to be reset now and then; landed tables do not survive that. What needs to be kept is kept by rerunning: a launch is seconds to minutes.
+- With the product's defaults the public tables need no LLM call at all (every text column is grown from its shape), so a "real model" relational run proves nothing about serving unless `--freetext_expansion=off` is passed. The guide says so and the model-in-the-loop test passes it.
 
 ## Acceptance
 
-Falsifiable, on a set-up Mac (`scripts/local/bootstrap_macos.sh --weights`, `scripts/local/stack.sh up`):
+Falsifiable, on a set-up Mac (`scripts/local/bootstrap_macos.sh --weights --data`):
 
 1. `uv run pytest -m "not gpu and not gcp" -q` is green and runs none of the opt-in tests.
 2. `uv run pytest -m emulator -q`: the reference SELECT and live DDL extraction read the emulator; a launch with `--client_type=fake` lands 20 rows with 20 distinct keys, an empty DLQ and a `PASSED` row in `validation_runs`.
-3. `uv run pytest -m local_llm -q`: `generate_json(..., n=4)` against the real server returns 4 choices, every value matching the schema's `pattern`; a seeded request repeats; a second client binds to the running server without spawning.
-4. `uv run pytest -m "local_llm or emulator" -q`: for `b1_rag` and for `b2_library`, one launch with the real model lands 20 rows, records `PASSED` with the repo-relative `model_uri`, and logs `vllm_ready` or `vllm_reuse` (a run that never reached the model fails this test).
-5. `git diff master -- packages/sdfb-beam/src/sdfb_beam/handlers/vllm_client.py docker/ composer/` is empty.
+3. The same command: the seeded public subset has no orphan on any of its eight foreign keys, checked by SQL in the emulator; and for each of the three relationship models one launch of `order_items` lands every table of the component, each recorded `PASSED` with an empty DLQ, with no duplicated primary key and no orphan key. The inventory model lands no stock item twice in `order_items`.
+4. `uv run pytest -m local_llm -q`: `generate_json(..., n=4)` against the real server returns 4 choices, every value matching the schema's `pattern`; a seeded request repeats; a second client binds to the running server without spawning.
+5. `uv run pytest -m "local_llm or emulator" -q`: for `b1_rag` and for `b2_library`, one launch with the real model lands 20 rows, records `PASSED` with the repo-relative `model_uri`, and logs `vllm_ready` or `vllm_reuse` (a run that never reached the model fails this test); and one relational launch with `--freetext_expansion=off` lands its component with keys intact and logs `freetext_pool_built`.
+6. With `scripts/local/stack.sh llm` running, two consecutive launches each log `vllm_reuse`, neither starts nor stops a server, and the server answers afterwards.
+7. `git diff master -- composer/ docker/Dockerfile` is empty; `vllm_client.py` differs by one docstring sentence and `docker/flex_template_metadata.json` by the `client_type` parameter (D7).
 
 ## Figure provenance
 
-The measured figures belong to the bake-off write-up and are generated by `scripts/doc/make_local_server_bakeoff_figures.py`; this ADR types no measured number of its own beyond the emulator observations in Context, which were read off the runs that established them. The two diagrams above are inline mermaid in the house classes.
+The measured figures belong to the bake-off write-up and are generated by `scripts/doc/make_local_server_bakeoff_figures.py`; the loop's wall-clock times are in the guide (`docs/LOCAL_STACK.md` §11). This ADR types no measured number of its own beyond the emulator observations in Context, which were read off the runs that established them. The two diagrams above are inline mermaid in the house classes; the three relationship-model panels are in the guide.
 
 | Source | Link | Retrieved |
 |---|---|---|
@@ -169,3 +207,4 @@ The measured figures belong to the bake-off write-up and are generated by `scrip
 | Colima | <https://github.com/abiosoft/colima> | 2026-12-01 |
 | Beam: configurable BigQuery endpoint | <https://github.com/apache/beam/issues/28149> | 2026-12-01 |
 | Qwen2.5-7B-Instruct (Apache-2.0) | <https://huggingface.co/Qwen/Qwen2.5-7B-Instruct> | 2026-12-01 |
+| Analytics Lakehouse solution (the public `thelook_ecommerce` export, Apache-2.0 bucket) | <https://github.com/GoogleCloudPlatform/terraform-google-analytics-lakehouse> | 2026-12-02 |

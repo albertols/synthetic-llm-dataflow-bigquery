@@ -17,7 +17,7 @@ flowchart LR
   G --> H{needs GCP?}
   H -- yes --> I[gcloud auth + .envrc]
   H -- no --> J[laptop work only]
-  G --> K[bootstrap_macos.sh<br/>Colima · vllm-metal · weights]
+  G --> K[bootstrap_macos.sh<br/>Colima · vllm-metal · weights · data]
   K --> L[stack.sh up<br/>BigQuery + GCS emulators]
   L --> M[run_local.py<br/>pipeline end to end, real LLM]
 ```
@@ -111,7 +111,6 @@ removes what it is not asked for:
 ```bash
 uv sync --all-packages --group dev --extra local                                    # the local stack (§11)
 uv sync --all-packages --group dev --extra local --extra embedding --extra library  # + B.1 RAG / B.2 library dev
-uv sync --all-packages --group dev --extra mlx                                      # the older in-process MLX smoke
 # never --extra gpu on a Mac: vLLM's CUDA build is Linux-only and runs only in the Dataflow image
 ```
 
@@ -207,10 +206,10 @@ that starts the server. The pipeline, the launcher and Beam's BigQuery sinks are
 ### 11.1 One-time setup
 
 ```bash
-scripts/local/bootstrap_macos.sh --weights
+scripts/local/bootstrap_macos.sh --weights --data
 ```
 
-It is safe to re-run and does four things:
+It is safe to re-run and does five things:
 
 | Step | What | Notes |
 |---|---|---|
@@ -218,6 +217,7 @@ It is safe to re-run and does four things:
 | LLM server | `brew tap vllm-project/vllm-metal https://github.com/vllm-project/vllm-metal` then `brew install vllm-project/vllm-metal/vllm-metal` | a private Python 3.12; about 2.3 GB and 6 minutes. It does not support Python 3.14, which is why it is not a project dependency |
 | Python client | `uv sync --all-packages --group dev --extra local` | adds `openai`, the client library production also uses |
 | Weights (`--weights`) | `Qwen/Qwen2.5-7B-Instruct` → `models/qwen-2.5-7b-instruct/v1` | 14.2 GiB, once; `models/` is gitignored |
+| Public tables (`--data`) | six `thelook_ecommerce` tables → `data/thelook_ecommerce/` | 47 MB, once, from a public bucket that needs no account; checksums pinned; `data/` is gitignored |
 
 The weights are the unconverted Hugging Face checkpoint (bf16 safetensors), the same files a
 Dataflow launch reads from GCS. This download is the only time the Hub is contacted: the
@@ -242,52 +242,29 @@ vocab.json                       2776833
 
 ### 11.2 Every day
 
+The commands, the data, the three relational models, how to look inside the emulators and
+how to keep the model server running between runs are in one place:
+**[`docs/LOCAL_STACK.md`](docs/LOCAL_STACK.md)**. The shortest loop:
+
 ```bash
 scripts/local/stack.sh up        # Colima (if stopped) + both emulators + seed
-uv run python scripts/local/run_local.py --table customers                      # b1_rag, 50 rows, real model
-uv run python scripts/local/run_local.py --table customers --engine b2_library --num_rows 200
+uv run python scripts/local/run_local.py --table customers          # one table, real model
+uv run python scripts/local/run_local.py --table order_items \
+    --source_dataset thelook_ecommerce \
+    --relationships config/relationships/gcp_public_fk_example.yaml  # three related tables
+uv run python scripts/local/peek.py runs                             # did they pass?
 scripts/local/stack.sh down      # discards every emulator table and object
 ```
 
-`stack.sh up` seeds `sdfb-local.synthetic_source.{customers,orders}` from the test fixtures
-and creates the `dlq` and `validation_runs` tables. A run lands in
-`sdfb-local.synthetic_data.<table>` and records itself in `validation_runs`, exactly as on
-Dataflow. The LLM server is not part of the stack: the pipeline starts it on the first
-generation and stops it at the end, as a worker does.
-
-Anything after `--` reaches the pipeline unchanged and wins over the launcher's own flags,
-so a local run can set whatever a Dataflow launch can:
-
-```bash
-uv run python scripts/local/run_local.py --table customers -- --client_type=fake   # no model at all: seconds
-uv run python scripts/local/run_local.py --table customers -- --similarity=0.8
-uv run python scripts/local/run_local.py --table customers --model models/<family>/<model>/<version>
-```
+A run lands in the emulator and records itself in `validation_runs`, exactly as on Dataflow.
+The LLM server is not part of the stack: a launch starts it on the first generation and stops
+it at the end, as a worker does (`scripts/local/stack.sh llm` keeps one running instead).
 
 As on every launch, a key set in the config file wins over its flag
-([ADR 0043](docs/adr/0043-generator-config.md)).
-[`config/generator.local.example.yaml`](config/generator.local.example.yaml) therefore pins
-only the emulator's tables and two settings that make the `customers` fixture reach the
-model at all; to change those, copy it to `config/<name>.local.yaml` (gitignored) and pass
-`--config`.
-
-The fixtures are ten and five rows. They exercise the path — reads, guided JSON, sinks,
-the validation record — not generation quality: with so little to profile, the engine
-rejects most of the model's values as off-shape and tops the pool up itself
-(`freetext_pool_shape_topup` in the log). For quality work, seed a larger table.
-
-Read what landed (the `bq` CLI is not needed):
-
-```bash
-uv run python - <<'PY'
-import sys; sys.path.insert(0, "scripts/local")
-import emulator_shims; emulator_shims.install()
-from google.cloud import bigquery
-for row in bigquery.Client().query(
-    "SELECT * FROM `sdfb-local.synthetic_data.customers` LIMIT 5").result():
-  print(dict(row))
-PY
-```
+([ADR 0043](docs/adr/0043-generator-config.md)), so
+[`config/generator.local.example.yaml`](config/generator.local.example.yaml) pins only the
+emulator's tables; the client, the weights and the relationship model are launcher flags. To
+change a file key, copy the file to `config/<name>.local.yaml` (gitignored) and pass `--config`.
 
 ### 11.3 Tests that use the stack
 
@@ -295,7 +272,7 @@ They are opt-in: each runs only when `-m` names its marker, so the default
 `pytest -m "not gpu and not gcp"` is unchanged on every machine.
 
 ```bash
-uv run pytest -m emulator -q                  # BigQuery + GCS paths, fake client
+uv run pytest -m emulator -q                  # BigQuery + GCS paths, fake client, three relational models
 uv run pytest -m local_llm -q                 # the production request against the real server
 uv run pytest -m "local_llm or emulator" -q   # all of it, including a real-model launch per engine
 ```
@@ -311,28 +288,22 @@ uv run pytest -m "local_llm or emulator" -q   # all of it, including a real-mode
 | Runner | `DataflowRunner` | `FnApiRunner` (in-process) |
 | BigQuery / GCS | the real services | emulators; see the limits below |
 
-Emulator limits worth knowing (goccy/bigquery-emulator 0.8.1):
-
-- It answers "already exists" and unsupported SQL with a 500, which the BigQuery client
-  retries; the shims cap that at 5 s. `INFORMATION_SCHEMA.PARTITIONS` is one such
-  statement, and the pipeline already treats it as best-effort.
-- It keeps no table constraints, so `run_local.py` passes the key (`--pk_cols`).
-- Partitioning and clustering are accepted and ignored; nothing here measures query cost.
-- Speed and memory on a laptop say nothing about L4/T4 throughput. For that, see
-  [`docs/RUN_PLAYBOOK.md`](docs/RUN_PLAYBOOK.md).
+The emulator is an approximation and has to be reset now and then; its limits are listed in
+[`docs/LOCAL_STACK.md`](docs/LOCAL_STACK.md) §9. Speed and memory on a laptop say nothing
+about L4/T4 throughput: for that, see [`docs/RUN_PLAYBOOK.md`](docs/RUN_PLAYBOOK.md).
 
 Why vllm-metal and not vllm-mlx, with the measurements:
 [`docs/designs/2026-12-01-local-llm-server-bakeoff.md`](docs/designs/2026-12-01-local-llm-server-bakeoff.md).
 
-### 11.5 Troubleshooting
+### 11.5 Troubleshooting the installation
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| `the BigQuery emulator does not answer` | stack not started | `scripts/local/stack.sh up` |
 | `no vllm executable on PATH` | server not installed, or a shell opened before the install | `scripts/local/bootstrap_macos.sh`; open a new shell |
 | `docker: unknown shorthand flag: 'f'` | Homebrew ships compose as `docker-compose`, not the `docker compose` plugin | use `scripts/local/stack.sh`, which handles both |
 | Server starts, then the Mac swaps heavily | not enough free unified memory for a 14 GiB checkpoint | close memory-heavy apps; `stack.sh stop-vm` returns the VM's 2 GB |
-| A server is still running after an interrupted run | the launch was killed before it could stop its server | `lsof -nP -iTCP:8000 -sTCP:LISTEN`, then kill that pid. Until then the next run **reuses** it: the client binds to any healthy server on the port that lists the model name, whatever started it |
+
+Everything that can go wrong once it is installed: [`docs/LOCAL_STACK.md`](docs/LOCAL_STACK.md) §10.
 
 ---
 
@@ -354,8 +325,8 @@ uv run pytest -m "not gpu and not gcp" -q
 ### Quick copy-paste (local stack, after the block above)
 
 ```bash
-scripts/local/bootstrap_macos.sh --weights
+scripts/local/bootstrap_macos.sh --weights --data
 scripts/local/stack.sh up
 uv run python scripts/local/run_local.py --table customers
-uv run pytest -m "local_llm or emulator" -q
+uv run pytest -m "local_llm or emulator" -q      # then: docs/LOCAL_STACK.md
 ```

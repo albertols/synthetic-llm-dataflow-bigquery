@@ -19,7 +19,7 @@ Locked rationale: [ADR 0001](docs/adr/0001-no-managed-gcp-services.md) (no manag
 ## Hardware split
 
 - **Any laptop** (no GPU, no GCP access): pure-Python work — `sdfb-core`, fake handlers, fixtures, unit tests, DirectRunner with mocked inference. Anything that imports `apache_beam[gcp]`, `vllm`, `torch`, `google.cloud.*` runs here **only with mocks**.
-- **Apple Silicon Mac, local stack** (ADR 0047; no GCP access needed): the pipeline end to end with a **real LLM** and **BigQuery/GCS emulators**. `client_type=vllm_local` is the production `VLLMModelClient` over a local vllm-metal server (installed outside the project's Python); `scripts/local/run_local.py` runs the unchanged launcher on `FnApiRunner`. Development only: it measures correctness, never L4/T4 throughput, and nothing in `packages/` may import `scripts/local/`. Setup: [`MAC_SETUP_FROM_SCRATCH.md`](MAC_SETUP_FROM_SCRATCH.md) §11.
+- **Apple Silicon Mac, local stack** (ADR 0047; no GCP access needed): the pipeline end to end with a **real LLM** and **BigQuery/GCS emulators**. `client_type=vllm_local` is the production `VLLMModelClient` over a local vllm-metal server (installed outside the project's Python); `scripts/local/run_local.py` runs the unchanged launcher on `FnApiRunner`, single-table or relational (`--relationships`) on the public `thelook_ecommerce` tables, which are downloaded once into `data/` and never committed. Development only: it measures correctness, never L4/T4 throughput, and nothing in `packages/` may import `scripts/local/`. Setup: [`MAC_SETUP_FROM_SCRATCH.md`](MAC_SETUP_FROM_SCRATCH.md) §11; daily commands: [`docs/LOCAL_STACK.md`](docs/LOCAL_STACK.md).
 - **M4 Pro 24GB** (clones the repo, has GCP creds, runs Dataflow): GPU container builds, vLLM benchmarks, real Dataflow submissions, BigQuery reads, model fit timing for B.2.
 
 Mark M4-only tests with `@pytest.mark.gpu` or `@pytest.mark.gcp`. The default `pytest` run excludes them. Local-stack tests carry `@pytest.mark.local_llm` and/or `@pytest.mark.emulator`: they are **opt-in**, skipped unless `-m` names the marker, so the default command needs no change.
@@ -38,12 +38,13 @@ uv run python scripts/dsg/headers.py        # licence headers — expect no outp
 uv run python scripts/doc/sync_design_refs.py   # `Design:` docstring lines vs docs/DESIGN.md — expect no output (`--fix` rewrites)
 ```
 
-Local stack (Apple Silicon, after `scripts/local/bootstrap_macos.sh --weights`):
+Local stack (Apple Silicon, after `scripts/local/bootstrap_macos.sh --weights --data`; all commands in [`docs/LOCAL_STACK.md`](docs/LOCAL_STACK.md)):
 
 ```bash
-scripts/local/stack.sh up                                    # emulators + seed
-uv run pytest -m "local_llm or emulator" -q                  # real server, emulators, one launch per engine
+scripts/local/stack.sh up                                    # emulators + seed (reset: a clean slate in seconds)
+uv run pytest -m "local_llm or emulator" -q                  # real server, emulators, single-table and relational launches
 uv run python scripts/local/run_local.py --table customers   # the pipeline, end to end
+uv run python scripts/local/peek.py runs                     # what landed: tables, rows, runs, keys (fk), objects
 ```
 
 Evaluator (standalone, not a workspace member — ADR 0041; always give the explicit test path, a bare `pytest` picks up the root config):
@@ -85,8 +86,8 @@ Import direction is **strict**: `sdfb-beam` depends on `sdfb-core`, never the ot
 - `packages/sdfb-beam/src/sdfb_beam/ddl/cli.py` — DDL extractor CLI.
 - `composer/synthetic_beam_bigquery.py` — the one generation DAG (`tables=explicit` keeps master's chain, `tables=all` runs batch jobs; ADR 0045 D6), with `composer/sdfb_batches.py` (its launch helpers and planner mirror) and `composer/sdfb_env.yaml` (the env overlay workflow 3's `sed` fills; the DAG itself has no marker).
 - `packages/sdfb-core/src/sdfb_core/launch/` — whole-model launches (selection, per-table source and rows, the batch planner, ADR 0045); `scripts/launch/run_model.py` — the CLI runner.
-- `scripts/local/run_local.py` — the same launcher on the Apple Silicon local stack (emulator shims, `FnApiRunner`, `client_type=vllm_local`; ADR 0047); `packages/sdfb-beam/src/sdfb_beam/handlers/vllm_local_client.py` — its model client.
-- `scripts/extract_ddl.py`, `scripts/hello_synthetic_mlx.py` — runnable entry shims (image build/push live in CI, see [ADR 0008](docs/adr/0008-ci-driven-builds.md)).
+- `scripts/local/run_local.py` — the same launcher on the Apple Silicon local stack (emulator shims, `FnApiRunner`, `client_type=vllm_local`; ADR 0047); `packages/sdfb-beam/src/sdfb_beam/handlers/vllm_local_client.py` — its model client; `scripts/local/peek.py` — read-only look at the emulators; `scripts/local/public_data.py` — the public tables.
+- `scripts/extract_ddl.py` — runnable entry shim (image build/push live in CI, see [ADR 0008](docs/adr/0008-ci-driven-builds.md)).
 - `packages/sdfb-evaluation/src/sdfb_evaluation/cli/main.py` — `sdfb-eval` (`plan`, `run`, `report`, `compare`, `catalogue`, `schemas`); the metric catalogue is `catalogue/metrics.yaml`.
 - `docker/flex_entry.py` — the flex template's entry: dispatches on `--sdfb_job` to generation or evaluation.
 - Scripts follow a `scripts/<scope>/` layout (`doc/`, `e2e/`, `release/`) — convention in [`scripts/README.md`](scripts/README.md); new scripts never land at the root.
@@ -143,7 +144,7 @@ M1 is complete end to end, laptop and Dataflow. The work since has been relation
 - **What was decided and why** → [`docs/adr/`](docs/adr/) (durable ADRs).
 - **What changed in a release, and where to write it** (the `[Unreleased]` block the release Action promotes into the tag's GitHub Release) → [`CHANGELOG.md`](CHANGELOG.md).
 - **What's the current scope and what's deferred** → [`docs/ROADMAP.md`](docs/ROADMAP.md).
-- **Running the pipeline on a Mac with a real LLM and no GCP** (vllm-metal behind the production client, BigQuery/GCS emulators, the opt-in tests) → [`MAC_SETUP_FROM_SCRATCH.md`](MAC_SETUP_FROM_SCRATCH.md) §11 · [ADR 0047](docs/adr/0047-local-macos-inference-and-emulators.md) · why vllm-metal: [`docs/designs/2026-12-01-local-llm-server-bakeoff.md`](docs/designs/2026-12-01-local-llm-server-bakeoff.md).
+- **Running the pipeline on a Mac with a real LLM and no GCP** (vllm-metal behind the production client, BigQuery/GCS emulators, public relational data, inspecting what landed, the opt-in tests) → [`docs/LOCAL_STACK.md`](docs/LOCAL_STACK.md) · setup: [`MAC_SETUP_FROM_SCRATCH.md`](MAC_SETUP_FROM_SCRATCH.md) §11 · [ADR 0047](docs/adr/0047-local-macos-inference-and-emulators.md) · why vllm-metal: [`docs/designs/2026-12-01-local-llm-server-bakeoff.md`](docs/designs/2026-12-01-local-llm-server-bakeoff.md).
 - **Personal-GCP E2E runs (T4, cost-capped)** → [`public_cloud/deploy/gcp/README.md`](public_cloud/deploy/gcp/README.md).
 - **Syncing a release into the Dataflow Solution Guides** (this repo is the golden source; the DSG copy is generated, never hand-edited) → `/dsg-sync <tag>` · skill [`.claude/skills/dsg-sync/SKILL.md`](.claude/skills/dsg-sync/SKILL.md) · [ADR 0040](docs/adr/0040-dsg-donation-golden-source-sync.md). DSG-only files live in `dsg/`.
 
