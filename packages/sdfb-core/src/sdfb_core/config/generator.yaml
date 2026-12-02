@@ -624,8 +624,8 @@ relational:
 # =========================================================================
 serving:
   # Model client — Which ModelClient generates: vllm (a server the worker
-  # owns), mlx (local Apple smoke) or fake (no model). [--client_type ·
-  # ADR 0014]
+  # owns), vllm_local (the same client over a local server, Apple Silicon
+  # development) or fake (no model). [--client_type · ADR 0014, 0047]
   # ↑ vllm: real free-text pools on a GPU worker. · ↓ fake: exercises the
   # whole Dataflow → BigQuery path without a GPU.
   client_type: vllm

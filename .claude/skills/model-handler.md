@@ -52,8 +52,8 @@ first adopted them. ADR 0014 reversed that the next day:
 - `packages/sdfb-core/src/sdfb_core/engines/base.py` — the `ModelClient` Protocol.
 - `packages/sdfb-beam/src/sdfb_beam/handlers/vllm_client.py` — `VLLMModelClient`.
 - `packages/sdfb-beam/src/sdfb_beam/handlers/fake_client.py` — fixture-driven test impl (laptop).
-- `packages/sdfb-beam/src/sdfb_beam/handlers/mlx_client.py` — Apple Silicon smoke impl ([ADR 0010](../../docs/adr/0010-m4-local-smoke-mlx.md)).
-- `packages/sdfb-beam/src/sdfb_beam/cli/run_pipeline.py` — `build_model_client()` (`--client_type` ∈ `vllm | mlx | fake`).
+- `packages/sdfb-beam/src/sdfb_beam/handlers/vllm_local_client.py` — `VLLMLocalModelClient`: the same client over a local vllm-metal server, Apple Silicon development ([ADR 0047](../../docs/adr/0047-local-macos-inference-and-emulators.md)).
+- `packages/sdfb-beam/src/sdfb_beam/cli/run_pipeline.py` — `build_model_client()` (`--client_type` ∈ `vllm | vllm_local | fake`).
 - `config/models.yml` — GCS URI, `vllm_server_kwargs`, licence per model.
 
 ## The request — structured outputs on the chat endpoint

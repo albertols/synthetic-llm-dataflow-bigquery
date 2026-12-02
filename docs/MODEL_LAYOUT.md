@@ -7,7 +7,7 @@ Where model weights live, in what format, for which runner.
 | Runner | Model source | Inference backend | Weight format |
 |---|---|---|---|
 | **DirectRunner (this laptop)** | `FakeModelClient` (no real model) | n/a — test fake | n/a |
-| **DirectRunner (M4 — stretch / optional)** | `./models/{family}/{model}/{version}/` | MLX, llama.cpp, or vLLM-CPU | safetensors (or GGUF) |
+| **Local stack (Apple Silicon, development)** | `models/{family}/{model}/{version}/` | vllm-metal behind the production client (`client_type=vllm_local`) | safetensors, as staged |
 | **Dataflow (L4 GPU workers)** | `gs://{bucket}/synthetic/models/{family}/{model}/{version}/` | vLLM with CUDA | safetensors + AWQ Q4 |
 
 For DirectRunner work no real model is needed — `FakeModelClient` substitutes. Everything below is for the real-LLM paths (shipped; kept as the staging reference).
@@ -66,21 +66,16 @@ Mirror the GCS structure under the repo's `./models/` (gitignored — see `.giti
 
 The pipeline flag accepts both `gs://…` and local paths, so the same code path works for laptop/M4-local and Dataflow.
 
-## Apple Silicon (M4) caveat
+## Apple Silicon
 
-vLLM targets CUDA. On the M4's unified-memory GPU it will fall back to CPU (slow) — for real local inference on M4 you'd typically use one of:
+vLLM's CUDA build does not run on a Mac. For development, the source repository runs the production client over [vllm-metal](https://github.com/vllm-project/vllm-metal), the vLLM project's Metal backend: `client_type=vllm_local` (ADR 0047). It serves the same HuggingFace-layout directory, unconverted and offline, and sends the request `VLLMModelClient` sends on Dataflow.
 
-- **MLX / mlx-lm** — Apple's framework, fast on M-series. Reads HuggingFace-layout safetensors directly.
-- **llama.cpp / GGUF** — needs converted GGUF weights (`convert-hf-to-gguf.py`).
-- **Ollama** — wraps llama.cpp.
+So there are three practical paths:
+1. `FakeModelClient` + DirectRunner — exercise the pipeline with no model.
+2. `client_type=vllm_local` — a real model on an Apple Silicon Mac, for correctness; never for throughput.
+3. `VLLMModelClient` on Dataflow with L4 workers — the production path.
 
-A future `MLXModelClient` (out of M1 scope) would slot into the `ModelClient` Protocol exactly the same as `VLLMModelClient`. The Beam DAG doesn't care.
-
-For M1 specifically, **on M4 you have two practical paths**:
-1. `FakeModelClient` + DirectRunner — exercise the pipeline locally with no GPU.
-2. `VLLMModelClient` on Dataflow with L4 workers — the production path.
-
-A real-model DirectRunner run on M4 with MLX is a nice-to-have for §6 (B.2 spike) and §7 (B.1 spike), not a blocker.
+Measured with Qwen 2.5 7B Instruct only; the other registry entries, Gemma 4 included, have not been tried on vllm-metal.
 
 ## How to download (canonical procedure)
 
@@ -218,14 +213,16 @@ GPU validation happens via a small Dataflow probe job once the image is built (e
 
 > **Version requirement (resolved 2026-05-21):** Gemma 4 (`model_type=gemma4`) needs **transformers ≥ 5.5.0**, which vLLM only adopted in **v0.20.0** (v0.21.0 deprecates transformers v4). Older vLLM fails at config parse (`rope_scaling should have a 'rope_type' key`). The `[gpu]` extra pins `vllm>=0.21.0` and `[embedding]` `transformers>=5.5.0`. vLLM has full Gemma 4 support (MoE, multimodal, reasoning, tool-use) since v0.20 — no fallback model needed. Before the probe: `uv lock`, and confirm the CUDA runtime bundled in the resolved torch wheels is supported by the Dataflow-installed NVIDIA driver.
 
-## Runtime load — local M4 (stretch goal, MLX example)
+## Runtime load — Apple Silicon
 
-```python
-# An MLXModelClient would look roughly like this — not in M1 scope.
-def setup(self):
-    from mlx_lm import load
-    self.model, self.tokenizer = load(str(self.local_model_path))
+```bash
+# What VLLMLocalModelClient starts (HF_HUB_OFFLINE=1, TRANSFORMERS_OFFLINE=1):
+vllm serve models/qwen-2.5-7b-instruct/v1 \
+    --served-model-name models/qwen-2.5-7b-instruct/v1 \
+    --host 127.0.0.1 --port 8000 --gpu-memory-utilization 0.7 --max-model-len 8192
 ```
+
+The directory is served in place, under its own relative path: that string is what the run records as `model_uri`.
 
 ## What NOT to do
 

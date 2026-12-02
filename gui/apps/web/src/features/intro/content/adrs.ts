@@ -46,7 +46,12 @@ export const ADRS: readonly AdrRef[] = [
     title: "One image for launcher and workers",
     file: "0009-single-flex-template-image.md",
   },
-  { number: "0010", section: 2, title: "Local smoke test on Apple Silicon", file: "0010-m4-local-smoke-mlx.md" },
+  {
+    number: "0010",
+    section: 2,
+    title: "Local smoke test on Apple Silicon (superseded by 0047)",
+    file: "0010-m4-local-smoke-mlx.md",
+  },
   {
     number: "0011",
     section: 3,

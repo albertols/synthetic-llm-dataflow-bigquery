@@ -11,11 +11,17 @@ const MASTER_TIP = "A constant: changing it is a code edit, a test run and an im
 type ProseField = "purpose" | "up" | "down";
 
 /**
- * Prose rewritten since master because it promised effects the code does not have: both keys
- * change only the source_table_stats rows (A1 final review F4). Exactly these ids and fields;
- * each reads as master's in the snapshot only while it equals the text here.
+ * Prose rewritten since master. Two keys promised effects the code does not have: they change
+ * only the source_table_stats rows (A1 final review F4). client_type named a value that no
+ * longer exists: the in-process MLX client is retired and vllm_local added (ADR 0047). Exactly
+ * these ids and fields; each reads as master's in the snapshot only while it equals the text here.
  */
 const REWRITTEN_PROSE: Record<string, Partial<Record<ProseField, string>>> = {
+  client_type: {
+    purpose:
+      "Which ModelClient generates: vllm (a server the worker owns), vllm_local (the same client over a local " +
+      "server, Apple Silicon development) or fake (no model).",
+  },
   shape_mix_top_k: {
     purpose:
       "How many character-shape masks (9 digit, A upper, a lower) a column's source_table_stats entry " +

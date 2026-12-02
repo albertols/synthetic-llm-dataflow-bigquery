@@ -410,7 +410,7 @@ class ServingSettings(_Section):
   SECTION = "serving"
   # vllm_local (ADR 0047) is the Apple Silicon development client; the
   # Flex template's own parameter check does not accept it.
-  client_type: Literal["vllm", "mlx", "fake", "vllm_local"] = _flag()
+  client_type: Literal["vllm", "fake", "vllm_local"] = _flag()
   model_uri: str | None = _flag()
   # None = derived from gpu (DTYPE_OF_GPU); an explicit value wins.
   vllm_dtype: VllmDtype | None = _flag()

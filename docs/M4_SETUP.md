@@ -83,12 +83,12 @@ Optional extras for M4 work:
 
 ```bash
 uv sync --all-packages --group dev --extra embedding --extra library   # RAG (§7) / library (§6) dev
-uv sync --package sdfb-beam --extra mlx                  # real-LLM smoke (see M4_LOCAL_SMOKE.md)
+uv sync --all-packages --group dev --extra local                        # the local stack: a real LLM on this Mac
 ```
 
-**Do NOT install `--extra gpu` on the M4.** vLLM is CUDA-only and the `[gpu]` extra is marked `sys_platform == 'linux'`, so it's a no-op here by design — vLLM only ever runs inside the Dataflow container ([ADR 0010](adr/0010-m4-local-smoke-mlx.md)). On the M4 you exercise the LLM path through MLX, never vLLM. The `[gpu]` extra is resolved only when the linux GPU image is built (`docker/Dockerfile`).
+**Do NOT install `--extra gpu` on the M4.** vLLM is CUDA-only and the `[gpu]` extra is marked `sys_platform == 'linux'`, so it's a no-op here by design — vLLM's CUDA build only ever runs inside the Dataflow container. The `[gpu]` extra is resolved only when the linux GPU image is built (`docker/Dockerfile`).
 
-Since [ADR 0047](adr/0047-local-macos-inference-and-emulators.md) a Mac can also run the **production client** against a local server: vllm-metal, the vLLM project's Metal backend, installed outside this project's Python, plus BigQuery and GCS emulators. That is the local stack — setup and daily commands in [`MAC_SETUP_FROM_SCRATCH.md`](../MAC_SETUP_FROM_SCRATCH.md) §11.
+A Mac runs the **production client** against a local server instead ([ADR 0047](adr/0047-local-macos-inference-and-emulators.md)): vllm-metal, the vLLM project's Metal backend, installed outside this project's Python, plus BigQuery and GCS emulators. That is the local stack — one-time setup in [`MAC_SETUP_FROM_SCRATCH.md`](../MAC_SETUP_FROM_SCRATCH.md) §11, daily commands in [`LOCAL_STACK.md`](LOCAL_STACK.md). It replaced the in-process MLX smoke of ADR 0010, which is removed. Measured on a 32 GB machine with Qwen 2.5 7B (about 16.5 GiB): on this 24 GB M4 Pro that checkpoint is tight and the registry's smaller Qwen3 4B is the likelier fit — neither has been tried here yet.
 
 ### 4. Sanity check — the laptop test suite must pass on the M4
 
@@ -161,8 +161,8 @@ vLLM handler → first E2E) shipped in v0.1.0 — current scope lives in
 [`RUN_PLAYBOOK.md`](RUN_PLAYBOOK.md)'s job. From the M4 you typically:
 trigger CI workflows (`gh workflow run …`, see [`.github/workflows/`](../.github/workflows/)), stage
 model weights ([`MODEL_LAYOUT.md`](MODEL_LAYOUT.md)), iterate on real-LLM
-behaviour without Dataflow via the MLX loop
-([`M4_LOCAL_SMOKE.md`](M4_LOCAL_SMOKE.md)), and launch/interpret Dataflow
+behaviour without Dataflow on the local stack
+([`LOCAL_STACK.md`](LOCAL_STACK.md)), and launch/interpret Dataflow
 runs.
 
 **Gate every run campaign with the predeployment preflight** — one read-only
@@ -187,7 +187,7 @@ When you need information on a concern, go here — don't restate it elsewhere.
 
 - **Infra to provision beforehand** — GCS buckets, BigQuery datasets/tables, IAM (per env) → [`DEPLOYMENT_PREREQUISITES.md`](DEPLOYMENT_PREREQUISITES.md)
 - **CI/CD pipeline** (image build, Flex Template deploy, DAG import) → [`.github/workflows/`](../.github/workflows/) + [`docker/Dockerfile`](../docker/Dockerfile); personal-project Cloud Build path → [`public_cloud/deploy/gcp/`](../public_cloud/deploy/gcp/README.md); L4 quota + Dataflow flags → [`RUN_PLAYBOOK.md`](RUN_PLAYBOOK.md)
-- **Local smoke test on M4 with a real model** (no Dataflow) → [`M4_LOCAL_SMOKE.md`](M4_LOCAL_SMOKE.md)
+- **A real model and BigQuery on this Mac** (no Dataflow, no GCP) → [`LOCAL_STACK.md`](LOCAL_STACK.md)
 - **Model weights** — GCS layout, Kaggle download, runtime load, Apple-Silicon caveat → [`MODEL_LAYOUT.md`](MODEL_LAYOUT.md)
 - **Locked architecture decisions**, package contract, hard constraints → [`../CLAUDE.md`](../CLAUDE.md)
 - **Recipe cards** (DoFn lifecycle, model handler, Mode A validation, …) → `../.claude/skills/*.md`
@@ -200,7 +200,7 @@ packages/sdfb-core/               pure-Python contracts + ABC + codegen (laptop-
 packages/sdfb-beam/               Beam pipeline + DoFns + DDL extractor + handlers + CLI
 packages/sdfb-tests/              unit + integration tests
 docker/                           Dockerfile + .dockerignore + flex_entry.py (the template's entry) + flex_template_metadata.json
-scripts/                          extract_ddl, hello_synthetic_mlx, e2e/, release/, doc/
+scripts/                          extract_ddl, e2e/, release/, doc/, local/
 config/                           generator.yaml (link to sdfb-core's defaults) + thresholds.yml + models.yml + relationships/
 composer/                         synthetic_beam_bigquery.py (the generation DAG, no deploy marker) + sdfb_batches.py + sdfb_env.yaml (the env overlay workflow 3's sed fills) + evaluation_framework.py
 .github/workflows/                ci.yml + gui.yml + release_tag_report.yaml (1_build / 2_deploy / 3_import_dag are untracked: RUN_PLAYBOOK §0a/§0b)

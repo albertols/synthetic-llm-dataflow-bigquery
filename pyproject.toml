@@ -82,7 +82,7 @@ extend-exclude = ["packages/sdfb-tests/fixtures"]
 select = ["E", "F", "B", "UP", "N", "RUF", "SIM", "PL"]
 # PLC0415: deferred (function-level) imports are an architectural pattern here —
 # sdfb-core stays import-light and engines/handlers defer heavy/optional deps
-# (faiss, sdgx, torch, vllm, mlx) so the package imports without them.
+# (faiss, sdgx, torch, vllm) so the package imports without them.
 ignore = ["E501", "PLR0913", "PLC0415"]
 
 [tool.ruff.lint.per-file-ignores]

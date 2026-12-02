@@ -16,6 +16,9 @@
 `run_pipeline.py` is what a Flex Template launch runs on Dataflow: the
 image's `FLEX_TEMPLATE_PYTHON_PY_FILE`, `docker/flex_entry.py`, calls its
 `main` with the launch's arguments. The same script also runs under
-DirectRunner with `--client_type=fake` or `--client_type=mlx` for M4 smoke
-testing (see docs/M4_LOCAL_SMOKE.md).
+DirectRunner with `--client_type=fake`, and on the Apple Silicon local stack
+with `--client_type=vllm_local` (`scripts/local/run_local.py`, ADR 0047).
+
+Design: docs/DESIGN.md §3 Serving
+(ADR 0047).
 """

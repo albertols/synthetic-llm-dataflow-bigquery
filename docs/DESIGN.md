@@ -93,8 +93,9 @@ flowchart TB
 
 - Both engines implement one `GenerationEngine` ABC and reach the model only
   through the `ModelClient` Protocol ([ADR 0006](adr/0006-generation-engine-abc.md)), so an engine is testable with
-  no Beam, no GPU and no network. A fake client and an Apple-Silicon client
-  ([ADR 0010](adr/0010-m4-local-smoke-mlx.md)) satisfy the same Protocol.
+  no Beam, no GPU and no network. A fake client satisfies the same Protocol,
+  and on an Apple Silicon Mac the production client runs over a local server
+  ([ADR 0047](adr/0047-local-macos-inference-and-emulators.md)).
 - **`b1_rag`** retrieves representative exemplars from an exact vector index
   to condition the model. The retrieval layer is this repository's own rather
   than `apache_beam.ml.rag` ([ADR 0017](adr/0017-custom-rag-layer-over-beam-ml-rag.md)): it needs deterministic search and a
@@ -785,7 +786,7 @@ record; the section is where this document summarizes it.
 | 0007 | [§9 ADR reference map](#9-adr-reference-map) | [One source of truth across docs and code](adr/0007-dry-documentation-policy.md) |
 | 0008 | [§1 Architecture](#1-architecture-and-the-cpugpu-split) | [Images are built in CI](adr/0008-ci-driven-builds.md) |
 | 0009 | [§1 Architecture](#1-architecture-and-the-cpugpu-split) | [One image for launcher and workers](adr/0009-single-flex-template-image.md) |
-| 0010 | [§2 Engines](#2-engines-and-the-llm-as-a-distribution-estimator) | [Local smoke test on Apple Silicon](adr/0010-m4-local-smoke-mlx.md) |
+| 0010 | [§2 Engines](#2-engines-and-the-llm-as-a-distribution-estimator) | [Local smoke test on Apple Silicon (superseded by 0047)](adr/0010-m4-local-smoke-mlx.md) |
 | 0011 | [§3 Serving](#3-serving-a-vllm-server-owned-by-the-engine) | [Adopt Beam's vLLM handler (amended by 0014)](adr/0011-adopt-beam-vllm-model-handler.md) |
 | 0012 | [§1 Architecture](#1-architecture-and-the-cpugpu-split) | [Image build under network constraints (withdrawn)](adr/0012-enterprise-image-build.md) |
 | 0013 | [§2 Engines](#2-engines-and-the-llm-as-a-distribution-estimator) | [The LLM as a distribution estimator](adr/0013-distribution-estimator-spine.md) |

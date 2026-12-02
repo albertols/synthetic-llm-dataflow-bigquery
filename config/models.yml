@@ -49,8 +49,7 @@ models:
     hf_repo: google/gemma-4-E4B-it  # public, ungated
     # MUST be the `-it` (instruction-tuned) variant — the base `gemma-4-e4b`
     # slug ships no chat_template and won't follow JSON-output instructions.
-    # The IT checkpoint is multimodal (Gemma4ForConditionalGeneration); MLX
-    # needs strict=False on load (see handlers/mlx_client.py).
+    # The IT checkpoint is multimodal (Gemma4ForConditionalGeneration).
     download_hint: |
       kaggle models instances versions download google/gemma-4/transformers/gemma-4-e4b-it/1
 

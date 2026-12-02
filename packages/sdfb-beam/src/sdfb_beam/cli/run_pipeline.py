@@ -23,8 +23,6 @@ same thing.
 Runtime modes:
   - Production (Dataflow + L4 + Gemma 4 via vLLM):
       --runner=DataflowRunner --client_type=vllm --model_uri=gs://…
-  - Local smoke on M4 (MLX backend, see docs/M4_LOCAL_SMOKE.md):
-      --runner=DirectRunner --client_type=mlx --model_uri=./models/…
   - Local stack on Apple Silicon (a local OpenAI-compatible server behind
     the production client, ADR 0047; launched by scripts/local/run_local.py):
       --runner=FnApiRunner --client_type=vllm_local --model_uri=models/…
@@ -673,7 +671,7 @@ def parse_args(  # noqa: PLR0915 — one flat list of flags; splitting it hides 
       "--env", help="Environment tier selecting thresholds (dev|uat|prd)")
   p.add_argument(
       "--thresholds_uri", help="gs:// or local path to thresholds.yml")
-  p.add_argument("--client_type", choices=["vllm", "mlx", "fake", "vllm_local"])
+  p.add_argument("--client_type", choices=["vllm", "fake", "vllm_local"])
   p.add_argument(
       "--vllm_dtype",
       choices=["auto", "float16", "bfloat16"],
@@ -1191,7 +1189,7 @@ def build_model_client(
     vllm_max_model_len: str = "8192",
     cross_process: bool = False,
 ) -> ModelClient:
-  """Lazy factory — avoids importing vLLM / MLX on machines that don't have them.
+  """Lazy factory — avoids importing vLLM on machines that don't have it.
 
     ``cross_process`` (ADR 0034) tells the vLLM client that sibling SDK
     PROCESSES on the worker will race it for the one GPU — see
@@ -1221,9 +1219,6 @@ def build_model_client(
         vllm_server_kwargs=kwargs,
         cross_process=cross_process,
     )
-  if client_type == "mlx":
-    from sdfb_beam.handlers.mlx_client import MLXModelClient
-    return MLXModelClient(model_uri=model_uri)
   if client_type == "vllm_local":
     from sdfb_beam.handlers.vllm_local_client import VLLMLocalModelClient
     # ADR 0047: the production client over a local Apple Silicon server.
@@ -1457,8 +1452,8 @@ def _constraint_clauses(schema: TableSchema) -> dict[str, str]:
 
 
 def resolve_engine_strictness(client_type: str) -> bool:
-  """True for real-LLM client types (``vllm`` on Dataflow/L4, ``mlx`` on
-    the M4 DirectRunner, ``vllm_local`` on the Apple Silicon local stack)
+  """True for real-LLM client types (``vllm`` on Dataflow/L4,
+    ``vllm_local`` on the Apple Silicon local stack)
     — a failed generation must be loud (strict
     free-text fallback, BLOCKER gate fails the job), not silently degrade
     into memorized reference data. Only the deterministic ``fake`` client
