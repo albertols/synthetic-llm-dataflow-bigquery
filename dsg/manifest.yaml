@@ -109,6 +109,8 @@ exclude:
   # sync itself). The sync fails if a shipped test loads an unshipped script.
   - packages/sdfb-tests/tests/unit/scripts/test_b1_rag_walkthrough.py
   - packages/sdfb-tests/tests/unit/scripts/test_bump_generator_version.py
+  # The gate runner reads .github/workflows/ci.yml, which stays here.
+  - packages/sdfb-tests/tests/unit/scripts/test_ci_gates.py
   - packages/sdfb-tests/tests/unit/scripts/test_build_full_report.py
   - packages/sdfb-tests/tests/unit/scripts/test_dsg_*.py
   - packages/sdfb-tests/tests/unit/scripts/test_e2e_*.py

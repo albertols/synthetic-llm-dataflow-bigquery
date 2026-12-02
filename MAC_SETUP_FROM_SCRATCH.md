@@ -129,6 +129,15 @@ cd gui && npm ci && cd ..
 ## 6. Health checks — all must be green
 
 ```bash
+uv run python scripts/ci/run_gates.py     # every gate CI runs, one verdict on the last line
+```
+
+It reads the steps from `.github/workflows/ci.yml` and exits 0 only when every one passed. A
+gate whose tool is not installed (`terraform`, for the Solution Guides' format check) is
+reported as `NOT RUN` and the verdict is `INCOMPLETE`, never "passed"; install it
+(`brew install hashicorp/tap/terraform`) for a full verdict. The same gates one by one:
+
+```bash
 uv run pytest -m "not gpu and not gcp" -q
 uv run ruff check .
 uv run mypy packages/sdfb-core/src

@@ -26,6 +26,15 @@ Mark M4-only tests with `@pytest.mark.gpu` or `@pytest.mark.gcp`. The default `p
 
 ## Verify workspace health
 
+One command runs every gate of `.github/workflows/ci.yml`, each with its own exit status, and ends in one verdict. **Use it before saying the gates pass or pushing**, and report its last line as it is: `ALL N GATES PASSED`, `FAILED: …` or `INCOMPLETE: …` (a gate could not run here, or only a subset ran). Never judge a gate through a pipe (`… | tail`): the status read is the pager's.
+
+```bash
+uv run python scripts/ci/run_gates.py                 # exit 0 only when every gate passed
+uv run python scripts/ci/run_gates.py --only pylint   # one gate while fixing it; the verdict says "subset"
+```
+
+The gates one by one:
+
 ```bash
 uv sync --group dev
 uv run pytest -m "not gpu and not gcp" -q   # expect all green
