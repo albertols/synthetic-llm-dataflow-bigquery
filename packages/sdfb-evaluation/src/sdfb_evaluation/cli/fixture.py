@@ -24,9 +24,16 @@ flag) evaluates rows held in JSON files, with no call to GCP.
                    "pk": ["order_id"], "identity": [],
                    "edges": [{"cols": ["user_id"], "ref": "users",
                               "ref_cols": ["id"]}],
-                   "panel_rows": 40}]}                  (parents first)
+                   "panel_rows": 40,
+                   "rows_source": 1000000,              (optional)
+                   "rows_synthetic": 1000000}]}         (parents first)
     DIR/orders.source.json      [ {row}, ... ]   the source rows
     DIR/orders.synthetic.json   [ {row}, ... ]   the landed rows
+
+The two files hold the whole table unless `rows_source` / `rows_synthetic`
+give the table's true row count: then the file is a uniform sample of it
+(its first `panel_rows` rows still the reference sample), and the plan says
+so, with the rate, as a sampled plan made on BigQuery does.
 
 A cell is JSON-typed and read back as the BigQuery client types it (the
 encoder hashes canonical values, so the type matters): TIMESTAMP an
@@ -90,7 +97,7 @@ __all__ = ["Fixture", "FixtureTable", "load_fixture"]
 MANIFEST = "fixture.json"
 _TABLE_KEYS = frozenset({
     "name", "schema", "pk", "identity", "edges", "panel_rows", "landing_table",
-    "source_table"
+    "source_table", "rows_source", "rows_synthetic"
 })
 _EDGE_KEYS = frozenset({"cols", "ref", "ref_cols", "enforced"})
 
@@ -165,6 +172,9 @@ class FixtureTable:
   source_table: str
   source_rows: list[dict[str, Any]]
   synthetic_rows: list[dict[str, Any]]
+  # The tables' true row counts when the rows above are samples of them.
+  rows_source: int | None = None
+  rows_synthetic: int | None = None
 
 
 def _names(spec: Mapping[str, Any], key: str, where: str) -> tuple[str, ...]:
@@ -197,6 +207,18 @@ def _read_json(path: str) -> Any:
     raise ValueError(f"fixture file {path} does not exist") from exc
   except json.JSONDecodeError as exc:
     raise ValueError(f"fixture file {path} is not JSON ({exc})") from exc
+
+
+def _total(spec: Mapping[str, Any], key: str, rows: Sequence[Any],
+           where: str) -> int | None:
+  """A table's true row count, when its file is a sample of it."""
+  total = spec.get(key)
+  if total is None:
+    return None
+  if isinstance(total, bool) or not isinstance(total, int) or total < len(rows):
+    raise ValueError(f"{where}: {key} is the table's row count, an int no "
+                     f"smaller than the {len(rows)} rows in its file")
+  return total
 
 
 def _table(directory: str, project: str, spec: Any) -> FixtureTable:
@@ -238,7 +260,10 @@ def _table(directory: str, project: str, spec: Any) -> FixtureTable:
       source_table=normalize_fqn(
           spec.get("source_table") or f"{project}.fixture_source.{name}"),
       source_rows=sides[Side.SOURCE.value],
-      synthetic_rows=sides[Side.SYNTHETIC.value])
+      synthetic_rows=sides[Side.SYNTHETIC.value],
+      rows_source=_total(spec, "rows_source", sides[Side.SOURCE.value], where),
+      rows_synthetic=_total(spec, "rows_synthetic", sides[Side.SYNTHETIC.value],
+                            where))
 
 
 @dataclass(frozen=True)
@@ -329,7 +354,10 @@ class Fixture:
         run_id=run.run_id if run else f"{evaluation_id}-{table.name}",
         model=self.launch.get("model_name") if run else "fixture",
         reference_digest=panel.digest if panel is not None else None,
-        scope_reason="offline fixture: the landing rows as they are")
+        scope_reason="offline fixture: the landing rows as they are",
+        rows_source=table.rows_source,
+        rows_synthetic=table.rows_synthetic,
+        expected_rows=run.valid_count if run else None)
 
   def plan(self, *, knobs: Knobs, mode: str, trigger: str, runner: str,
            now: datetime, evaluation_id: str) -> EvaluationPlan:

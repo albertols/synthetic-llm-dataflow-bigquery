@@ -448,3 +448,74 @@ def test_a_malformed_launch_says_what_is_wrong(tmp_path, rows, directory):
         runner="DirectRunner",
         now=NOW,
         evaluation_id="eval-x")
+
+
+def test_a_sampled_fixture_says_how_much_of_each_table_it_holds(
+    tmp_path, rows, directory):
+  """The local loop evaluates a large table on a uniform sample: the plan
+  carries the table's true counts and the rate read, and the row count
+  test compares the true count with what the launch promised."""
+  plain = load_fixture(str(directory))
+  users, orders = plain.tables
+  specs = {
+      "users": {
+          **SPECS["users"], "rows_source": 10 * len(users.source_rows),
+          "rows_synthetic": 4 * len(users.synthetic_rows)
+      },
+      "orders": SPECS["orders"],
+  }
+  sampled = write_fixture(
+      tmp_path / "sampled",
+      rows["source"],
+      rows["synthetic"],
+      tables=NAMES,
+      panel=REFERENCE_N,
+      specs=specs)
+  first, second = _plan(sampled).tables
+  assert first.rows_source == 10 * len(users.source_rows)
+  assert first.rows_synthetic == 4 * len(users.synthetic_rows)
+  assert first.sample_rate_source == pytest.approx(0.1)
+  assert first.sample_rate_synthetic == pytest.approx(0.25)
+  assert first.scope.expected_rows == 4 * len(users.synthetic_rows)
+  entry = first.registry_entry()
+  assert entry["sampled"] is True
+  # A table whose files are whole is as before.
+  assert (second.sample_rate_source, second.sample_rate_synthetic) == (1.0, 1.0)
+  assert second.rows_synthetic == len(orders.synthetic_rows)
+  # The columns are planned from the same rows either way.
+  assert first.encoding_plan_digest == _plan(
+      directory).tables[0].encoding_plan_digest
+
+
+def test_a_tables_count_cannot_be_smaller_than_its_file(tmp_path, rows):
+  specs = {
+      "users": {
+          **SPECS["users"], "rows_source": 1
+      },
+      "orders": SPECS["orders"]
+  }
+  with pytest.raises(ValueError, match="rows_source is the table's row count"):
+    load_fixture(
+        str(
+            write_fixture(
+                tmp_path / "short",
+                rows["source"],
+                rows["synthetic"],
+                tables=NAMES,
+                specs=specs)))
+
+
+def test_a_linked_table_is_measured_against_what_its_launch_promised(
+    tmp_path, rows, directory):
+  runs = _launch_rows(directory, _own_digests(directory))
+  runs[0]["valid_count"] = 2 * runs[0]["valid_count"]
+  linked = write_fixture(
+      tmp_path / "promised",
+      rows["source"],
+      rows["synthetic"],
+      tables=NAMES,
+      panel=REFERENCE_N,
+      specs=SPECS,
+      extra={"validation_runs": runs})
+  first = _plan(linked).tables[0]
+  assert first.scope.expected_rows == 2 * first.rows_synthetic

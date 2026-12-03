@@ -216,12 +216,23 @@ def table_plan(name: str,
                run_id: str | None = None,
                model: str | None = None,
                reference_digest: str | None = None,
-               scope_reason: str | None = None) -> TablePlan:
+               scope_reason: str | None = None,
+               rows_source: int | None = None,
+               rows_synthetic: int | None = None,
+               expected_rows: int | None = None) -> TablePlan:
   """The `TablePlan` of one launch table whose two sides are
   `source_rows` and `synthetic_rows` (module docstring): planned from
-  both sides' exact statistics, read whole and unpinned, its scope the
-  landing rows as they are, expecting `len(synthetic_rows)` of them.
-  `panel` is the R/H panel to carry (`panel_of`), if any."""
+  both sides' exact statistics, read unpinned, its scope the landing rows
+  as they are. `panel` is the R/H panel to carry (`panel_of`), if any.
+
+  The rows given are the whole table unless `rows_source` /
+  `rows_synthetic` say how many rows the table really holds: then they are
+  a uniform sample of it, and the plan carries the table's true count and
+  the rate read, as a sampled plan made on BigQuery does. `expected_rows`
+  is what the launch promised (its `valid_count`); by default the landed
+  table's own count."""
+  total_source = rows_source or len(source_rows)
+  total_synthetic = rows_synthetic or len(synthetic_rows)
   keys = frozenset(pk) | {c for e in edges for c in e.cols}
   columns = apply_planning(
       kinds_from_schema(fields, keys=keys, identity=identity),
@@ -247,7 +258,7 @@ def table_plan(name: str,
           read_table=landing_table,
           prepare_sql=(),
           window=(None, None),
-          expected_rows=len(synthetic_rows),
+          expected_rows=expected_rows or total_synthetic,
           read_expr=f"`{landing_table}`"),
       source_read_table=source_table,
       source_pinned=False,
@@ -256,8 +267,10 @@ def table_plan(name: str,
       encoding_plan_digest=encoding_plan_digest(columns, pairs, edges),
       model=model,
       synthetic_read_table=landing_table,
-      rows_source=len(source_rows),
-      rows_synthetic=len(synthetic_rows),
-      sample_rate_source=1.0,
-      sample_rate_synthetic=1.0,
+      rows_source=total_source,
+      rows_synthetic=total_synthetic,
+      sample_rate_source=len(source_rows) /
+      total_source if total_source else 1.0,
+      sample_rate_synthetic=len(synthetic_rows) /
+      total_synthetic if total_synthetic else 1.0,
       reference_digest=reference_digest)

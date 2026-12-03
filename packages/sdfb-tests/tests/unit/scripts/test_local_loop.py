@@ -380,8 +380,8 @@ class _Table:
 
 
 class _Client:
-  """A BigQuery client that answers the loop's four questions from memory
-    and counts how often whole tables are read."""
+  """A BigQuery client that answers the loop's questions from memory and
+    counts how often a table's rows are read."""
 
   def __init__(self, tables):
     self.tables = tables
@@ -391,16 +391,27 @@ class _Client:
     return self.tables[fqn]["table"]
 
   def query(self, sql):
-    fqn = sql.split("`")[1]
+    fqn = sql.split("FROM `", 1)[1].split("`", 1)[0]
     rows = self.tables[fqn]["rows"]
     if "BIT_XOR" in sql:
       return type("J", (), {"result": lambda self: [{
           "n": len(rows),
           "x": 99
       }]})()
+    if "COUNT(*) AS n" in sql and "GROUP BY" not in sql:
+      return type("J", (), {"result": lambda self: [{"n": len(rows)}]})()
+    if "GROUP BY day" in sql:
+      days: dict[str, int] = {}
+      for row in rows:
+        day = row["joined"].date().isoformat()
+        days[day] = days.get(day, 0) + 1
+      counted = [_Row({"day": day, "n": n}) for day, n in days.items()]
+      return type("J", (), {"__iter__": lambda self: iter(counted)})()
     self.whole_reads.append(fqn)
     if "FARM_FINGERPRINT" in sql:
       rows = list(reversed(rows))  # the launch's order, not storage order
+    if " LIMIT " in sql:
+      rows = rows[:int(sql.rsplit(" LIMIT ", 1)[1])]
     result = [_Row(row) for row in rows]
     return type("J", (), {
         "result": lambda self: result,
@@ -1059,3 +1070,111 @@ def test_two_single_runs_are_compared_without_a_verdict(loop, board, tmp_path,
   out = capsys.readouterr().out
   assert "| reading | r1 | r2 | change |" in out
   assert "Neither is a sweep" in out
+
+
+# --- large tables: a sample for the evaluator, the whole by SQL --------------
+
+
+def test_a_small_table_goes_to_the_evaluator_whole(loop):
+  assert loop.sample_size(24_000, 100_000, 10_000) == 24_000
+  # Never fewer than the reference sample and its holdout.
+  assert loop.sample_size(1_000_000, 5_000, 10_000) == 20_000
+  assert loop.sample_size(1_000_000, 100_000, 10_000) == 100_000
+  assert loop.sample_size(1_000_000, 0, 10_000) == 1_000_000
+
+
+def test_a_large_table_is_sampled_and_says_so(loop, emulated, tmp_path):
+  """Above the cap each side is a uniform sample (the first rows by the
+    launch's own row hash), the manifest carries the tables' true counts,
+    and the partition spread is counted over the whole tables."""
+  meta = loop.export(
+      emulated,
+      tmp_path / "fx",
+      tables=["users"],
+      source_dataset="src",
+      landing_dataset="land",
+      engine="b1_rag",
+      reference_rows=1,
+      relationships=None,
+      eval_rows=2)
+  (spec,) = json.loads((tmp_path / "fx" / "fixture.json").read_text())["tables"]
+  assert (spec["rows_source"], spec["rows_synthetic"]) == (5, 3)
+  source = json.loads((tmp_path / "fx" / "users.source.json").read_text())
+  landed = json.loads((tmp_path / "fx" / "users.synthetic.json").read_text())
+  # The first rows in reference order: the panel is still the launch's.
+  assert [row["id"] for row in source] == [4, 3]
+  assert len(landed) == 2
+  users = meta["users"]
+  assert (users["rows_source"], users["rows_synthetic"]) == (5, 3)
+  assert users["rows_evaluated"] == [2, 2]
+  assert users["whole"]["partition"] == {
+      "column": "joined",
+      "days_source": 1,
+      "days_synthetic": 1,
+      "share_tvd": 0.0,
+      "top_day": "2022-03-01",
+      "top_share_source": 1.0,
+      "top_share_synthetic": 1.0,
+  }
+
+
+def test_a_table_under_the_cap_is_exported_as_before(loop, emulated, tmp_path):
+  meta = loop.export(
+      emulated,
+      tmp_path / "fx",
+      tables=["users"],
+      source_dataset="src",
+      landing_dataset="land",
+      engine="b1_rag",
+      reference_rows=6,
+      relationships=None,
+      eval_rows=100)
+  (spec,) = json.loads((tmp_path / "fx" / "fixture.json").read_text())["tables"]
+  assert "rows_source" not in spec and "rows_synthetic" not in spec
+  assert "rows_evaluated" not in meta["users"] and "whole" not in meta["users"]
+
+
+def test_a_relational_launch_is_never_sampled(loop, emulated, tmp_path,
+                                              monkeypatch):
+  """Rows sampled table by table would lose the parents their children
+    point at: every foreign key would look broken."""
+  model = tmp_path / "model.yaml"
+  model.write_text("model: t\ntables:\n  users:\n    pk: [id]\n")
+  monkeypatch.setattr(loop, "REPO", tmp_path)
+  meta = loop.export(
+      emulated,
+      tmp_path / "fx",
+      tables=["users"],
+      source_dataset="src",
+      landing_dataset="land",
+      engine="b1_rag",
+      reference_rows=1,
+      relationships="model.yaml",
+      eval_rows=2)
+  assert "rows_evaluated" not in meta["users"]
+  source = json.loads((tmp_path / "fx" / "users.source.json").read_text())
+  assert len(source) == 5
+
+
+def test_a_sampled_table_says_so_on_the_scoreboard(loop, board):
+  sampled = json.loads(json.dumps(board))
+  trips = sampled["tables"]["trips"]
+  trips["rows_source"], trips["rows_synthetic"] = 1_000_000, 1_000_000
+  trips["rows_evaluated"] = [100_000, 100_000]
+  trips["whole"] = {
+      "partition": {
+          "column": "at",
+          "days_source": 59,
+          "days_synthetic": 59,
+          "share_tvd": 0.041,
+          "top_day": "2022-03-05",
+          "top_share_source": 0.0229,
+          "top_share_synthetic": 0.0251,
+      }
+  }
+  text = loop.render(sampled)
+  assert "1,000,000 source rows, 1,000,000 landed." in text
+  assert "Evaluated on a uniform sample: 100,000 source rows" in text
+  assert "Over the whole tables, by `at`: 59 days landed for 59" in text
+  assert "share distance 0.041" in text
+  assert "Evaluated on a uniform sample" not in loop.render(board)

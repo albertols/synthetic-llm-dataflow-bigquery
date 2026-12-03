@@ -114,6 +114,10 @@ QUERY_RESULT_DATASET = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-")
 # Past this many, a relational launch took twice as long as on a fresh
 # emulator (measured, 2 GB VM); a few more and it was out of memory.
 TIRED_AFTER_QUERIES = 150
+# Rows per staged object and load job. A table of a million rows as one
+# newline-delimited JSON object is half a gigabyte built in this process and
+# handed to the emulator in one request.
+LOAD_CHUNK_ROWS = 100_000
 
 _LOAD_SAFE_KEYS = ("name", "type", "mode", "description")
 
@@ -231,9 +235,6 @@ def load_table(client: bigquery.Client,
     if not replace:
       return False
     client.delete_table(fqn)
-  blob = gcs.bucket(BUCKET).blob(f"{SEED_PREFIX}/{dataset}/{name}.jsonl")
-  blob.upload_from_string(
-      public_data.ndjson(table), content_type="application/json")
   schema = load_safe_schema(fields or public_data.bigquery_schema(table))
   if partition_by:
     # Created first: the emulator keeps the partitioning of a table it is
@@ -242,16 +243,23 @@ def load_table(client: bigquery.Client,
     created.time_partitioning = bigquery.TimePartitioning(
         type_=bigquery.TimePartitioningType.DAY, field=partition_by)
     client.create_table(created)
-  job = client.load_table_from_uri(
-      f"gs://{BUCKET}/{blob.name}",
-      fqn,
-      job_config=bigquery.LoadJobConfig(
-          schema=schema,
-          source_format=bigquery.SourceFormat.NEWLINE_DELIMITED_JSON,
-          write_disposition=bigquery.WriteDisposition.WRITE_APPEND))
-  job.result()
-  # The staged copy is only the load job's input.
-  blob.delete()
+  for part, start in enumerate(
+      range(0, max(table.num_rows, 1), LOAD_CHUNK_ROWS)):
+    blob = gcs.bucket(BUCKET).blob(
+        f"{SEED_PREFIX}/{dataset}/{name}.{part:04d}.jsonl")
+    blob.upload_from_string(
+        public_data.ndjson(table.slice(start, LOAD_CHUNK_ROWS)),
+        content_type="application/json")
+    job = client.load_table_from_uri(
+        f"gs://{BUCKET}/{blob.name}",
+        fqn,
+        job_config=bigquery.LoadJobConfig(
+            schema=schema,
+            source_format=bigquery.SourceFormat.NEWLINE_DELIMITED_JSON,
+            write_disposition=bigquery.WriteDisposition.WRITE_APPEND))
+    job.result()
+    # The staged copy is only the load job's input.
+    blob.delete()
   (count,) = client.query(f"SELECT COUNT(*) AS n FROM `{fqn}`").result()
   landed = count["n"]
   if landed != table.num_rows:
@@ -281,10 +289,13 @@ def seed_public(client: bigquery.Client,
 def seed_scenarios(client: bigquery.Client,
                    gcs: storage.Client,
                    names: tuple[str, ...],
-                   replace: bool = False) -> None:
+                   replace: bool = False,
+                   rows: int | None = None) -> None:
   """The named skew scenarios as partitioned source tables.
 
-    The public files are downloaded first if they are not on disk.
+    The public files are downloaded first if they are not on disk. `rows`
+    asks for that many rows instead of each scenario's own count (as many
+    as the scenario's rule can supply, up to every trip in the files).
     """
   skew_scenarios.fetch()
   base = skew_scenarios.read()
@@ -292,7 +303,7 @@ def seed_scenarios(client: bigquery.Client,
                   skew_scenarios.LANDING_DATASET):
     ensure_dataset(client, dataset)
   for name in names:
-    table = skew_scenarios.build(name, base)
+    table = skew_scenarios.build(name, base, rows)
     load_table(
         client,
         gcs,
@@ -308,7 +319,8 @@ def seed(tables: tuple[str, ...] = FIXTURE_TABLES,
          public: bool | None = None,
          users: int = public_data.DEFAULT_USERS,
          replace: bool = False,
-         scenarios: tuple[str, ...] = ()) -> None:
+         scenarios: tuple[str, ...] = (),
+         scenario_rows: int | None = None) -> None:
   """Datasets, source tables with rows, provisioned tables and the bucket.
 
     `public` is three-valued: True downloads the public tables if they are
@@ -316,6 +328,7 @@ def seed(tables: tuple[str, ...] = FIXTURE_TABLES,
     when they are already on disk. `users` sizes their subset (0: every
     row), and `replace` reloads public tables that already exist.
     `scenarios` names the skew scenarios to load; none by default.
+    `scenario_rows` sizes them (default: each scenario's own row count).
     """
   client = bigquery.Client()
   for dataset in (SOURCE_DATASET, LANDING_DATASET, QUALITY_DATASET):
@@ -333,7 +346,8 @@ def seed(tables: tuple[str, ...] = FIXTURE_TABLES,
     subset = public_data.closed_subset(public_data.read(), users or None)
     seed_public(client, gcs, subset, replace)
   if scenarios:
-    seed_scenarios(client, gcs, scenarios, replace)
+    seed_scenarios(client, gcs, scenarios, replace or bool(scenario_rows),
+                   scenario_rows)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -368,6 +382,12 @@ def main(argv: list[str] | None = None) -> int:
       f"{skew_scenarios.SOURCE_DATASET}, repeatable; `{ALL_SCENARIOS}` "
       "loads every one, downloading the public files first if needed "
       "(default: none)")
+  parser.add_argument(
+      "--rows",
+      type=int,
+      help="rows per skew scenario instead of its own count "
+      f"({skew_scenarios.DEFAULT_ROWS:,}): the scenario is rebuilt at that "
+      "size, up to every trip in the public files (about 1.1 million)")
   args = parser.parse_args(sys.argv[1:] if argv is None else argv)
   emulator_shims.install()
   emulator_shims.require_running()
@@ -376,7 +396,7 @@ def main(argv: list[str] | None = None) -> int:
     scenarios = tuple(skew_scenarios.SCENARIOS)
   seed(
       tuple(args.table) if args.table else FIXTURE_TABLES, args.public,
-      args.users, args.replace, scenarios)
+      args.users, args.replace, scenarios, args.rows)
   print("emulators seeded")
   return 0
 
