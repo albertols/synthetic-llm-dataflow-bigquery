@@ -984,7 +984,8 @@ def test_a_sweep_runs_each_seed_and_keeps_their_spread(loop, tmp_path,
             "trips": {
                 "structure": {
                     "table.detection_auc": {
-                        "value": 0.99 + seed / 1000
+                        # 0.995, 0.996, 0.997: one step per run.
+                        "value": 0.994 + len(seen) / 1000
                     }
                 },
                 "privacy": {},
@@ -1000,15 +1001,15 @@ def test_a_sweep_runs_each_seed_and_keeps_their_spread(loop, tmp_path,
       "3", "--first_seed", "5", "--fresh", "--label", "base", "--",
       "--client_type=fake"
   ]) == 0
-  assert [seed for seed, *_ in seen] == [5, 6, 7]
+  assert [seed for seed, *_ in seen] == loop.sweep_seeds(5, 3)
   (name,) = loop.sweeps.names(tmp_path)
   assert name.endswith("-trips-b1_rag-base")
   # Every run of the sweep knows it, starts clean, and keeps the caller's flags.
   assert all(sweep == name and fresh for _, sweep, fresh, _ in seen)
   assert seen[0][3] == ["--client_type=fake", "--seed=5"]
   sweep = loop.sweeps.load(tmp_path, name)
-  assert sweep["seeds"] == [5, 6, 7
-                           ] and sweep["runs"] == ["run-5", "run-6", "run-7"]
+  assert sweep["seeds"] == loop.sweep_seeds(5, 3)
+  assert sweep["runs"] == [f"run-{seed}" for seed in loop.sweep_seeds(5, 3)]
   auc = sweep["readings"]["trips · table.detection_auc"]
   assert auc["n"] == 3 and auc["mean"] == pytest.approx(0.996)
   assert auc["sd"] == pytest.approx(0.001)
@@ -1018,6 +1019,24 @@ def test_a_sweep_runs_each_seed_and_keeps_their_spread(loop, tmp_path,
   assert loop.sweeps.baselines(tmp_path) == {"trips/b1_rag": name}
   assert loop.main(["baseline", "show"]) == 0
   assert f"trips/b1_rag: {name}" in capsys.readouterr().out
+
+
+def test_a_sweeps_seeds_do_not_replay_each_others_batches(loop):
+  """With an explicit seed the pipeline draws batch `b` from `seed + b`,
+    so seeds 1 and 2 land the same rows but for a batch at each end
+    (measured: 4,976 of 5,000). A sweep's seeds are further apart than a
+    launch of a million rows, sixteen to a batch, has batches."""
+  seeds = loop.sweep_seeds(1, 5)
+  assert seeds[0] == 1 and len(set(seeds)) == 5
+  batches = 1_000_000 // 16
+  drawn = [set(range(seed, seed + batches)) for seed in seeds]
+  assert not any(a & b for i, a in enumerate(drawn) for b in drawn[i + 1:])
+  # A second sweep started elsewhere shares no batch with the first.
+  other = loop.sweep_seeds(500_001, 5)
+  assert not any(
+      set(range(seed, seed + batches)) & mine
+      for seed in other
+      for mine in drawn)
 
 
 def test_a_sweep_sets_the_seed_itself(loop):

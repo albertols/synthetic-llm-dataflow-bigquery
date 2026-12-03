@@ -115,6 +115,13 @@ DEFAULT_REFERENCE_ROWS = 10_000
 # is evaluated on a uniform sample of that size and counted whole by SQL.
 DEFAULT_EVAL_ROWS = 100_000
 DEFAULT_SEEDS = 5
+# How far apart a sweep's seeds are. With an explicit seed the pipeline draws
+# batch `b` from `seed + b` (`GenerateBatchDoFn._batch_seeds`), so two seeds
+# closer than a launch has batches replay each other: `--seed 2` lands the
+# rows of `--seed 1`, all but one batch at each end. Measured: 4,976 of
+# 5,000 rows the same. Spaced by more than any launch here has batches, the
+# seeds share none.
+SEED_STRIDE = 1_000_003
 # The container whose memory a run's peak is read from, and how often.
 EMULATOR_CONTAINER = "sdfb-local-bigquery-1"
 MEMORY_POLL_S = 2.0
@@ -1156,6 +1163,12 @@ def cmd_run(args: argparse.Namespace, passthrough: Sequence[str]) -> int:
   return 0
 
 
+def sweep_seeds(first: int, count: int) -> list[int]:
+  """The seeds of a sweep: `count` of them from `first`, far enough apart
+    that no two launches draw a batch from the same seed (`SEED_STRIDE`)."""
+  return [first + index * SEED_STRIDE for index in range(count)]
+
+
 def cmd_sweep(args: argparse.Namespace, passthrough: Sequence[str]) -> int:
   """The same launch over several seeds: one run each, then their mean and
     spread per reading."""
@@ -1165,7 +1178,7 @@ def cmd_sweep(args: argparse.Namespace, passthrough: Sequence[str]) -> int:
   stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
   label = f"-{args.label}" if args.label else ""
   name = f"{stamp}-{args.table}-{args.engine}{label}"
-  seeds = list(range(args.first_seed, args.first_seed + args.seeds))
+  seeds = sweep_seeds(args.first_seed, args.seeds)
   boards = []
   for seed in seeds:
     print(f"== sweep {name}: seed {seed} ({len(boards) + 1} of {len(seeds)})")
@@ -1298,7 +1311,9 @@ def parse_args(argv: list[str]) -> tuple[argparse.Namespace, list[str]]:
           "--first_seed",
           type=int,
           default=1,
-          help="the first seed; the rest follow it (default: %(default)s)")
+          help="the first seed; the rest follow it "
+          f"{SEED_STRIDE:,} apart, so that no two replay each other's "
+          "batches (default: %(default)s)")
   show = commands.add_parser("show", help="print a run's scoreboard again")
   show.add_argument("run", nargs="?", help="default: the latest run")
   compare = commands.add_parser(
