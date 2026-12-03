@@ -48,6 +48,7 @@ from typing import TYPE_CHECKING, TypeGuard, cast
 from sdfb_core.engines.b1_rag.profile import (
     ColumnKind,
     ColumnProfile,
+    _hashable,
     temporal_from_float,
     temporal_string_from_float,
     temporal_string_to_float,
@@ -56,6 +57,11 @@ from sdfb_core.engines.b1_rag.profile import (
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
   from collections.abc import Sequence
+
+# A value is a spike when it fills at least this share of a numeric column,
+# observed on at least this many rows.
+_SPIKE_MIN_SHARE = 0.05
+_SPIKE_MIN_ROWS = 40
 
 
 def numpy_available() -> bool:
@@ -99,6 +105,13 @@ class ColumnSampler:
     self._numeric_array = None  # np.ndarray | None (SORTED ascending)
     self._numeric_sorted: list[float] | None = None
     self._temporal_array = None  # np.ndarray | None
+    # Coupled draws (ADR 0048): the sorted temporal axis and the ordered
+    # categories with their cumulative shares, built on first use.
+    self._temporal_sorted_array = None  # np.ndarray | None
+    self._ordered = None  # (categories, shares, cumulative shares) | None
+    self._category_order: list | None = None  # set by the row plan's fit
+    self._spike_state: tuple | None = None  # see `spike`
+    self._spike_looked = False
 
   def _temporal_obs_floats(self) -> list[float]:
     """Observed TEMPORAL values on the float axis (computed once).
@@ -305,6 +318,188 @@ class ColumnSampler:
     mask = rng.random(n) < p.null_fraction
     return [None if mask[i] else values[i] for i in range(n)]
 
+  # -- coupled draws (ADR 0048): the same marginals, uniforms supplied ----
+
+  def couples(self) -> bool:
+    """True when this column's values can be drawn from a supplied uniform:
+        a numeric, temporal or categorical column with something observed."""
+    p = self.profile
+    if p.kind is ColumnKind.CATEGORICAL:
+      return len(p.categories) > 1
+    if p.kind in (ColumnKind.NUMERIC, ColumnKind.TEMPORAL):
+      return len(p.observed_values) > 1
+    return False
+
+  def spike(self, np):
+    """`(value, share, low, rest)` when one value fills a numeric column:
+        the value, its share of the observed values, whether it sits below
+        the others, and the others, sorted. None when no value does.
+
+        A numeric column with a spike is two things at once: whether the row
+        holds the spike (a tip of zero), and the amount when it does not.
+        The first often follows another column exactly (zero on every cash
+        trip) while the second moves with a third (the fare). One latent
+        cannot do both; the row plan gives the spike a latent of its own
+        (ADR 0048)."""
+    if not self._spike_looked:
+      self._spike_looked = True
+      obs = self._numeric_obs_array(np)
+      if self.profile.kind is ColumnKind.NUMERIC and obs.size >= _SPIKE_MIN_ROWS:
+        values, counts = np.unique(obs, return_counts=True)
+        top = int(np.argmax(counts))
+        share = float(counts[top] / obs.size)
+        if len(values) > 2 and share >= _SPIKE_MIN_SHARE:  # noqa: PLR2004
+          rest = obs[obs != values[top]]
+          low = bool(values[top] <= np.median(rest))
+          self._spike_state = (float(values[top]), share, low, rest)
+    return self._spike_state
+
+  def spike_codes(self, np, values):
+    """For a column with a spike: each reference value's state, in the
+        order the unit interval is cut (the lower state first), with the two
+        states' shares. -1 marks a row with no number."""
+    value, share, low, _ = self.spike(np)
+    at_spike, other = (0, 1) if low else (1, 0)
+    codes = np.asarray([
+        -1 if not _is_number(v) else (at_spike if float(v) == value else other)
+        for v in values
+    ])
+    shares = [share, 1.0 - share] if low else [1.0 - share, share]
+    return codes, np.asarray(shares)
+
+  def has_natural_order(self) -> bool:
+    """True for a categorical column whose every category is a number."""
+    return all(_is_plain_number(c) for c in self.profile.categories)
+
+  def set_category_order(self, order: Sequence) -> None:
+    """Cut the unit interval into the categories in this order from now on.
+        Called while the row plan is fitted, before any draw."""
+    assert set(order) == set(self.profile.categories)
+    self._category_order = list(order)
+    self._ordered = None
+
+  def _ordered_categories(self, np):
+    """(categories, shares, cumulative shares), in the order the unit
+        interval is cut into them: by value when every category is a
+        number, else the order the row plan chose, else by falling share. A
+        latent can only carry dependence along that order; for numbers the
+        natural one is the one a rank correlation reads."""
+    if self._ordered is None:
+      p = self.profile
+      cats = list(p.categories)
+      if self._category_order is not None:
+        cats = list(self._category_order)
+      elif self.has_natural_order():
+        cats.sort(key=float)
+      else:
+        cats.sort(key=lambda c: -p.categories[c])  # stable: ties first-seen
+      shares = np.asarray([float(p.categories[c]) for c in cats])
+      shares = shares / shares.sum()
+      self._ordered = (cats, shares, np.cumsum(shares))
+    return self._ordered
+
+  def _temporal_sorted(self, np):
+    """The observed instants in range, ascending: the quantile vector a
+        coupled temporal draw interpolates."""
+    if self._temporal_sorted_array is None:
+      self._temporal_sorted_array = np.sort(self._temporal_obs_array(np))
+    return self._temporal_sorted_array
+
+  def category_codes(self, np, values):
+    """Each reference value's position in `_ordered_categories` (-1: NULL
+        or not a category of this column)."""
+    cats, _, _ = self._ordered_categories(np)
+    code = {c: i for i, c in enumerate(cats)}
+    return np.asarray(
+        [-1 if v is None else code.get(_hashable(v), -1) for v in values])
+
+  def reference_scores(self, np, values):
+    """Each reference value's normal score under this column's own CDF,
+        NaN where the row has no value this column would draw (a NULL, a
+        sentinel, an instant outside the range): what the coupling is
+        fitted on (`sdfb_core.engines.joint`)."""
+    from sdfb_core.engines.joint import rank_scores, state_scores
+
+    p = self.profile
+    if p.kind is ColumnKind.CATEGORICAL:
+      _, shares, _ = self._ordered_categories(np)
+      return state_scores(self.category_codes(np, values), shares)
+    if p.kind is ColumnKind.NUMERIC:
+      axis = [float(v) if _is_number(v) else float("nan") for v in values]
+      scored = np.asarray(axis, dtype="float64")
+      spike = self.spike(np)
+      if spike is not None:
+        # The spike has its own latent; this one ranks the other values.
+        scored[scored == spike[0]] = np.nan
+      return rank_scores(scored)
+    lo, hi = p.numeric_min, p.numeric_max
+    axis = []
+    for v in values:
+      f = None if v is None else self._temporal_axis(v)
+      inside = f is not None and (lo is None or hi is None or lo <= f <= hi)
+      axis.append(f if inside else float("nan"))
+    return rank_scores(np.asarray(axis, dtype="float64"))
+
+  def _temporal_axis(self, v) -> float | None:
+    fmt = self.profile.temporal_format
+    if fmt is None:
+      return temporal_to_float(v)
+    try:
+      return temporal_string_to_float(str(v), fmt)
+    except ValueError:
+      return None
+
+  def sample_coupled(  # pylint: disable=too-many-positional-arguments
+      self,
+      np,
+      rng,
+      n: int,
+      similarity: float,
+      u=None,
+      null_u=None,
+      spike_u=None) -> list:
+    """`n` values drawn through this column's inverse CDF at the uniforms
+        `u`, NULL where `null_u` falls under the null fraction. With no `u`
+        the values are this column's own draw and only the NULLs are
+        decided from outside; with no `null_u`, the other way round. For a
+        numeric column with a spike, `spike_u` decides which rows hold it
+        and `u` the amount on the others.
+
+        The marginal is the one `sample_numpy` draws from, with one
+        exception: a temporal column follows its observed instants by
+        inverse transform, as a numeric column does, instead of the
+        anchored and uniform blend. A column cannot move with another and
+        be smeared over its range at once (ADR 0048)."""
+    p = self.profile
+    if u is None:
+      values = self._draw_numpy(np, rng, n, similarity)
+    elif p.kind is ColumnKind.CATEGORICAL:
+      cats, _, upper = self._ordered_categories(np)
+      idx = np.minimum(np.searchsorted(upper, u, side="right"), len(cats) - 1)
+      values = [cats[int(i)] for i in idx]
+    elif p.kind is ColumnKind.NUMERIC:
+      obs = self._numeric_obs_array(np)
+      spike = self.spike(np) if spike_u is not None else None
+      if spike is not None:
+        value, share, low, rest = spike
+        held = spike_u < share if low else spike_u >= 1.0 - share
+        drawn = np.interp(u, np.linspace(0.0, 1.0, rest.size), rest)
+        base = np.where(held, value, drawn).tolist()
+      else:
+        base = np.interp(u, np.linspace(0.0, 1.0, obs.size), obs).tolist()
+      values = [self._coerce_numeric(v) for v in base]
+    else:
+      obs = self._temporal_sorted(np)
+      base = np.interp(u, np.linspace(0.0, 1.0, obs.size), obs).tolist()
+      values = self._inject_temporal_sentinels(
+          self._render_temporal(base), rng.random)
+    if not p.nullable or p.null_fraction <= 0.0:
+      return values
+    if null_u is None:
+      null_u = rng.random(n)
+    mask = null_u < p.null_fraction
+    return [None if mask[i] else values[i] for i in range(n)]
+
   # -- pure-Python backend (no NumPy) ------------------------------------
 
   def sample_python(self, rng, n: int, similarity: float) -> list:
@@ -428,6 +623,11 @@ def _is_number(x: object) -> TypeGuard[int | float | Decimal | str]:
     except Exception:  # pylint: disable=broad-exception-caught
       return False
   return False
+
+
+def _is_plain_number(x: object) -> bool:
+  """A number as a value, not as text: what a natural order means for."""
+  return isinstance(x, (int, float, Decimal)) and not isinstance(x, bool)
 
 
 def _isnan(v: float) -> bool:

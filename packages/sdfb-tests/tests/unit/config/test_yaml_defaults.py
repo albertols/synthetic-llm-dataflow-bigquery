@@ -184,9 +184,16 @@ _DEFAULTS_DIGEST_KEY_LINES = 8
 # launch.max_parallel_jobs' purpose names both of its readers and the
 # Variable over them (ADR 0045, revised 2026-10-31): one line more.
 _MAX_PARALLEL_JOBS_PURPOSE_LINE = 1
+# ADR 0048's generation.row_structure: blank, three lines of purpose, three
+# of ↑/↓ (two modes, each said in full), the value.
+_ROW_STRUCTURE_KEY_LINES = 8
+# ADR 0048's free_text.closed_vocabulary_unseen_mass: blank, three lines of
+# purpose, three of ↑/↓, the `# null =` line, the value.
+_CLOSED_VOCABULARY_KEY_LINES = 9
 _LINE_BUDGET = (
     _BASE_BUDGET + _SERVING_LAUNCH_KEYS_LINES + _VLLM_DTYPE_NULL_LINE +
-    _DEFAULTS_DIGEST_KEY_LINES + _MAX_PARALLEL_JOBS_PURPOSE_LINE)
+    _DEFAULTS_DIGEST_KEY_LINES + _MAX_PARALLEL_JOBS_PURPOSE_LINE +
+    _ROW_STRUCTURE_KEY_LINES + _CLOSED_VOCABULARY_KEY_LINES)
 
 
 def test_reference_is_compact():

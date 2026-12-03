@@ -245,6 +245,9 @@ class GenerationSettings(_Section):
   # blanket constant — keep the policy a single constant + clamp, not a
   # config surface, until that metadata exists.
   temporal_max_age_years_b2: int = _const(ge=1)
+  # ADR 0048: whether the draws of one row are made together. `independent`
+  # is every release before it: each column from its own marginal.
+  row_structure: Literal["independent", "coupled"] = _const()
 
 
 class FreeTextSettings(_Section):
@@ -310,6 +313,12 @@ class FreeTextSettings(_Section):
   # treated as free text even if short (e.g. emails, ids-as-strings). It
   # caps sampling.top_values_max_distinct (see GeneratorConfig).
   free_text_max_categories: int = _const(ge=1)
+  # ADR 0048: a string column whose values have stopped being new is a
+  # closed code list however many values it has, and stays categorical. The
+  # test is the share of the sample's rows that hold a value seen once (the
+  # Good-Turing estimate of the mass of unseen values); null keeps the
+  # distinct-count ceiling above as the only rule.
+  closed_vocabulary_unseen_mass: float | None = _const(ge=0.0, le=1.0)
 
   @property
   def stagnation_min_novel(self) -> int:

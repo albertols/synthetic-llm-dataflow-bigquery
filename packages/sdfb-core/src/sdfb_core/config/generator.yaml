@@ -311,6 +311,14 @@ generation:
   # vector's sub-floor points collapse onto the floor.
   temporal_max_age_years_b2: 10
 
+  # Row structure — Whether b1_rag draws the columns of a row together:
+  # independent draws each from its own marginal, coupled through one
+  # Gaussian copula fitted on the reference sample. [ADR 0048]
+  # ↑ coupled: columns that move together in the source do so in what lands,
+  # and columns NULL on the same rows stay NULL together. · ↓ independent
+  # (default): every marginal kept, no dependence between columns.
+  row_structure: independent
+
 # =========================================================================
 # FREE TEXT — pools, routing and expansion
 # =========================================================================
@@ -433,6 +441,15 @@ free_text:
   # ↑ More columns stay categorical (sampled from their observed values). · ↓
   # More columns become free text or shaped identifiers.
   free_text_max_categories: 50
+
+  # Closed code list (unseen mass) — A string column stays categorical,
+  # whatever its distinct count, when at most this share of the sample's rows
+  # hold a value seen once. [ADR 0048]
+  # ↑ More long code lists are sampled from their observed values instead of
+  # grown from their shape. · ↓ Only lists that are nearly saturated in the
+  # sample qualify.
+  # null = off: only the distinct-count ceiling decides
+  closed_vocabulary_unseen_mass: null
 
 # =========================================================================
 # RAG — the embedder, the chunk store and the exemplar pick
