@@ -182,7 +182,8 @@ Read these and summarise what each engine is *designed* to do (ground
 1. `packages/sdfb-beam/src/sdfb_beam/pipeline.py` — DAG wiring, `PipelineConfig`
    (`seed` default), batch specs, the validation-run gate.
 2. `packages/sdfb-beam/src/sdfb_beam/dofns/generate.py` — per-batch `seed`
-   threading (`base_seed + batch_id`), engine lifecycle, embedder warm-pull.
+   threading (a hash of the seed, or of the run id, and the batch id),
+   engine lifecycle, embedder warm-pull.
 3. `packages/sdfb-core/src/sdfb_core/engines/b1_rag/engine.py` +
    `profile.py` — `_mix_seed` (None→fixed default), free-text pool bound,
    column-kind thresholds.

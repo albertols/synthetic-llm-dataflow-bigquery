@@ -14,7 +14,11 @@
 
 # Test module: pytest fixtures and white-box access are intentional.
 # pylint: disable=missing-module-docstring
-from sdfb_core.seeding import derive_batch_seed, derive_key_seed
+from sdfb_core.seeding import (
+    derive_batch_seed,
+    derive_key_seed,
+    derive_seeded_batch_seed,
+)
 
 
 def test_deterministic_per_run_and_batch():
@@ -42,3 +46,28 @@ def test_runs_differ():
 def test_fits_in_signed_64bit_and_nonnegative():
   s = derive_batch_seed("x" * 500, 10**9)
   assert 0 <= s < 2**63
+
+
+def test_a_seeded_batch_seed_is_stable_and_fits_in_signed_64bit():
+  assert derive_seeded_batch_seed(7, 3) == derive_seeded_batch_seed(7, 3)
+  # A keyed batch's id is 63 bits (`_fanout_request_payload`): the sum
+  # `seed + batch_id` could leave INT64, the hash cannot.
+  assert 0 <= derive_seeded_batch_seed(2**62, 2**63 - 1) < 2**63
+
+
+def test_neighbouring_seeds_share_no_batch_seed():
+  """The defect this replaces: with ``seed + batch_id`` the launch seeded
+    2 drew its batch ``b`` from the seed the launch seeded 1 gave its batch
+    ``b + 1``, so two launches of 300 batches shared 299 of them."""
+  batches = 5_000
+  drawn = [{derive_seeded_batch_seed(seed, batch)
+            for batch in range(batches)}
+           for seed in range(1, 6)]
+  assert all(len(seeds) == batches for seeds in drawn)
+  assert not any(a & b for i, a in enumerate(drawn) for b in drawn[i + 1:])
+
+
+def test_a_seeded_launch_and_an_unseeded_one_share_no_batch_seed():
+  # A run id that reads like a seed is still another launch.
+  for run_id in ("7", "seed7", "seed:7", "seed 7"):
+    assert derive_seeded_batch_seed(7, 0) != derive_batch_seed(run_id, 0)

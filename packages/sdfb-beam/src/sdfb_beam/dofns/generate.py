@@ -60,7 +60,7 @@ from sdfb_core.observability import (
     log_milestone,
     milestone_scope,
 )
-from sdfb_core.seeding import derive_batch_seed
+from sdfb_core.seeding import derive_batch_seed, derive_seeded_batch_seed
 
 # Where B.1's embedder weights land after the GCS warm-pull. Offline loaders
 # (`transformers`) read from a local directory only — they cannot open a
@@ -571,14 +571,17 @@ class GenerateRecordsDoFn(beam.DoFn):
         across runs via the salted run_id; `batch_id=-1` keeps it outside
         every real batch's seed namespace. With an explicit seed the pool
         build is reproducible across reruns regardless of which batch
-        reaches the worker first (P6).
+        reaches the worker first (P6): the pool seed is the seed itself,
+        and each batch's seed is derived from ``(seed, batch_id)``. It is
+        never ``seed + batch_id``, which made a launch seeded ``s + 1``
+        replay the launch seeded ``s`` one batch along.
         """
     if self.base_seed is None:
       return (
           derive_batch_seed(self.ctx.pipeline_run_id, batch_id),
           derive_batch_seed(self.ctx.pipeline_run_id, -1),
       )
-    return self.base_seed + batch_id, self.base_seed
+    return derive_seeded_batch_seed(self.base_seed, batch_id), self.base_seed
 
   def _process_with_scope(self, request, fk_side: list | None = None):
     if self._engine is None:
