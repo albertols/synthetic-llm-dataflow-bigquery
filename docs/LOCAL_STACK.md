@@ -380,7 +380,7 @@ uv run pytest -m emulator -q -k relational          # one group
 
 The two markers are opt-in: a test carrying one is skipped unless `-m` names it; a test carrying both needs both named, which is what `local_llm or emulator` is for. Having opted in, a missing prerequisite fails with the command to run. The relational tests need the public tables, and the scenario and loop tests the taxi files (`bootstrap_macos.sh --data` fetches both); the loop test also runs the standalone evaluator, with `uv run --project packages/sdfb-evaluation`. With `stack.sh llm` running, the `local_llm` tests reuse that server.
 
-The emulator tests **reset the stack first**, so a session always starts from fresh emulators: whatever had landed in them is discarded.
+The emulator tests **reset the stack first**, so a session always starts from fresh emulators: whatever had landed in them is discarded. A session resets it a second time before the scenario and loop tests: the emulator keeps every result of the relational launches before them, and on the default 2 GB VM one full session in four ran out of memory there (§10).
 
 ## 10. Colima, Docker and the emulators' limits
 
