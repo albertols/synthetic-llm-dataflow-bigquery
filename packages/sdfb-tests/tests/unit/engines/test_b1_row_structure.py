@@ -32,7 +32,8 @@ What is pinned:
   - `closed_vocabulary_unseen_mass` keeps a saturated code list categorical
     and leaves an identifier column on its own route
 
-Design: docs/DESIGN.md §2 Engines; §5 Fidelity (ADR 0048).
+Design: docs/DESIGN.md §5 Fidelity
+(ADR 0048).
 """
 
 # Test module: pytest fixtures and white-box access are intentional.
@@ -51,6 +52,8 @@ from sdfb_core.contracts import TableSchema
 from sdfb_core.engines import GenerationConfig, GenerationContext
 from sdfb_core.engines.b1_rag import B1RagEngine, ColumnKind
 from sdfb_core.engines.b1_rag.profile import profile_columns
+from sdfb_core.pools import FreeTextPool
+from sdfb_core.pools.store import InMemoryFreeTextPoolStore
 
 ROWS = 4_000
 _START = datetime(2022, 2, 1, tzinfo=UTC)
@@ -282,6 +285,27 @@ def test_coupled_emits_no_reference_row(coupled, reference):
   assert not any((r["opened"], r["closed"]) in seen for r in coupled)
 
 
+def test_a_coupled_instant_is_not_a_rare_reference_instant(schema, reference):
+  """Inverse transform is flat between two equal instants. An instant two
+    rows share is spread to its neighbours; one a load job stamped on many
+    rows is nobody's own and stays exact."""
+  rows = [dict(row) for row in reference]
+  twice = datetime(2022, 2, 20, 9, 30, 15, tzinfo=UTC)
+  stamp = datetime(2022, 3, 1, 0, 0, 0, tzinfo=UTC)
+  for row in rows[:2]:
+    row["opened"] = twice
+  for row in rows[100:400]:
+    row["opened"] = stamp
+  landed = _rows(_engine(schema, rows, COUPLED), n=20_000)
+  opened = [r["opened"] for r in landed]
+  assert twice not in opened
+  assert sum(o == stamp for o in opened) / len(opened) == pytest.approx(
+      300 / ROWS, abs=0.01)
+  # The spread draws stay in the neighbourhood: within the day, here.
+  near = [o for o in opened if abs((o - twice).total_seconds()) < 3_600]
+  assert near
+
+
 def test_a_seed_repeats_a_batch_and_another_gives_other_rows(schema, reference):
   engine = _engine(schema, reference, COUPLED)
   assert _rows(engine, 200, seed=11) == _rows(engine, 200, seed=11)
@@ -313,3 +337,284 @@ def test_a_saturated_code_list_stays_categorical_when_asked(schema, reference):
 def test_a_closed_code_list_lands_only_codes_of_the_source(schema, reference):
   rows = _rows(_engine(schema, reference, COUPLED + CLOSED))
   assert {r["zone"] for r in rows} <= {r["zone"] for r in reference}
+
+
+# ---------------------------------------------------------------------------
+# relations the model proposes
+# ---------------------------------------------------------------------------
+PROPOSING = COUPLED.rstrip("\n") + "\n  row_structure_llm: 'on'\n"
+_KEY = "__row.relations__"
+
+
+@pytest.fixture(scope="module")
+def renewals(schema, reference):
+  """The table with one more instant: a renewal any time in the year after
+    the trip opened. Ordered on every row, and far too loose for a search
+    to call it a rule."""
+  rng = np.random.default_rng(41)
+  wider = schema.model_copy(
+      update={
+          "columns": [
+              *schema.columns, schema.columns[1].model_copy(
+                  update={"name": "renewed"})
+          ]
+      })
+  rows = [{
+      **row, "renewed":
+          row["opened"] + timedelta(seconds=float(rng.uniform(0, 3e7)))
+  } for row in reference]
+  return wider, rows
+
+
+class _Model:
+  """A model client that answers with fixed relations and counts its calls."""
+
+  def __init__(self, relations):
+    self.relations, self.calls, self.prompts = relations, 0, []
+
+  def generate_json(self, prompt, json_schema, **kwargs):
+    self.calls += 1
+    self.prompts.append((prompt, json_schema, kwargs))
+    return [{"relations": self.relations}] * kwargs.get("n", 1)
+
+
+def _context(table, rows, config_text, **extra):
+  return GenerationContext(
+      table_schema=table,
+      reference_rows=rows,
+      reference_digest="digest",
+      pipeline_run_id="run",
+      identity_columns=["trip_id"],
+      generator_config=_config(config_text),
+      **extra)
+
+
+_GUESSES = [
+    {
+        "kind": "lag",
+        "target": "renewed",
+        "sources": ["opened"]
+    },
+    {
+        "kind": "lag",
+        "target": "opened",
+        "sources": ["renewed"]
+    },  # wrong
+    {
+        "kind": "sum",
+        "target": "distance",
+        "sources": ["fare", "tip"]
+    },  # wrong
+]
+
+
+def _renewed_first(rows) -> float:
+  return sum(r["renewed"] < r["opened"] for r in rows) / len(rows)
+
+
+def test_the_model_is_not_asked_unless_the_key_is_on(renewals):
+  table, rows = renewals
+  model = _Model(_GUESSES)
+  engine = B1RagEngine()
+  engine.setup(model, _context(table, rows, COUPLED))
+  assert model.calls == 0
+  assert "renewed" not in {r.target for r in engine._row_plan.relations}
+  # Coupled alone leaves a loose order broken on some rows.
+  assert _renewed_first(_rows(engine)) > 0.005
+
+
+def test_a_proposal_the_rows_bear_out_becomes_a_rule(renewals):
+  table, rows = renewals
+  model = _Model(_GUESSES)
+  engine = B1RagEngine()
+  engine.setup(model, _context(table, rows, PROPOSING))
+  assert model.calls == 1  # one call per table, whatever the row count
+  prompt, json_schema, kwargs = model.prompts[0]
+  assert kwargs["n"] > 1
+  names = json_schema["properties"]["relations"]["items"]["properties"]
+  # Only columns a rule can read are offered: not the identity column, not
+  # the identifier text.
+  assert "renewed" in names["target"]["enum"]
+  assert "trip_id" not in names["target"]["enum"]
+  assert "token" not in names["target"]["enum"] and "token=" not in prompt
+  plan = engine._row_plan
+  derived = {r.target: r for r in plan.relations}
+  assert derived["renewed"].base == "opened"
+  # The two wrong guesses changed nothing, and what the data showed stays.
+  assert plan.accepted_proposals == 1
+  assert derived["closed"].base == "opened"
+  assert "distance" not in derived
+  assert _renewed_first(_rows(engine)) == 0.0
+
+
+def test_the_pool_branch_stores_the_proposals_and_workers_read_them_back(
+    renewals):
+  table, rows = renewals
+  branch = B1RagEngine()
+  branch.setup(
+      _Model(_GUESSES), _context(table, rows, PROPOSING, pool_branch=True))
+  stored = branch._free_text_pools[_KEY]
+  assert len(stored) == 1 and '"renewed"' in stored[0]
+
+  context = _context(table, rows, PROPOSING)
+  store = InMemoryFreeTextPoolStore([
+      FreeTextPool(
+          reference_digest="digest",
+          model_uri=context.pool_key(),
+          column=_KEY,
+          target=1,
+          values=tuple(stored),
+          stagnated=False,
+          attempts=1)
+  ])
+  silent = _Model([])
+  worker = B1RagEngine()
+  worker.setup(silent, context.model_copy(update={"pool_store": store}))
+  # A worker with a store verifies what the branch stored and asks nothing.
+  assert silent.calls == 0
+  assert {r.target for r in worker._row_plan.relations} >= {"renewed"}
+
+  # A worker whose store holds no proposals does not ask either: each
+  # process would get its own answer.
+  empty = B1RagEngine()
+  empty.setup(
+      silent,
+      context.model_copy(update={"pool_store": InMemoryFreeTextPoolStore()}))
+  assert silent.calls == 0
+  assert "renewed" not in {r.target for r in empty._row_plan.relations}
+
+
+def test_a_model_that_fails_proposes_nothing(renewals):
+  table, rows = renewals
+
+  class _Broken:
+
+    def generate_json(self, *args, **kwargs):
+      raise RuntimeError("no server")
+
+  engine = B1RagEngine()
+  engine.setup(_Broken(), _context(table, rows, PROPOSING))
+  assert engine._row_plan is not None
+  assert engine._row_plan.accepted_proposals == 0
+
+
+# ---------------------------------------------------------------------------
+# the value floor
+# ---------------------------------------------------------------------------
+FLOOR = "generation:\n  min_value_count: 10\n"
+
+
+@pytest.fixture(scope="module")
+def rare_schema() -> TableSchema:
+  return TableSchema.model_validate({
+      "table_info": {
+          "table_id": "demo.fees"
+      },
+      "schema": [
+          {
+              "name": "branch",
+              "type": "STRING",
+              "mode": "NULLABLE"
+          },
+          {
+              "name": "fee",
+              "type": "NUMERIC",
+              "mode": "NULLABLE",
+              "scale": 2
+          },
+      ],
+  })
+
+
+@pytest.fixture(scope="module")
+def rare_rows() -> list[dict]:
+  """Three common branches and two that one and three rows hold; fees that
+    are all different but for a standard one and one amount seen twice."""
+  rng = np.random.default_rng(51)
+  rows = []
+  for i in range(600):
+    rows.append({
+        "branch": ["north", "south", "east"][i % 3],
+        "fee": Decimal(f"{10 + rng.gamma(2.0, 20.0):.2f}")
+    })
+  rows[0]["branch"] = "once"
+  for i in (1, 2, 3):
+    rows[i]["branch"] = "thrice"
+  for i in range(100, 160):
+    rows[i]["fee"] = Decimal("25.00")  # a standard fee: common
+  rows[4]["fee"] = rows[5]["fee"] = Decimal("777.77")  # held twice: rare
+  return rows
+
+
+class _Source:
+  """A source-value store that knows what ten source rows share."""
+
+  def __init__(self, frequent):
+    self.frequent, self.asked = frequent, []
+
+  def fetch_frequent(self, column, min_count):
+    self.asked.append((column, min_count))
+    return self.frequent.get(column)
+
+
+def _floored(schema, rows, config_text, store=None, n=20_000):
+  engine = B1RagEngine()
+  engine.setup(
+      FakeModelClient(reference_pool=rows),
+      GenerationContext(
+          table_schema=schema,
+          reference_rows=rows,
+          reference_digest="digest",
+          pipeline_run_id="run",
+          generator_config=_config(config_text),
+          source_value_store=store,
+      ))
+  return [
+      r.model_dump() for r in engine.generate_batch(n, GenerationConfig(seed=3))
+  ]
+
+
+def test_without_the_floor_a_rare_value_comes_back_as_it_is(
+    rare_schema, rare_rows):
+  rows = _floored(rare_schema, rare_rows, "")
+  assert {"once", "thrice"} <= {r["branch"] for r in rows}
+  assert any(r["fee"] == Decimal("777.77") for r in rows)
+
+
+def test_with_no_store_the_floor_drops_what_the_sample_holds_once(
+    rare_schema, rare_rows):
+  rows = _floored(rare_schema, rare_rows, FLOOR)
+  branches = {r["branch"] for r in rows}
+  # The sample cannot vouch for more than "seen twice".
+  assert "once" not in branches and "thrice" in branches
+  share = sum(r["branch"] == "north" for r in rows) / len(rows)
+  assert share == pytest.approx(1 / 3, abs=0.02)
+  fees = [r["fee"] for r in rows]
+  # An amount the sample holds twice is moved a step off itself...
+  assert Decimal("777.77") not in fees
+  # ...and one it holds sixty times is a standard fee, emitted as it is.
+  assert sum(f == Decimal("25.00") for f in fees) / len(fees) == pytest.approx(
+      0.1, abs=0.02)
+
+
+def test_with_a_store_the_floor_is_the_sources(rare_schema, rare_rows):
+  """The source says which values ten of its rows share, whatever the
+    sample happens to hold, and however it spells a number."""
+  store = _Source({
+      "branch": {"north", "south", "east", "once"},
+      "fee": {"25", "777.770"},
+  })
+  rows = _floored(rare_schema, rare_rows, FLOOR, store)
+  assert ("branch", 10) in store.asked and ("fee", 10) in store.asked
+  branches = {r["branch"] for r in rows}
+  assert "once" in branches and "thrice" not in branches
+  assert any(r["fee"] == Decimal("777.77") for r in rows)
+
+
+def test_a_column_the_floor_would_empty_keeps_what_it_has(rare_schema):
+  rows = [{"branch": f"b{i}", "fee": Decimal(f"{i}.50")} for i in range(12)]
+  rows += [{"branch": "b0", "fee": Decimal("0.50")}]
+  store = _Source({"branch": set(), "fee": set()})
+  out = _floored(rare_schema, rows, FLOOR, store, n=300)
+  assert {r["branch"] for r in out} <= {r["branch"] for r in rows}
+  assert len(out) == 300

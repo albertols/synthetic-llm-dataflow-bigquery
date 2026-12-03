@@ -16,6 +16,7 @@
 
     uv run --no-sync python3 scripts/doc/make_local_loop_figures.py
     uv run --no-sync python3 scripts/doc/make_local_loop_figures.py --table
+    uv run --no-sync python3 scripts/doc/make_local_loop_figures.py --table-coupled
 
 Writes, under docs/designs/assets/, one figure per claim:
 
@@ -29,8 +30,14 @@ Writes, under docs/designs/assets/, one figure per claim:
       Where one day holds four source rows in ten, b1_rag lands three in a
       hundred there; b2_library lands three in ten.
 
-`--table` prints the same numbers as the markdown table the design document
-carries, so that table is generated too, not typed.
+  row-structure-before-after.png   (design 2026-12-03, row-coherent sampling)
+      Coupled, b1_rag keeps the pairs and the rules it lost, and a hot
+      partition stays hot.
+  row-structure-ladder.png
+      No single mechanism does it: each fixes what the one before it cannot.
+
+`--table` and `--table-coupled` print the same numbers as the markdown tables
+the two design documents carry, so those tables are generated too, not typed.
 
 Every number is in `MEASURED`, read off the scoreboards of the baseline runs
 named there (`scripts/local/loop.py`, `runs/local_loop/<RUN>/scoreboard.json`,
@@ -38,7 +45,8 @@ local and gitignored). A later run is a one-place edit: replace its entry and
 run this script again.
 
 Palette matches the design-doc asset set: BLUE = the source, ORANGE = a
-defect. The OKLab separation check runs on every regeneration.
+defect, AQUA = healthy. The OKLab separation check runs on every
+regeneration.
 """
 
 # pyplot must be imported after matplotlib.use("Agg") selects the headless backend.
@@ -58,7 +66,7 @@ import matplotlib.pyplot as plt
 
 ASSETS = Path(__file__).resolve().parents[2] / "docs" / "designs" / "assets"
 
-BLUE, ORANGE = "#2a78d6", "#eb6834"
+BLUE, ORANGE, AQUA = "#2a78d6", "#eb6834", "#1baf7a"
 INK, MUTED, GRID, SURFACE = "#1c2530", "#5b6672", "#dfe4ea", "#ffffff"
 CVD_FLOOR = 15.0
 SRGB_CUTOFF = 0.04045
@@ -135,6 +143,70 @@ SOURCE_ORDERED_BROKEN = 0.001
 # It is not in the figures: on fourteen rows a correlation is noise. The
 # design document states this one fact from here.
 TINY_SOURCE_ROWS, TINY_LANDED = 14, 5_000
+
+# --- COUPLED (design 2026-12-03, row-coherent sampling; ADR 0048) -----------
+# b1_rag with config/generator.local.coupled.example.yaml (row_structure
+# coupled, closed_vocabulary_unseen_mass 0.01, min_value_count 10), same
+# scenarios, rows and machine as MEASURED, at the branch's head:
+#   loop.py run --table <scenario> --source_dataset nyc_taxi --num_rows 5000 \
+#       --label after --fresh --config config/generator.local.coupled.example.yaml \
+#       -- --client_type=fake --seed=7
+# In every one of these runs `table.pmse_ratio` and `row.null_pattern_tvd`
+# pass, and so do the copying tests the loop prints (`row.exact_match_rate`,
+# `row.near_match_rate`, `row.dcr_train_holdout_share`).
+COUPLED: dict[str, Run] = {
+    "trips":
+        Run("20261203T014456Z-trips-b1_rag-after", (1, 18, 0), (11, 38, 0),
+            0.7490, 0.9056, 0.0014, 0.0, 0.0, (0.0264, 0.0229), 0.0454),
+    "trips_hot_days":
+        Run("20261203T014601Z-trips_hot_days-b1_rag-after", (2, 18, 0),
+            (15, 42, 0), 0.7639, 0.9656, 0.0, 0.0, 0.0, (0.4358, 0.4262),
+            0.0264),
+    "trips_heavy_zone":
+        Run("20261203T014707Z-trips_heavy_zone-b1_rag-after", (1, 17, 0),
+            (10, 35, 0), 0.7135, 0.9087, 0.0004, 0.0, 0.0, (0.0254, 0.0225),
+            0.0526),
+    "trips_regime":
+        Run("20261203T014814Z-trips_regime-b1_rag-after", (5, 37, 1),
+            (20, 58, 0), 0.3782, 0.9150, 0.0, 0.0, None, (0.0226, 0.0208),
+            0.0465),
+}
+
+
+class Stage(NamedTuple):
+  """One build of the change on the `trips` scenario."""
+  label: str
+  run: str
+  lost: int  # rank-dependent pairs lost, of LADDER_PAIRS
+  ordered: float  # share of rows with the pickup after the drop-off
+  auc: float  # table.detection_auc
+
+
+# --- LADDER ------------------------------------------------------------------
+# The same scenario at four builds, each adding one mechanism. The first and
+# last are MEASURED and COUPLED; the two between were run when those builds
+# existed (the copula with NULL groups only; then with relations), on the
+# launch's own seed.
+LADDER_PAIRS = 18
+LADDER = (
+    Stage("each column\non its own", "20261203T003122Z-trips-b1_rag-baseline",
+          18, 0.5066, 0.9993),
+    Stage("+ copula", "20261203T011145Z-trips-b1_rag-coupled1", 1, 0.3072,
+          0.9988),
+    Stage("+ computed\ncolumns", "20261203T011753Z-trips-b1_rag-coupled2", 1,
+          0.0006, 0.9990),
+    Stage("+ code lists, ordered\ncategories, spikes",
+          "20261203T014456Z-trips-b1_rag-after", 1, 0.0014, 0.9056),
+)
+# The relational launch (Solution Guides model, 400 users, same config and
+# seed): rank-dependent pairs lost, before and after, over its three tables.
+THELOOK_RANK_LOST = ((12, 12), (0, 12))
+# Its `orders` table fails `row.near_match_rate` before (0.067) and after
+# (0.099), with no holdout to compare against. With one (`--reference_rows
+# 1000`, run 20261203T015106Z-order_items-b1_rag-after-holdout) as many
+# landed rows are near held-out rows as near reference rows, and
+# `row.near_match_lift` passes.
+ORDERS_NEAR_ROWS = (125, 125)  # (near reference rows, near held-out rows)
 
 ENGINES = ("b1_rag", "b2_library")
 SCENARIOS = ("trips", "trips_hot_days", "trips_heavy_zone", "trips_regime")
@@ -322,6 +394,176 @@ def fig_partitions():
   plt.close(fig)
 
 
+def fig_before_after():
+  """Three readings, before and after, per scenario."""
+  fig, axes = plt.subplots(
+      1, 3, figsize=(14.4, 4.6), gridspec_kw={"width_ratios": [1, 1, 0.9]})
+  fig.patch.set_facecolor(SURFACE)
+  rows = range(len(SCENARIOS))
+  height = 0.34
+  panels = (
+      ("Rank-dependent pairs lost", "share of the pairs that depend on each "
+       "other in the source", lambda r: r.spearman[0] / r.spearman[1],
+       lambda r: f"{r.spearman[0]} of {r.spearman[1]}", 1.3),
+      ("Pickup after its drop-off", "share of landed rows; the source: "
+       f"{SOURCE_ORDERED_BROKEN:.1%}", lambda r: r.ordered,
+       lambda r: f"{r.ordered:.1%}", 0.72),
+  )
+  for ax, (title, sub, value, label, top) in zip(axes[:2], panels, strict=True):
+    _style(ax)
+    _title(ax, title, sub)
+    for row, scenario in enumerate(SCENARIOS):
+      before, after = MEASURED[("b1_rag", scenario)], COUPLED[scenario]
+      for run, offset, color in ((before, -height / 2, ORANGE),
+                                 (after, height / 2, AQUA)):
+        ax.barh(row + offset, value(run), height=height, color=color, zorder=3)
+        ax.text(
+            value(run) + top * 0.012,
+            row + offset,
+            label(run),
+            va="center",
+            color=INK,
+            fontsize=9.5)
+    ax.set_yticks(list(rows))
+    ax.set_yticklabels(SCENARIOS, color=INK, fontsize=10.5)
+    ax.invert_yaxis()
+    ax.set_xlim(0, top)
+  axes[0].set_xticks([0, 0.5, 1.0])
+  axes[0].set_xticklabels(["0%", "50%", "100%"])
+  axes[1].set_xticks([0, 0.2, 0.4, 0.6])
+  axes[1].set_xticklabels(["0%", "20%", "40%", "60%"])
+  axes[1].set_yticklabels([])
+  ax = axes[2]
+  _style(ax)
+  _title(ax, "The largest day", "trips_hot_days: its share of the rows")
+  hot_before = MEASURED[("b1_rag", "trips_hot_days")]
+  hot_after = COUPLED["trips_hot_days"]
+  bars = (("source", hot_before.top_partition[1],
+           BLUE), ("before", hot_before.top_partition[0], ORANGE),
+          ("after", hot_after.top_partition[0], AQUA))
+  for row, (_, value, color) in enumerate(bars):
+    ax.barh(row, value, height=0.5, color=color, zorder=3)
+    ax.text(
+        value + 0.008,
+        row,
+        f"{value:.0%}",
+        va="center",
+        color=INK,
+        fontsize=10.5,
+        fontweight="600")
+  ax.set_yticks(range(len(bars)))
+  ax.set_yticklabels([name for name, _, _ in bars], color=INK, fontsize=10.5)
+  ax.invert_yaxis()
+  _percent(ax, 0.52)
+  axes[0].text(
+      0,
+      -0.16,
+      "orange: each column on its own (before)   ·   green: coupled (after)"
+      "   ·   blue: the source",
+      transform=axes[0].transAxes,
+      color=MUTED,
+      fontsize=9.5,
+      va="top")
+  fig.tight_layout(w_pad=1.6)
+  fig.savefig(ASSETS / "row-structure-before-after.png", dpi=170)
+  plt.close(fig)
+
+
+def fig_ladder():
+  """Each mechanism fixes what the one before it cannot."""
+  fig, axes = plt.subplots(1, 3, figsize=(14.4, 4.4), sharey=True)
+  fig.patch.set_facecolor(SURFACE)
+  panels = (
+      ("Rank-dependent pairs lost", f"of {LADDER_PAIRS} on `trips`",
+       lambda s: s.lost / LADDER_PAIRS, lambda s: f"{s.lost} of {LADDER_PAIRS}",
+       1.34, None),
+      ("Pickup after its drop-off", "share of landed rows", lambda s: s.ordered,
+       lambda s: f"{s.ordered:.1%}", 0.66, SOURCE_ORDERED_BROKEN),
+      ("Detection AUC", "0.5: a classifier cannot tell the sides apart",
+       lambda s: s.auc, lambda s: f"{s.auc:.3f}", 1.26, 0.5),
+  )
+  for ax, (title, sub, value, label, top, target) in zip(
+      axes, panels, strict=True):
+    _style(ax)
+    _title(ax, title, sub)
+    for row, stage in enumerate(LADDER):
+      healthy = row == len(LADDER) - 1
+      ax.barh(
+          row,
+          value(stage),
+          height=0.52,
+          color=AQUA if healthy else ORANGE,
+          zorder=3)
+      ax.text(
+          value(stage) + top * 0.014,
+          row,
+          label(stage),
+          va="center",
+          color=INK,
+          fontsize=10)
+    if target is not None:
+      ax.axvline(target, color=BLUE, linewidth=2.2, zorder=4)
+    ax.set_yticks(range(len(LADDER)))
+    ax.set_yticklabels([s.label for s in LADDER], color=INK, fontsize=10)
+    ax.set_xlim(0, top)
+  axes[0].invert_yaxis()
+  axes[0].set_xticks([0, 0.5, 1.0])
+  axes[0].set_xticklabels(["0%", "50%", "100%"])
+  axes[1].set_xticks([0, 0.2, 0.4, 0.6])
+  axes[1].set_xticklabels(["0%", "20%", "40%", "60%"])
+  axes[2].set_xticks([0, 0.5, 1.0])
+  axes[0].text(
+      0,
+      -0.16,
+      "blue line: the source's own share, or the reading of a classifier "
+      "that cannot tell",
+      transform=axes[0].transAxes,
+      color=MUTED,
+      fontsize=9.5,
+      va="top")
+  fig.tight_layout(w_pad=1.6)
+  fig.savefig(ASSETS / "row-structure-ladder.png", dpi=170)
+  plt.close(fig)
+
+
+def coupled_table() -> str:
+  """Before and after, as the table the row-coherent design carries."""
+  lines = [
+      "| scenario | rank-dependent pairs lost | association pairs lost | "
+      "`table.detection_auc` | pickup after drop-off | NULL block broken | "
+      "largest partition, landed / source |",
+      "|---|---:|---:|---:|---:|---:|---:|",
+  ]
+
+  def block(run: Run) -> str:
+    return "n/a" if run.null_block is None else f"{run.null_block:.1%}"
+
+  for scenario in SCENARIOS:
+    before, after = MEASURED[("b1_rag", scenario)], COUPLED[scenario]
+    lines.append(
+        f"| `{scenario}` | {before.spearman[0]} → **{after.spearman[0]}** of "
+        f"{after.spearman[1]} | {before.cramers[0]} → **{after.cramers[0]}** "
+        f"of {after.cramers[1]} | {before.auc:.4f} → **{after.auc:.4f}** "
+        f"| {before.ordered:.1%} → **{after.ordered:.2%}** "
+        f"| {block(before)} → **{block(after)}** "
+        f"| {before.top_partition[0]:.1%} → **{after.top_partition[0]:.1%}** "
+        f"/ {after.top_partition[1]:.1%} |")
+  invented = sum(COUPLED[s].spearman[2] for s in SCENARIOS)
+  (b_lost, b_of), (a_lost, a_of) = THELOOK_RANK_LOST
+  lines += [
+      "", "Before → **after**. Rank-dependent pairs invented, over the four "
+      f"scenarios: {invented}. In every *after* run `table.pmse_ratio`, "
+      "`row.null_pattern_tvd` and the copying tests pass.", "",
+      "The relational launch (three `thelook_ecommerce` tables, one job): "
+      f"rank-dependent pairs lost {b_lost} of {b_of} → **{a_lost} of "
+      f"{a_of}**. Its `orders` table fails `row.near_match_rate` before and "
+      "after; with a holdout, as many landed rows are near held-out rows "
+      f"({ORDERS_NEAR_ROWS[1]}) as near reference rows ({ORDERS_NEAR_ROWS[0]}"
+      "), and `row.near_match_lift` passes: chance on a narrow table."
+  ]
+  return "\n".join(lines)
+
+
 def markdown_table() -> str:
   """The baseline as the table the design document carries."""
   lines = [
@@ -363,11 +605,18 @@ def _srgb_to_oklab(hexstr):
 
 
 def _check_palette():
-  de = 100 * math.dist(_srgb_to_oklab(BLUE), _srgb_to_oklab(ORANGE))
-  flag = "ok" if de >= CVD_FLOOR else "FAIL"
-  print(f"palette separation (OKLab dE x100, floor = {CVD_FLOOR:.0f}): "
-        f"BLUE vs ORANGE dE = {de:5.1f}  {flag}")
-  if de < CVD_FLOOR:
+  names = {"BLUE": BLUE, "ORANGE": ORANGE, "AQUA": AQUA}
+  keys = list(names)
+  print(f"palette separation (OKLab dE x100, floor = {CVD_FLOOR:.0f}):")
+  ok = True
+  for i, left in enumerate(keys):
+    for right in keys[i + 1:]:
+      de = 100 * math.dist(
+          _srgb_to_oklab(names[left]), _srgb_to_oklab(names[right]))
+      ok = ok and de >= CVD_FLOOR
+      flag = "ok" if de >= CVD_FLOOR else "FAIL"
+      print(f"  {left:>6} vs {right:<6} dE = {de:5.1f}  {flag}")
+  if not ok:
     raise SystemExit("palette separation below floor")
 
 
@@ -375,13 +624,20 @@ def main() -> None:
   if "--table" in sys.argv[1:]:
     print(markdown_table())
     return
+  if "--table-coupled" in sys.argv[1:]:
+    print(coupled_table())
+    return
   ASSETS.mkdir(parents=True, exist_ok=True)
   _check_palette()
   fig_dependence()
   fig_rules()
   fig_partitions()
-  for name in ("dependence", "rules", "partitions"):
-    print(f"wrote {ASSETS / f'local-loop-baseline-{name}.png'}")
+  fig_before_after()
+  fig_ladder()
+  for name in ("local-loop-baseline-dependence", "local-loop-baseline-rules",
+               "local-loop-baseline-partitions", "row-structure-before-after",
+               "row-structure-ladder"):
+    print(f"wrote {ASSETS / f'{name}.png'}")
 
 
 if __name__ == "__main__":

@@ -69,7 +69,13 @@ from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 from sdfb_core.codegen import derive_record_model
 from sdfb_core.config.salt import settings_salt
-from sdfb_core.engines.b1_rag._coupled import RowDraw, RowPlan, build_row_plan
+from sdfb_core.engines.b1_rag._coupled import (
+    RowDraw,
+    RowPlan,
+    build_row_plan,
+    relation_columns,
+)
+from sdfb_core.engines.b1_rag import _value_floor
 from sdfb_core.engines.b1_rag._fidelity import ColumnSampler, numpy_available
 from sdfb_core.engines.b1_rag.profile import (
     ColumnKind,
@@ -189,6 +195,15 @@ _NUMERIC_MULTI_KNOT_MIN = 2
 # a sample frequency of 2 does not imply source frequency >= 10 (the
 # 2026-08-21 cycle measured that gap as COL_009's 0.25-vs-0.14 residual).
 _NUMERIC_KANON_MIN_COUNT = 10
+# Row relations the model proposes (ADR 0048) are stored with the free-text
+# pools under this name, which no column can have: a BigQuery column name
+# holds no dot.
+_ROW_RELATIONS_KEY = "__row.relations__"
+# One call per table: this many answers at a low temperature, pooled. The
+# data decides which candidates hold, so a vote among them would only save
+# checks.
+_ROW_RELATIONS_CHOICES = 4
+_ROW_RELATIONS_TEMPERATURE = 0.3
 # Process-level pool cache (2026-07-24 16:35 E2E): a strict failure in ONE
 # column's ladder crashes DoFn.setup() and Dataflow retries the bundle with
 # a FRESH engine in the SAME worker process — without this cache the retry
@@ -281,6 +296,9 @@ class B1RagEngine(GenerationEngine):
     # `generation.row_structure` is `coupled`; None draws every column on
     # its own. Read-only once built.
     self._row_plan: RowPlan | None = None
+    # column -> numbers a draw must not emit exactly
+    # (`generation.min_value_count`, ADR 0048); empty at the default.
+    self._soft_ties: dict[str, frozenset[float]] = {}
     self._column_order: list[str] = []
     self._ready: bool = False
 
@@ -307,9 +325,11 @@ class B1RagEngine(GenerationEngine):
     # drawn jointly at batch time, so the profile override here only
     # keeps them OFF the free-text/LLM path and out of the per-column
     # samplers; `_draw_fk_columns` owns their values.
-    self._bind_fk_key_pools(ctx)
-    self._bind_fanout(ctx)
-    self._candidate_keys = bind_candidate_keys(ctx)
+    self._bind_relational(ctx)
+    # A floor under what is emitted exactly (ADR 0048); nothing at the
+    # default of 0.
+    self._soft_ties = _value_floor.apply(
+        ctx, self._profiles, skip=self._fk_columns)
     self._samplers = {
         name: ColumnSampler(prof) for name, prof in self._profiles.items()
     }
@@ -434,12 +454,15 @@ class B1RagEngine(GenerationEngine):
       return None
     started = time.monotonic()
     skip = set(self._fk_columns) | set(self._routed) | set(ctx.identity_columns)
+    proposed = self._proposed_relations(ctx, skip)
     plan = build_row_plan(
         ctx.reference_rows,
         self._samplers,
         skip=skip,
-        drawn_only=set(self._numeric_domains))
+        drawn_only=set(self._numeric_domains),
+        proposed=proposed)
     fields: dict[str, Any] = plan.summary() if plan is not None else {}
+    fields["proposed"] = len(proposed)
     log_milestone(
         "row_structure_plan",
         engine="b1_rag",
@@ -451,12 +474,79 @@ class B1RagEngine(GenerationEngine):
     )
     return plan
 
+  def _proposed_relations(self, ctx: GenerationContext,
+                          skip: set[str]) -> list[Any]:
+    """Candidate relations from the model, when
+        `generation.row_structure_llm` is on (ADR 0048).
+
+        They are asked for once per table and travel with the free-text
+        pools, so every worker verifies the same candidates: the pool
+        branch asks and stores them under a reserved column name; a
+        generate worker reads them back. With no pool store at all (a
+        laptop, a test) the one process asks for itself. Nothing here can
+        fail a run: a model that does not answer proposes nothing."""
+    from sdfb_core.engines.joint import propose
+
+    assert self._samplers is not None
+    if ctx.generator_config.generation.row_structure_llm != "on":
+      return []
+    columns = relation_columns(self._samplers, skip)
+    stored = self._stored_pools(ctx).get(_ROW_RELATIONS_KEY)
+    if stored:
+      candidates = propose.loads(stored[0], columns)
+      log_milestone("row_relations_store_hit", candidates=len(candidates))
+      return candidates
+    alone = getattr(ctx, "pool_store",
+                    None) is None and not ctx.freetext_pools_table
+    if self._client is None or not (ctx.pool_branch or alone):
+      # A generate worker whose store holds no proposals: asking here would
+      # give each worker process its own answer.
+      log_milestone("row_relations_absent", level=logging.WARNING)
+      return []
+    described = {c.name: c.description for c in ctx.table_schema.columns}
+    cards = [
+        propose.Card(name, self._samplers[name].profile.bq_type,
+                     described.get(name, "")) for name in columns
+    ]
+    rows = self._retrieve_exemplars(ctx, ctx.generator_config.rag.rag_top_k)
+    try:
+      answers = self._client.generate_json(
+          propose.prompt(cards, rows),
+          propose.schema(columns),
+          n=_ROW_RELATIONS_CHOICES,
+          temperature=_ROW_RELATIONS_TEMPERATURE,
+      )
+    except Exception as exc:  # pylint: disable=broad-exception-caught
+      log_milestone(
+          "row_relations_llm_error",
+          level=logging.WARNING,
+          error=type(exc).__name__,
+      )
+      answers = []
+    candidates = propose.parse(answers, columns)
+    log_milestone(
+        "row_relations_proposed",
+        columns=len(columns),
+        answers=len(answers),
+        candidates=len(candidates),
+    )
+    if ctx.pool_branch:
+      # `BuildFreeTextPoolsDoFn` writes every entry of this dict as a pool
+      # row; no column has this name, so no draw ever reads it.
+      self._free_text_pools[_ROW_RELATIONS_KEY] = [propose.dumps(candidates)]
+    return candidates
+
   def _row_draw(self, n: int, cfg: GenerationConfig) -> RowDraw | None:
     """One batch's coupled uniforms, from a stream of its own: the bulk
         and free-text streams draw what they drew without a plan."""
     if self._row_plan is None:
       return None
     return self._row_plan.draw(_mix_seed(cfg.seed, "row"), n)
+
+  def _bind_relational(self, ctx: GenerationContext) -> None:
+    self._bind_fk_key_pools(ctx)
+    self._bind_fanout(ctx)
+    self._candidate_keys = bind_candidate_keys(ctx)
 
   def _bind_fk_key_pools(self, ctx: GenerationContext) -> None:
     """Enforced FK edges → joint key pools, and their columns marked.
@@ -674,6 +764,7 @@ class B1RagEngine(GenerationEngine):
     self._numeric_multi_knots = {}
     self._numeric_scrub_logged = set()
     self._row_plan = None
+    self._soft_ties = {}
     self._routed = {}
     self._routed_forbidden = {}
     self._routed_emitted = {}
@@ -857,6 +948,9 @@ class B1RagEngine(GenerationEngine):
       if name in self._numeric_domains:
         values = self._scrub_numeric_collisions(name, sampler, rng, values,
                                                 similarity, use_numpy)
+      if use_numpy and name in self._soft_ties:
+        values = _value_floor.soften(rng, sampler, values,
+                                     self._soft_ties[name])
       out[name] = values
     if draw is not None and self._row_plan is not None:
       # The columns that are a function of others, computed from what was

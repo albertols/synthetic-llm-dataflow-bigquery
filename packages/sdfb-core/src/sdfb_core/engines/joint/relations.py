@@ -45,8 +45,6 @@ a `determines` table holds only values a categorical draw would emit anyway.
 
 The engine supplies `Column` views of the reference rows and applies what
 `discover` returns; nothing here knows an engine's types.
-
-Design: docs/DESIGN.md §5 Fidelity (ADR 0048).
 """
 
 from __future__ import annotations
@@ -458,6 +456,87 @@ def discover(columns: Sequence[Column]) -> list[Relation]:
   return _acyclic(ranked)
 
 
+def _proposed_sum(by_name: Mapping[str, Column], target: str,
+                  sources: Sequence[str]) -> SumOfParts | None:
+  column = by_name[target]
+  parts = [by_name[s] for s in sources]
+  if column.axis is None or any(p.axis is None for p in parts):
+    return None
+  rows = ~np.isnan(column.axis)
+  if rows.sum() < _MIN_ROWS:
+    return None
+  rest = np.asarray(column.axis[rows], dtype="float64")
+  for part in parts:
+    rest = rest - np.nan_to_num(np.asarray(part.axis)[rows], nan=0.0)
+  rest = np.round(rest, column.scale)
+  values, counts = np.unique(rest, return_counts=True)
+  support = 1.0
+  if len(values) > MAX_REST_VALUES:
+    common = np.argsort(counts)[::-1][:MAX_REST_VALUES]
+    support = float(counts[common].sum() / rest.size)
+    if support < MIN_SUPPORT:
+      return None
+    rest = rest[np.isin(rest, values[common])]
+  return SumOfParts(target, tuple((s, 1) for s in sources), np.sort(rest),
+                    support)
+
+
+def _proposed_lag(by_name: Mapping[str, Column], target: str,
+                  base: str) -> Lag | None:
+  """An order someone vouched for: kept when it holds, however wide the
+    gap. A search needs the gap to be tight to tell a rule from a
+    correlation; a proposal already says which it is."""
+  left, right = by_name[base], by_name[target]
+  if left.axis is None or right.axis is None or left.kind != right.kind:
+    return None
+  both = ~np.isnan(left.axis) & ~np.isnan(right.axis)
+  if both.sum() < _MIN_ROWS:
+    return None
+  gap = right.axis[both] - left.axis[both]
+  support = float((gap >= 0).mean())
+  if support < MIN_SUPPORT or not np.any(gap != 0):
+    return None
+  return Lag(target, base, np.sort(gap), support)
+
+
+def verify(candidates: Sequence[Any],
+           columns: Sequence[Column]) -> list[Relation]:
+  """The proposed relations the reference rows bear out.
+
+    `candidates` have a `kind`, a `target` and `sources` (`propose.py`).
+    Each is held to the threshold a discovered relation of its kind meets;
+    what fails, or names a column no rule reads, is dropped.
+    """
+  by_name = {c.name: c for c in columns}
+  kept: list[Relation] = []
+  for candidate in candidates:
+    target, sources = candidate.target, tuple(candidate.sources)
+    if target not in by_name or any(s not in by_name for s in sources):
+      continue
+    pair = [by_name[sources[0]], by_name[target]]
+    found: Relation | None = None
+    if candidate.kind == "sum" and len(sources) > 1:
+      found = _proposed_sum(by_name, target, sources)
+    elif candidate.kind == "lag":
+      found = _proposed_lag(by_name, target, sources[0])
+    elif candidate.kind == "calendar_part":
+      found = next((r for r in _calendar_parts(pair) if r.target == target),
+                   None)
+    elif candidate.kind == "determines":
+      found = next((r for r in _determines(pair) if r.target == target), None)
+    if found is not None:
+      kept.append(found)
+  return kept
+
+
+def merged(found: Sequence[Relation],
+           proposed: Sequence[Relation]) -> list[Relation]:
+  """Discovered relations with the proposed ones added: a column keeps the
+    relation that was read off the data, and a proposal fills what the
+    search did not find. Sources first, no cycle."""
+  return _acyclic([*found, *proposed])
+
+
 def draw_from(sample: np.ndarray, uniforms: np.ndarray) -> np.ndarray:
   """Values at `uniforms` through the inverse CDF of a sorted `sample`: how
     a lag or a rest is drawn."""
@@ -484,5 +563,6 @@ def summary(relations: Sequence[Relation]) -> dict[str, Any]:
 __all__ = [
     "CATEGORY", "INSTANT", "MIN_FUNCTION_SUPPORT", "MIN_SUPPORT", "NUMBER",
     "CalendarPart", "Column", "Determines", "Lag", "Relation", "SumOfParts",
-    "calendar_part", "discover", "draw_from", "step_from", "summary"
+    "calendar_part", "discover", "draw_from", "merged", "step_from", "summary",
+    "verify"
 ]

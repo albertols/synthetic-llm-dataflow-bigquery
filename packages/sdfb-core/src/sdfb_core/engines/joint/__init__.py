@@ -29,7 +29,8 @@ Engine-agnostic and Beam-free: NumPy only, no engine import. An engine
 supplies each column's normal scores on the reference rows and maps the
 uniforms it gets back through its own inverse CDFs.
 
-Design: docs/DESIGN.md §5 Fidelity (ADR 0048).
+Design: docs/DESIGN.md §5 Fidelity
+(ADR 0048).
 """
 
 from sdfb_core.engines.joint.coupling import (

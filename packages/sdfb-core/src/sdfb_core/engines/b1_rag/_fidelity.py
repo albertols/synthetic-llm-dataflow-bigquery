@@ -34,7 +34,7 @@ REF: spec §2 sampling-backend seam; cuDF/CuPy is the M1-optional GPU backend
 (not implemented here — NumPy is the baseline).
 
 Design: docs/DESIGN.md §2 Engines; §5 Fidelity
-(ADR 0013, 0022).
+(ADR 0013, 0022, 0048).
 """
 
 # Heavy or optional dependencies are imported lazily, where they are used.
@@ -62,6 +62,10 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 # observed on at least this many rows.
 _SPIKE_MIN_SHARE = 0.05
 _SPIKE_MIN_ROWS = 40
+# A coupled temporal draw keeps a reference instant exact only when at least
+# this many sample rows share it: the floor the validation probes call
+# k-anonymous, met in the sample and so in the source.
+_TEMPORAL_TIE_KEEP = 10
 
 
 def numpy_available() -> bool:
@@ -112,6 +116,7 @@ class ColumnSampler:
     self._category_order: list | None = None  # set by the row plan's fit
     self._spike_state: tuple | None = None  # see `spike`
     self._spike_looked = False
+    self._temporal_ties = None  # (distinct instants, the rarely tied ones)
 
   def _temporal_obs_floats(self) -> list[float]:
     """Observed TEMPORAL values on the float axis (computed once).
@@ -413,6 +418,35 @@ class ColumnSampler:
     return np.asarray(
         [-1 if v is None else code.get(_hashable(v), -1) for v in values])
 
+  def _spread_rare_ties(self, np, rng, base):
+    """Move a drawn instant off a reference instant that a few rows share.
+
+        Inverse transform through sorted instants is flat between two equal
+        ones, so an instant the sample holds twice would be emitted as it
+        is: a rare real instant, replayed. Each such draw is redrawn between
+        the midpoints to the neighbouring distinct instants, which is where
+        interpolation puts a draw between two instants that are not tied.
+        An instant many rows share (a load time, a batch stamp) is no one's
+        own and stays exact."""
+    if self._temporal_ties is None:
+      distinct, counts = np.unique(
+          self._temporal_sorted(np), return_counts=True)
+      rare = distinct[(counts > 1) & (counts < _TEMPORAL_TIE_KEEP)]
+      self._temporal_ties = (distinct, rare)
+    distinct, rare = self._temporal_ties
+    if not rare.size:
+      return base
+    hit = np.flatnonzero(np.isin(base, rare))
+    if not hit.size:
+      return base
+    at = np.searchsorted(distinct, base[hit])
+    below = distinct[np.maximum(at - 1, 0)]
+    above = distinct[np.minimum(at + 1, distinct.size - 1)]
+    low, high = (below + base[hit]) / 2.0, (above + base[hit]) / 2.0
+    base = base.copy()
+    base[hit] = low + rng.random(hit.size) * (high - low)
+    return base
+
   def reference_scores(self, np, values):
     """Each reference value's normal score under this column's own CDF,
         NaN where the row has no value this column would draw (a NULL, a
@@ -469,7 +503,8 @@ class ColumnSampler:
         exception: a temporal column follows its observed instants by
         inverse transform, as a numeric column does, instead of the
         anchored and uniform blend. A column cannot move with another and
-        be smeared over its range at once (ADR 0048)."""
+        be smeared over its range at once (ADR 0048). No instant a few rows
+        share is emitted as it is (`_spread_rare_ties`)."""
     p = self.profile
     if u is None:
       values = self._draw_numpy(np, rng, n, similarity)
@@ -490,7 +525,8 @@ class ColumnSampler:
       values = [self._coerce_numeric(v) for v in base]
     else:
       obs = self._temporal_sorted(np)
-      base = np.interp(u, np.linspace(0.0, 1.0, obs.size), obs).tolist()
+      drawn = np.interp(u, np.linspace(0.0, 1.0, obs.size), obs)
+      base = self._spread_rare_ties(np, rng, drawn).tolist()
       values = self._inject_temporal_sentinels(
           self._render_temporal(base), rng.random)
     if not p.nullable or p.null_fraction <= 0.0:

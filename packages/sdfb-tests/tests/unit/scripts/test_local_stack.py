@@ -344,7 +344,8 @@ def test_compose_pins_its_images_and_binds_loopback_only():
 
 @pytest.mark.parametrize("name", [
     "config/generator.local.example.yaml",
-    "config/generator.local.fixtures.example.yaml"
+    "config/generator.local.fixtures.example.yaml",
+    "config/generator.local.coupled.example.yaml"
 ])
 def test_local_example_configs_pin_the_environment_not_the_run(name):
   """A key in the file wins over its flag, so a file must not pin what a
@@ -386,6 +387,21 @@ def test_only_the_fixture_config_changes_free_text():
       "free_text_min_mean_len": 10,
       "freetext_expansion": "off"
   }
+
+
+def test_the_coupled_config_is_the_local_one_plus_the_row_structure_keys():
+
+  def values(name: str) -> dict:
+    return parse_config_text((_REPO / name).read_text(), source=name)
+
+  plain = values("config/generator.local.example.yaml")
+  coupled = values("config/generator.local.coupled.example.yaml")
+  assert coupled["io"] == plain["io"]
+  assert coupled["generation"] == {
+      "row_structure": "coupled",
+      "min_value_count": 10
+  }
+  assert coupled["free_text"] == {"closed_vocabulary_unseen_mass": 0.01}
 
 
 def test_a_flag_after_the_separator_overrides_the_launcher_defaults():

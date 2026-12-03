@@ -45,8 +45,6 @@ column that is a function of another would come back only loosely tied to
 it.
 
 Nothing here keeps a reference row: the fitted state is a k-by-k matrix.
-
-Design: docs/DESIGN.md §5 Fidelity (ADR 0048).
 """
 
 from __future__ import annotations

@@ -319,6 +319,23 @@ generation:
   # (default): every marginal kept, no dependence between columns.
   row_structure: independent
 
+  # Row structure, model proposals — With coupled row structure, ask the
+  # model once per table which columns are computed from others; each
+  # proposal is verified on the reference sample before it is used.
+  # [ADR 0048]
+  # ↑ on: relations a search cannot afford (a total among many amounts, an
+  # order between two distant dates) can be found. One LLM call per table, in
+  # the pool branch. · ↓ off (default): only the relations read off the data.
+  row_structure_llm: 'off'
+
+  # Value floor (k) — b1_rag emits a categorical value, or a non-integer
+  # number the sample holds twice, exactly only when at least this many
+  # source rows share it. [ADR 0026, 0048]
+  # ↑ Rare categories are dropped and rare amounts moved a step off
+  # themselves, so no value of a few source rows comes back as it is. · ↓ 0
+  # (default): every observed value can be emitted exactly.
+  min_value_count: 0
+
 # =========================================================================
 # FREE TEXT — pools, routing and expansion
 # =========================================================================

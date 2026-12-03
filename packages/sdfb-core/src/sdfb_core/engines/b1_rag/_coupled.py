@@ -53,7 +53,8 @@ ADR 0034 can draw from many threads and a retried batch repeats.
 
 NumPy is imported lazily, like everywhere in this engine.
 
-Design: docs/DESIGN.md §2 Engines; §5 Fidelity (ADR 0048).
+Design: docs/DESIGN.md §5 Fidelity; §6 Throughput
+(ADR 0026, 0034, 0048).
 """
 
 # Heavy or optional dependencies are imported lazily, where they are used.
@@ -116,6 +117,8 @@ class RowPlan:
   null_groups: tuple[tuple[str, ...], ...]
   # Sources before targets.
   relations: tuple[Any, ...] = ()
+  # How many of them a proposal brought and the reference rows bore out.
+  accepted_proposals: int = 0
 
   def draw(self, seed: int, n: int) -> RowDraw:
     """The uniforms of `n` rows, a pure function of `seed`."""
@@ -172,6 +175,8 @@ class RowPlan:
             len(self.spike_latent),
         "relations":
             len(self.relations),
+        "relations_from_proposals":
+            self.accepted_proposals,
         **rules.summary(self.relations),
         "derived":
             ",".join(_named(r) for r in self.relations),
@@ -487,12 +492,24 @@ def _part_latents(np, latents: _Latents, found: Sequence[Any]) -> None:
     latents.part[relation.target] = latent
 
 
+def relation_columns(
+    samplers: Mapping[str,
+                      ColumnSampler], skip: Collection[str] = ()) -> list[str]:
+  """The columns a relation can read or write: what a proposal may name."""
+  return [
+      name for name, sampler in samplers.items()
+      if name not in skip and sampler.profile.kind not in (ColumnKind.FREE_TEXT,
+                                                           ColumnKind.CONSTANT)
+  ]
+
+
 def build_row_plan(
     reference_rows: Sequence[Mapping[str, Any]],
     samplers: Mapping[str, ColumnSampler],
     *,
     skip: Collection[str] = (),
     drawn_only: Collection[str] = (),
+    proposed: Sequence[Any] = (),
 ) -> RowPlan | None:
   """The plan for these samplers, or None when fewer than two things could
     be drawn together.
@@ -502,7 +519,9 @@ def build_row_plan(
     draw they have, and no rule reads or writes them. `drawn_only` names
     columns that are coupled but never computed: the ones whose drawn values
     are checked against the source afterwards (ADR 0026), which a computed
-    value would slip past.
+    value would slip past. `proposed` are candidate relations from outside
+    (`joint.propose`): each is verified on the reference rows, and fills
+    only a column the search found no relation for.
     """
   import numpy as np
 
@@ -521,8 +540,10 @@ def build_row_plan(
       if _order_nominal(np, name, samplers[name], values, latents.scores):
         latents.scores[latents.value[name]] = samplers[name].reference_scores(
             np, values)
+  verified = rules.verify(proposed, latents.views)
   found = tuple(
-      r for r in rules.discover(latents.views) if r.target not in drawn_only)
+      r for r in rules.merged(rules.discover(latents.views), verified)
+      if r.target not in drawn_only)
   _part_latents(np, latents, found)
   if len(latents.scores
         ) < 2:  # noqa: PLR2004 - one latent has nothing to move with
@@ -539,7 +560,8 @@ def build_row_plan(
       part_latent=indexed(latents.part),
       spike_latent=indexed(latents.spike),
       null_groups=tuple(tuple(g) for g in latents.null_groups if len(g) > 1),
-      relations=found)
+      relations=found,
+      accepted_proposals=sum(any(r is v for v in verified) for r in found))
 
 
-__all__ = ["RowDraw", "RowPlan", "build_row_plan"]
+__all__ = ["RowDraw", "RowPlan", "build_row_plan", "relation_columns"]

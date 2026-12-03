@@ -27,8 +27,6 @@ What is pinned:
     total finds its parts, a flat fee among them, and the amount it has no
     column for; a looked-up column must be a function, not a tendency; two
     columns that fix each other keep one direction
-
-Design: docs/DESIGN.md §5 Fidelity (ADR 0048).
 """
 
 from __future__ import annotations
@@ -44,6 +42,7 @@ from sdfb_core.engines.joint import (
     rank_scores,
     state_scores,
 )
+from sdfb_core.engines.joint import propose
 from sdfb_core.engines.joint import relations as rules
 
 N = 6_000
@@ -319,3 +318,151 @@ def test_relations_come_out_sources_first():
   if month_rule.base == "closed":
     assert by_target.index("closed") < by_target.index("month")
   assert rules.summary(found)["relations_lag"] == 1
+
+
+# ---------------------------------------------------------------------------
+# proposals: a model's guesses, held to the data
+# ---------------------------------------------------------------------------
+def test_an_answer_can_only_name_the_tables_own_columns():
+  schema = propose.schema(["opened", "closed", "total"])
+  item = schema["properties"]["relations"]["items"]["properties"]
+  assert item["target"]["enum"] == ["opened", "closed", "total"]
+  assert item["sources"]["items"]["enum"] == ["opened", "closed", "total"]
+  assert item["kind"]["enum"] == list(propose.KINDS)
+
+
+def test_a_prompt_names_the_columns_and_shows_shortened_rows():
+  cards = [
+      propose.Card("opened", "TIMESTAMP", "When the account was opened."),
+      propose.Card("note", "STRING", "x" * 500),
+  ]
+  text = propose.prompt(cards, [{"opened": "2022-03-01", "note": "n" * 90}])
+  assert "- opened (TIMESTAMP): When the account was opened." in text
+  assert "x" * 200 not in text and "n" * 40 not in text
+  assert "opened=2022-03-01" in text
+  for kind in propose.KINDS:
+    assert f"- {kind}:" in text
+
+
+def test_only_well_formed_guesses_over_known_columns_are_kept():
+  columns = ["opened", "closed", "total", "fare", "tip"]
+  answers = [
+      {
+          "relations": [
+              {
+                  "kind": "lag",
+                  "target": "closed",
+                  "sources": ["opened", "fare"]
+              },
+              {
+                  "kind": "sum",
+                  "target": "total",
+                  "sources": ["fare", "tip"]
+              },
+              {
+                  "kind": "sum",
+                  "target": "total",
+                  "sources": ["tip", "fare"]
+              },
+              {
+                  "kind": "lag",
+                  "target": "closed",
+                  "sources": ["ghost"]
+              },
+              {
+                  "kind": "magic",
+                  "target": "closed",
+                  "sources": ["opened"]
+              },
+              {
+                  "kind": "lag",
+                  "target": "closed",
+                  "sources": ["closed"]
+              },
+              "not a relation",
+          ]
+      },
+      {
+          "something": "else"
+      },
+      "not an answer",
+  ]
+  found = propose.parse(answers, columns)
+  assert [(c.kind, c.target, c.sources) for c in found] == [
+      # One source for every kind but a sum; the same sum written twice once.
+      ("lag", "closed", ("opened",)),
+      ("sum", "total", ("fare", "tip")),
+  ]
+  assert propose.loads(propose.dumps(found), columns) == found
+  assert not propose.loads("not json", columns)
+
+
+class _Guess:
+
+  def __init__(self, kind, target, *sources):
+    self.kind, self.target, self.sources = kind, target, sources
+
+
+def test_a_proposed_order_is_kept_however_wide_the_gap_when_it_holds():
+  """A search needs a gap to be tight to tell a rule from a correlation. A
+    proposal says which it is; the data only has to bear the order out."""
+  rng = np.random.default_rng(31)
+  opened = 1_600_000_000.0 + rng.uniform(0, 300 * 86_400, size=N)
+  renewed = opened + rng.uniform(0, 400 * 86_400, size=N)  # as wide as it
+  columns = [
+      rules.Column("opened", rules.INSTANT, axis=opened),
+      rules.Column("renewed", rules.INSTANT, axis=renewed),
+  ]
+  assert not rules.discover(columns)
+  kept = rules.verify([_Guess("lag", "renewed", "opened")], columns)
+  assert [(r.kind, r.target, r.base) for r in kept] == [("lag", "renewed",
+                                                         "opened")]
+  # The same guess the wrong way round does not hold on the rows.
+  assert not rules.verify([_Guess("lag", "opened", "renewed")], columns)
+
+
+def test_a_wrong_guess_changes_nothing():
+  rng = np.random.default_rng(32)
+  a = np.round(rng.gamma(2.0, 5.0, size=N), 2)
+  b = np.round(rng.gamma(2.0, 5.0, size=N), 2)
+  c = np.round(rng.gamma(2.0, 5.0, size=N), 2)
+  label = [f"L{int(i)}" for i in rng.integers(0, 9, size=N)]
+  other = [f"M{int(i)}" for i in rng.integers(0, 9, size=N)]
+  columns = [
+      rules.Column("a", rules.NUMBER, axis=a, scale=2),
+      rules.Column("b", rules.NUMBER, axis=b, scale=2),
+      rules.Column("c", rules.NUMBER, axis=c, scale=2),
+      rules.Column("label", rules.CATEGORY, keys=label),
+      rules.Column("other", rules.CATEGORY, keys=other),
+  ]
+  guesses = [
+      _Guess("sum", "c", "a", "b"),  # three unrelated amounts
+      _Guess("lag", "b", "a"),  # no order between them
+      _Guess("determines", "other", "label"),  # two unrelated codes
+      _Guess("calendar_part", "a", "b"),  # not even an instant
+      _Guess("sum", "c", "ghost"),  # a column no rule reads
+  ]
+  assert not rules.verify(guesses, columns)
+
+
+def test_a_proposal_fills_what_the_search_did_not_find_and_no_more():
+  rng = np.random.default_rng(33)
+  opened, closed = _instants(rng)
+  renewed = opened + rng.uniform(0, 400 * 86_400, size=N)
+  columns = [
+      rules.Column("opened", rules.INSTANT, axis=opened),
+      rules.Column("closed", rules.INSTANT, axis=closed),
+      rules.Column("renewed", rules.INSTANT, axis=renewed),
+  ]
+  found = rules.discover(columns)
+  proposed = rules.verify(
+      [
+          _Guess("lag", "renewed", "opened"),
+          _Guess("lag", "closed", "renewed"),  # does not hold: dropped
+      ],
+      columns)
+  both = rules.merged(found, proposed)
+  assert {(r.target, r.base) for r in both} == {("closed", "opened"),
+                                                ("renewed", "opened")}
+  # `closed` keeps the relation that was read off the data.
+  assert next(r for r in both if r.target == "closed") is found[0]

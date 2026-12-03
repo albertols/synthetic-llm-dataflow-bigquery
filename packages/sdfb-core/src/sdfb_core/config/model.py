@@ -30,7 +30,7 @@ sdfb_core but `config.defaults`: everything else may import it.
 
 Design: docs/DESIGN.md §3 Serving; §4 Relational generation; §5 Fidelity;
 §8 Configuration
-(ADR 0014, 0028, 0030, 0031, 0033, 0037, 0038, 0043, 0045, 0047).
+(ADR 0014, 0028, 0030, 0031, 0033, 0037, 0038, 0043, 0045, 0047, 0048).
 """
 from __future__ import annotations
 
@@ -248,6 +248,13 @@ class GenerationSettings(_Section):
   # ADR 0048: whether the draws of one row are made together. `independent`
   # is every release before it: each column from its own marginal.
   row_structure: Literal["independent", "coupled"] = _const()
+  # ADR 0048: with `coupled`, whether the model is asked once per table for
+  # relations the search does not find. Every proposal is verified on the
+  # reference rows before it is used.
+  row_structure_llm: Annotated[Literal["on", "off"], _ON_OFF] = _const()
+  # ADR 0048: a value is emitted exactly only when at least this many source
+  # rows share it; 0 emits every observed value, as before.
+  min_value_count: int = _const(ge=0)
 
 
 class FreeTextSettings(_Section):

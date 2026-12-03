@@ -39,7 +39,8 @@ _EXPECTED_CACHES = {
         "free_text.free_text_unique_ratio", "free_text.free_text_min_mean_len",
         "free_text.free_text_max_categories",
         "free_text.closed_vocabulary_unseen_mass",
-        "rag.max_free_text_values_per_column", "rag.rag_top_k"
+        "generation.row_structure_llm", "rag.max_free_text_values_per_column",
+        "rag.rag_top_k"
     },
     "rag_chunks": {
         "free_text.free_text_unique_ratio", "free_text.free_text_min_mean_len",

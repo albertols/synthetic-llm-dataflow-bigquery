@@ -245,6 +245,39 @@ settings:
     - '0048'
     docs:
     - docs/designs/2026-12-03-row-coherent-sampling.md
+  generation.row_structure_llm:
+    label: Row structure, model proposals
+    group: Row structure
+    purpose: With coupled row structure, ask the model once per table which columns are computed from
+      others; each proposal is verified on the reference sample before it is used.
+    up: 'on: relations a search cannot afford (a total among many amounts, an order between two distant
+      dates) can be found. One LLM call per table, in the pool branch.'
+    down: 'off (default): only the relations read off the data.'
+    tip: Set it in a config file (--config_uri). Described columns help the model most. Its proposals travel
+      with the free-text pools, so turning it on rebuilds them once.
+    refs:
+    - kind: paper
+      label: TabKG 2026 — LLM-proposed column relations, validated on data
+      url: https://arxiv.org/abs/2605.26823
+    adrs:
+    - '0048'
+    shapes_cache:
+    - freetext_pools
+  generation.min_value_count:
+    label: Value floor (k)
+    group: Row structure
+    purpose: b1_rag emits a categorical value, or a non-integer number the sample holds twice, exactly
+      only when at least this many source rows share it.
+    up: Rare categories are dropped and rare amounts moved a step off themselves, so no value of a few source
+      rows comes back as it is.
+    down: '0 (default): every observed value can be emitted exactly.'
+    unit: rows
+    tip: Set it in a config file (--config_uri); 10 is the floor the validation probes already use. It asks
+      the source where a launch has a source-value store, and otherwise drops only what the sample holds
+      once.
+    adrs:
+    - '0026'
+    - '0048'
   free_text.free_text_pool_max:
     label: Pool cap
     group: Pool ladder

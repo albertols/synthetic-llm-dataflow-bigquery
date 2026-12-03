@@ -33,7 +33,7 @@ where NumPy is used and deferred-imported.
 REF: spec §2 fidelity primitives; ADR 0013 distribution-estimator spine.
 
 Design: docs/DESIGN.md §2 Engines; §5 Fidelity; §8 Configuration
-(ADR 0013, 0022, 0023, 0024, 0028, 0043).
+(ADR 0013, 0022, 0023, 0024, 0028, 0043, 0048).
 """
 
 # Heavy or optional dependencies are imported lazily, where they are used.

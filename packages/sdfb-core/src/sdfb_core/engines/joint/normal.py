@@ -23,8 +23,6 @@ exact inverses of each other on the grid, which a round trip through both
 relies on.
 
 Outside the grid the CDF is clamped to its end values (1e-9 from 0 and 1).
-
-Design: docs/DESIGN.md §5 Fidelity (ADR 0048).
 """
 
 from __future__ import annotations
