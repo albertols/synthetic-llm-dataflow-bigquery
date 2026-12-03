@@ -186,7 +186,12 @@ def _load_json_through_gcs(bucket: str) -> None:
     the bucket as newline-delimited JSON and the same job config loads them
     from there. It stays a load job, with its schema and write disposition,
     not a streamed insert.
+
+    The object is only that job's input, so it is removed once the job is
+    over: a session that appends to the stores thousands of times would
+    otherwise keep every one of them on the emulator's disk.
     """
+  import contextlib
   import json
   import uuid
 
@@ -203,7 +208,15 @@ def _load_json_through_gcs(bucket: str) -> None:
     lines = (json.dumps(row, separators=(",", ":")) for row in json_rows)
     blob.upload_from_string(
         "\n".join(lines) + "\n", content_type="application/json")
-    return self.load_table_from_uri(
+    job = self.load_table_from_uri(
         f"gs://{bucket}/{blob.name}", destination, job_config=job_config)
+    try:
+      # The caller's own `.result()` then returns at once, or raises what
+      # this raises.
+      job.result()
+    finally:
+      with contextlib.suppress(Exception):
+        blob.delete()
+    return job
 
   bigquery.Client.load_table_from_json = load_table_from_json

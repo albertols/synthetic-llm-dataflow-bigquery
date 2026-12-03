@@ -25,7 +25,12 @@
 #                                      --scenario NAME|all)
 #   scripts/local/stack.sh reset       down, then up: a clean slate, reseeded
 #   scripts/local/stack.sh down        stop the emulators; every table and
-#                                      object is discarded (state is in memory)
+#                                      object is discarded
+#   scripts/local/stack.sh vm          the VM the emulators run in: its size,
+#                                      and the size this script asks for
+#   scripts/local/stack.sh resize      restart the Colima VM at the configured
+#                                      size (the emulators come back empty,
+#                                      reseeded)
 #   scripts/local/stack.sh stop-vm     `down`, then stop the Colima VM too
 #   scripts/local/stack.sh llm [...]   run the model server in the foreground
 #                                      (serve_llm.py); launches then reuse it
@@ -33,6 +38,12 @@
 # Without `llm` the model server is not started here: the pipeline's client
 # starts it on the first generation and stops it at the end, as on a
 # Dataflow worker. Day-to-day commands: docs/LOCAL_STACK.md.
+#
+# The VM's size comes from three variables (defaults in brackets):
+#   SDFB_LOCAL_VM_CPUS [4]  SDFB_LOCAL_VM_MEMORY_GB [8]  SDFB_LOCAL_VM_DISK_GB [60]
+# The defaults are for a 32 GB Mac: the model server holds about 16 GB of
+# unified memory, and the pipeline process and macOS need the rest. With the
+# fake client (no model server) 12 GB or more is fine.
 
 set -euo pipefail
 
@@ -42,6 +53,13 @@ repo="$(cd "${here}/../.." && pwd)"
 BIGQUERY_URL="http://127.0.0.1:9050"
 GCS_URL="http://127.0.0.1:4443"
 LLM_URL="http://127.0.0.1:8000"
+
+VM_CPUS="${SDFB_LOCAL_VM_CPUS:-4}"
+VM_MEMORY_GB="${SDFB_LOCAL_VM_MEMORY_GB:-8}"
+VM_DISK_GB="${SDFB_LOCAL_VM_DISK_GB:-60}"
+# The share of the runtime's memory the BigQuery emulator's collector may
+# use before it works to stay under it (compose.yaml, GOMEMLIMIT).
+EMULATOR_MEMORY_PERCENT=60
 
 # Homebrew's docker-compose is a standalone binary; Docker Desktop and
 # OrbStack ship it as the `docker compose` plugin. Either works.
@@ -70,6 +88,11 @@ wait_for() {
   echo "${name} answers at ${url}"
 }
 
+start_vm() {
+  colima start --cpu "${VM_CPUS}" --memory "${VM_MEMORY_GB}" \
+    --disk "${VM_DISK_GB}"
+}
+
 ensure_runtime() {
   if docker info >/dev/null 2>&1; then
     return
@@ -78,14 +101,67 @@ ensure_runtime() {
     echo "no Docker runtime: run scripts/local/bootstrap_macos.sh" >&2
     exit 1
   fi
-  # 2 GB is ample for both emulators and leaves the rest of unified memory
-  # to the model.
-  colima start --cpu 2 --memory 2 --disk 20
+  start_vm
+}
+
+# What the Docker runtime that answers actually has: "<cpus> <memory MiB>".
+runtime_size() {
+  docker info --format '{{.NCPU}} {{.MemTotal}}' 2>/dev/null \
+    | awk '{ printf "%d %d\n", $1, $2 / 1048576 }'
+}
+
+# The emulator's memory limit follows the runtime it finds, not the size
+# asked for: a VM started before this script grew is still its old size.
+emulator_memory_limit() {
+  local size memory
+  size="$(runtime_size)"
+  memory="${size#* }"
+  if [ -z "${memory}" ] || [ "${memory}" -le 0 ]; then
+    echo "1024MiB"
+    return
+  fi
+  echo "$(( memory * EMULATOR_MEMORY_PERCENT / 100 ))MiB"
+}
+
+vm() {
+  local size cpus memory want_memory
+  size="$(runtime_size)"
+  if [ -z "${size}" ]; then
+    echo "no Docker runtime answers; \`up\` starts Colima at" \
+      "${VM_CPUS} CPU / ${VM_MEMORY_GB} GiB / ${VM_DISK_GB} GiB"
+    return
+  fi
+  cpus="${size% *}"
+  memory="${size#* }"
+  want_memory=$(( VM_MEMORY_GB * 1024 ))
+  echo "VM: ${cpus} CPU, ${memory} MiB" \
+    "(asked for: ${VM_CPUS} CPU, ${want_memory} MiB, ${VM_DISK_GB} GiB disk)"
+  # A VM reports a little less than it was given.
+  if [ "${memory}" -lt $(( want_memory * 9 / 10 )) ] \
+    || [ "${cpus}" -lt "${VM_CPUS}" ]; then
+    echo "note: smaller than asked for. \`scripts/local/stack.sh resize\`" \
+      "restarts it at that size (the emulators come back empty, reseeded)."
+  fi
+}
+
+resize() {
+  if ! command -v colima >/dev/null 2>&1; then
+    echo "resize restarts a Colima VM; with another Docker runtime, set its" \
+      "memory in that runtime's own settings" >&2
+    exit 1
+  fi
+  if docker info >/dev/null 2>&1; then
+    compose down --volumes
+  fi
+  colima stop 2>/dev/null || true
+  start_vm
+  up
+  vm
 }
 
 up() {
   ensure_runtime
-  compose up -d
+  SDFB_LOCAL_GOMEMLIMIT="$(emulator_memory_limit)" compose up -d
   wait_for "GCS emulator" "${GCS_URL}/storage/v1/b"
   wait_for "BigQuery emulator" \
     "${BIGQUERY_URL}/bigquery/v2/projects/sdfb-local/datasets"
@@ -114,6 +190,13 @@ case "${command}" in
       || echo "model server: not running (a launch starts its own)"
     docker stats --no-stream --format \
       'memory {{.Name}}: {{.MemUsage}}' 2>/dev/null || true
+    # A container the kernel killed for memory says so here and nowhere else.
+    for id in $(compose ps --all --quiet 2>/dev/null); do
+      docker inspect --format \
+        '{{.Name}}: {{.State.Status}}{{if .State.OOMKilled}}, killed for memory (out of memory in the VM){{end}}' \
+        "${id}" 2>/dev/null | sed 's|^/||' || true
+    done
+    vm
     ;;
   logs)
     compose logs --tail 50 --follow "$@"
@@ -122,14 +205,20 @@ case "${command}" in
     seed "$@"
     ;;
   reset)
-    compose down
+    compose down --volumes
     up
     ;;
   down)
-    compose down
+    compose down --volumes
+    ;;
+  vm)
+    vm
+    ;;
+  resize)
+    resize
     ;;
   stop-vm)
-    compose down
+    compose down --volumes
     colima stop
     ;;
   llm)
@@ -137,7 +226,7 @@ case "${command}" in
     exec uv run python scripts/local/serve_llm.py "$@"
     ;;
   *)
-    echo "usage: $0 up|status|logs|seed|reset|down|stop-vm|llm" >&2
+    echo "usage: $0 up|status|logs|seed|reset|down|vm|resize|stop-vm|llm" >&2
     exit 2
     ;;
 esac

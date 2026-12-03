@@ -248,6 +248,8 @@ def load_table(client: bigquery.Client,
           source_format=bigquery.SourceFormat.NEWLINE_DELIMITED_JSON,
           write_disposition=bigquery.WriteDisposition.WRITE_APPEND))
   job.result()
+  # The staged copy is only the load job's input.
+  blob.delete()
   (count,) = client.query(f"SELECT COUNT(*) AS n FROM `{fqn}`").result()
   landed = count["n"]
   if landed != table.num_rows:

@@ -234,8 +234,10 @@ def test_launcher_refuses_a_runner_the_shims_cannot_reach(flag):
 def test_a_json_load_job_reads_its_rows_from_the_bucket(shims, monkeypatch):
   """The stores outside Beam's sinks load with `load_table_from_json`, an
     uploaded job the emulator never finishes; the shim keeps it a load job,
-    with the caller's schema and disposition, reading from the GCS emulator."""
-  uploaded, loads = {}, []
+    with the caller's schema and disposition, reading from the GCS emulator.
+    The staged object is the job's input only: it is gone once the job is
+    over, also when the job fails."""
+  uploaded, loads, events = {}, [], []
 
   class _Blob:
 
@@ -244,6 +246,20 @@ def test_a_json_load_job_reads_its_rows_from_the_bucket(shims, monkeypatch):
 
     def upload_from_string(self, data, content_type):
       uploaded[self.name] = (data, content_type)
+
+    def delete(self):
+      events.append("deleted")
+
+  class _Job:
+
+    def __init__(self, error=None):
+      self._error = error
+
+    def result(self):
+      events.append("finished")
+      if self._error is not None:
+        raise self._error
+      return self
 
   class _Storage:
 
@@ -255,19 +271,20 @@ def test_a_json_load_job_reads_its_rows_from_the_bucket(shims, monkeypatch):
       return type("_Bucket", (), {"blob": staticmethod(_Blob)})
 
   monkeypatch.setattr(storage, "Client", _Storage)
+  job = _Job()
   monkeypatch.setattr(
       bigquery.Client,
       "load_table_from_uri",
       lambda self, uri, destination, job_config=None: loads.append(
-          (uri, destination, job_config)) or "job")
+          (uri, destination, job_config)) or job)
   shims.install()
   given = bigquery.LoadJobConfig(
       write_disposition=bigquery.WriteDisposition.WRITE_APPEND)
   client = bigquery.Client(project=shims.DEFAULT_PROJECT)
   rows = [{"column": "a", "values": ["x", "y"]}, {"column": "b", "values": []}]
   assert client.load_table_from_json(
-      rows, "sdfb-local.synthetic_rag.freetext_pools",
-      job_config=given) == "job"
+      rows, "sdfb-local.synthetic_rag.freetext_pools", job_config=given) is job
+  assert events == ["finished", "deleted"]
   assert len(loads) == len(uploaded) == 1
   uri, destination, config = loads[0]
   name = next(iter(uploaded))
@@ -281,6 +298,14 @@ def test_a_json_load_job_reads_its_rows_from_the_bucket(shims, monkeypatch):
   assert config.source_format == "NEWLINE_DELIMITED_JSON"
   # The caller's config is left as it was given.
   assert given.source_format is None
+  # A job that fails still leaves nothing staged, and its error is the
+  # caller's to see.
+  job._error = RuntimeError("load failed")
+  events.clear()
+  with pytest.raises(RuntimeError, match="load failed"):
+    client.load_table_from_json(
+        rows, "sdfb-local.synthetic_rag.freetext_pools", job_config=given)
+  assert events == ["finished", "deleted"]
 
 
 def test_seed_provisions_every_schema_a_deployment_does():
@@ -356,9 +381,8 @@ def test_local_example_configs_pin_the_environment_not_the_run(name):
   config = resolve({"run_id": "r"}, values).config
   assert config.io.dlq_table.startswith("sdfb-local.")
   assert config.io.create_if_not_exists == "true"
-  # Every store the file names is a table the seed step creates. The RAG
-  # chunks are created and left to a flag: their vectors, read back on every
-  # launch, are more than the emulator can keep.
+  # Every store the file names is a table the seed step creates, and every
+  # table the seed step creates is a store the file names.
   seed = _load("seed_emulators")
   provisioned = {
       f"sdfb-local.{dataset}.{table}"
@@ -367,10 +391,9 @@ def test_local_example_configs_pin_the_environment_not_the_run(name):
   named = {
       config.io.dlq_table, config.io.validation_runs_table,
       config.io.freetext_pools_table, config.io.source_stats_table,
-      config.io.fk_fanout_stats_table
+      config.io.fk_fanout_stats_table, config.io.rag_chunks_table
   }
-  assert config.io.rag_chunks_table == ""
-  assert named == provisioned - {"sdfb-local.synthetic_rag.rag_chunks"}
+  assert named == provisioned
 
 
 def test_only_the_fixture_config_changes_free_text():
@@ -565,4 +588,4 @@ def test_the_stack_script_parses_and_names_its_commands():
                          check=False)
   assert usage.returncode == 2
   assert usage.stderr.strip().endswith(
-      "up|status|logs|seed|reset|down|stop-vm|llm")
+      "up|status|logs|seed|reset|down|vm|resize|stop-vm|llm")

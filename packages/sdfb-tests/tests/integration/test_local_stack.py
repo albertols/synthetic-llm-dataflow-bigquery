@@ -414,15 +414,12 @@ def test_the_public_subset_in_the_emulator_is_referentially_closed(
 @pytest.mark.emulator
 def test_a_launch_writes_the_stores_a_deployment_provisions(
     bigquery_client, public_tables):  # pylint: disable=unused-argument
-  """ADR 0047 D10: with the stores named, a relational launch populates the
-    RAG chunks, records its source statistics and caches the fan-out it
-    measured, as a Dataflow launch does. The last two are load jobs the
-    emulator only finishes through the shim. The chunks store is named by
-    flag: the local config leaves it off, for the emulator's memory."""
-  _launch_relational("solution_guides", 60, [
-      "--client_type=fake",
-      f"--rag_chunks_table={PROJECT}.synthetic_rag.rag_chunks"
-  ])
+  """ADR 0047 D10: with the stores named, as the local config names them, a
+    relational launch populates the RAG chunks, records its source
+    statistics and caches the fan-out it measured, as a Dataflow launch
+    does. The last two are load jobs the emulator only finishes through the
+    shim."""
+  _launch_relational("solution_guides", 60, ["--client_type=fake"])
   for table in ("synthetic_rag.rag_chunks", "synthetic_rag.source_table_stats",
                 "synthetic_data_quality.fk_fanout_stats"):
     (count,) = _rows(bigquery_client,
