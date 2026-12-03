@@ -34,7 +34,7 @@ flowchart LR
 | `b2_backend` | Uniforms come from | Dependence between columns | Fit |
 |---|---|---|---|
 | `empirical` (default) | the seeded generator, per column | none | none; bit for bit reproducible |
-| `sdgx_copula` | `sdgx`'s Gaussian copula, fitted on the reference rows | rank dependence, columns NULL together | a second or two, CPU; the same model from the same seed |
+| `sdgx_copula` | `sdgx`'s Gaussian copula, fitted on the reference rows | rank dependence, columns NULL together | a few seconds, CPU; the same model from the same seed |
 | `sdgx_ctgan` | `sdgx`'s CTGAN, fitted on the reference rows | whatever the GAN learns in its epochs | minutes, CPU; not the same model twice |
 
 How the sdgx backends work (`sdgx_backend.py`, [ADR 0049](../../../../../../docs/adr/0049-b2-sdgx-joint-model.md)):
