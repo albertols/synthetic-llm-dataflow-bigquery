@@ -29,7 +29,9 @@ the spread in hand.
 The margin is a two-sided 95 % interval on the difference: Welch's standard
 error and degrees of freedom for two sweeps, a prediction interval when one
 side is a single run. With one run on each side there is no spread to judge
-by, and the comparison says so instead of calling anything.
+by, and the comparison says so instead of calling anything. A sweep of fewer
+than three seeds counts as no spread either: two seeds that happen to agree
+would make every later difference look real.
 
 No I/O beyond the two JSON files; `loop.py` owns the runs.
 """
@@ -53,6 +55,8 @@ _T95 = (12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228,
 _NORMAL95 = 1.960
 # Differences below this are the same number written twice.
 _EQUAL = 1e-12
+# The fewest seeds whose spread is taken as one.
+MIN_SEEDS = 3
 # A whole number up to here is printed as one; beyond, in scientific form.
 _WHOLE_SHOWN = 1e9
 
@@ -92,11 +96,17 @@ def summarise(flats: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
   return {name: stats(values) for name, values in sorted(readings.items())}
 
 
+def _variance(side: Mapping[str, Any]) -> float | None:
+  """A side's variance, when it has enough seeds for one."""
+  if side.get("sd") is None or side["n"] < MIN_SEEDS:
+    return None
+  return float(side["sd"]**2)
+
+
 def _margin(a: Mapping[str, Any], b: Mapping[str, Any]) -> float | None:
   """What |mean(b) - mean(a)| must exceed to be more than seed noise; None
     when neither side has a spread."""
-  var_a = None if a.get("sd") is None else a["sd"]**2
-  var_b = None if b.get("sd") is None else b["sd"]**2
+  var_a, var_b = _variance(a), _variance(b)
   if var_a is None and var_b is None:
     return None
   if var_a is not None and var_b is not None:

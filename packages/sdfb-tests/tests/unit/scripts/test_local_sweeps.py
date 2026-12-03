@@ -94,8 +94,10 @@ def test_the_critical_value_widens_as_runs_get_fewer(sweeps):
 
 def test_a_sweep_against_itself_moves_nothing(sweeps):
   a = sweeps.summarise(_flats(1, 5, 0.9, 0.01))
-  rows = sweeps.compare(a, a)
-  assert {r["verdict"] for r in rows} == {sweeps.WITHIN}
+  rows = {r["reading"]: r["verdict"] for r in sweeps.compare(a, a)}
+  # The reading only two of the five runs have is too thin to judge.
+  assert rows.pop("trips · only sometimes") == sweeps.UNKNOWN
+  assert set(rows.values()) == {sweeps.WITHIN}
 
 
 def test_two_sweeps_of_the_same_launch_stay_within_noise(sweeps):
@@ -154,6 +156,18 @@ def test_two_single_runs_are_not_judged(sweeps):
   assert "no seed-to-seed spread" in text
 
 
+def test_two_seeds_are_not_a_spread(sweeps):
+  """Two seeds that happen to agree would make any later difference look
+    real: a sweep needs three before its spread is used."""
+  pair = sweeps.summarise([{"a": 0.0148}, {"a": 0.0148}])
+  assert pair["a"]["sd"] == 0.0
+  (row,) = sweeps.compare(pair, sweeps.single({"a": 0.0150}))
+  assert row["verdict"] == sweeps.UNKNOWN and row["margin"] is None
+  three = sweeps.summarise([{"a": 0.0148}] * 3)
+  (row,) = sweeps.compare(three, sweeps.single({"a": 0.0150}))
+  assert row["verdict"] == sweeps.MOVED
+
+
 def test_a_reading_only_one_side_has_is_listed_not_judged(sweeps):
   rows = sweeps.compare(sweeps.summarise([{"a": 1}, {"a": 2}]), {})
   assert rows[0]["b"] is None and rows[0]["verdict"] == sweeps.UNKNOWN
@@ -165,7 +179,7 @@ def test_the_rendering_puts_what_moved_first(sweeps):
   text = sweeps.render_compare(sweeps.compare(a, b), "base", "change")
   lines = text.splitlines()
   assert lines[0] == "A = base" and lines[1] == "B = change"
-  assert "1 of 3 readings moved" in text
+  assert "1 of 2 readings moved" in text
   header = next(line for line in lines if line.startswith("reading"))
   body = lines[lines.index(header) + 1:]
   assert body[0].endswith(sweeps.MOVED)
