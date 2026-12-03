@@ -223,80 +223,106 @@ def fig_dependence():
 
 # --- MEASURED: the sdgx backends (design 2026-12-03, ADR 0049) --------------
 # b2_library on the four skew scenarios of the local loop, 2026-12-03, Apple
-# M6 / 32 GB, sdgx 0.2.4 / torch 2.11.0 on the CPU, at this branch's head:
-#   loop.py run --table <scenario> --source_dataset nyc_taxi --engine b2_library \
-#       --num_rows 5000 --label <backend> --fresh --config <file> \
-#       -- --client_type=fake --seed=7
+# M6 / 32 GB, sdgx 0.2.4 / torch 2.11.0 on the CPU, at feat/b2-sdgx-fit
+# c8b2b4f (a clean tree): eight sweeps of five seeds, the baseline's seeds,
+# each judged against the baseline of its scenario when it ends:
+#   loop.py sweep --table <scenario> --source_dataset nyc_taxi \
+#       --engine b2_library --num_rows 5000 --seeds 5 --label <backend> \
+#       --fresh --config <file> --against baseline -- --client_type=fake
 # with config/generator.local.sdgx.example.yaml (sdgx_copula) and the same
-# file with `b2_backend: sdgx_ctgan`. The `empirical` runs are the baseline's
-# (`make_local_loop_figures.MEASURED`, engine b2_library): no engine change
-# separates them, the default backend samples the same rows.
-# In every run below `row.null_pattern_tvd` passes and so do the copying
-# tests the loop prints; `table.pmse_ratio` fails in every one, as it does
-# under `empirical`.
+# file with `b2_backend: sdgx_ctgan`. The `empirical` cells are the
+# baseline's sweeps (`make_local_loop_figures.MEASURED`, engine b2_library):
+# no engine change separates them, the default backend samples the same
+# rows. In every one of the forty runs `row.null_pattern_tvd` passes and so
+# do the copying tests the loop prints; `table.pmse_ratio` fails in every
+# one, as it does under `empirical`.
 SDGX: dict[tuple[str, str], loop.Cell] = {
     ("sdgx_copula", "trips"):
-        loop.Cell("20261203T024950Z-trips-b2_library-sdgx_copula", 1,
-                  (3, 18, 0), (27, 38, 0), loop.R(0.697, 0.0),
-                  loop.R(0.9992, 0.0), loop.R(0.416, 0.0), loop.R(0.207, 0.0),
-                  loop.R(0.0, 0.0), loop.R(0.0246, 0.0), 0.0229,
-                  loop.R(0.0646, 0.0)),
+        loop.Cell("20261203T200515Z-trips-b2_library-sdgx_copula", 5,
+                  (2.4, 18, 0), (26.6, 38, 0), loop.R(0.7129, 0.0093),
+                  loop.R(0.9992, 0.0002), loop.R(0.4136, 0.0075),
+                  loop.R(0.2039, 0.0038), loop.R(0.0000, 0.0000),
+                  loop.R(0.0239, 0.0009), 0.0229, loop.R(0.0668, 0.0067)),
     ("sdgx_copula", "trips_hot_days"):
-        loop.Cell("20261203T025051Z-trips_hot_days-b2_library-sdgx_copula", 1,
-                  (2, 18, 0), (28, 42, 0), loop.R(0.4553, 0.0),
-                  loop.R(0.9995, 0.0), loop.R(0.3858, 0.0), loop.R(0.186, 0.0),
-                  loop.R(0.0, 0.0), loop.R(0.3014, 0.0), 0.4262,
-                  loop.R(0.3571, 0.0)),
+        loop.Cell("20261203T201031Z-trips_hot_days-b2_library-sdgx_copula", 5,
+                  (2.8, 18, 0), (28.2, 42, 0), loop.R(0.4419, 0.0144),
+                  loop.R(0.9995, 0.0003), loop.R(0.3851, 0.0043),
+                  loop.R(0.1916, 0.0047), loop.R(0.0000, 0.0000),
+                  loop.R(0.3084, 0.0059), 0.4262, loop.R(0.3434, 0.0121)),
     ("sdgx_copula", "trips_heavy_zone"):
-        loop.Cell("20261203T025148Z-trips_heavy_zone-b2_library-sdgx_copula", 1,
-                  (7, 17, 0), (24, 35, 0), loop.R(0.468, 0.0),
-                  loop.R(0.9996, 0.0), loop.R(0.441, 0.0), loop.R(0.2008, 0.0),
-                  loop.R(0.0, 0.0), loop.R(0.025, 0.0), 0.0225,
-                  loop.R(0.0685, 0.0)),
+        loop.Cell("20261203T201542Z-trips_heavy_zone-b2_library-sdgx_copula", 5,
+                  (7, 17, 0), (24.2, 35, 0), loop.R(0.4676, 0.0111),
+                  loop.R(0.9996, 0.0003), loop.R(0.4388, 0.0051),
+                  loop.R(0.2050, 0.0044), loop.R(0.0000, 0.0000),
+                  loop.R(0.0253, 0.0019), 0.0225, loop.R(0.0691, 0.0034)),
     ("sdgx_copula", "trips_regime"):
-        loop.Cell("20261203T025246Z-trips_regime-b2_library-sdgx_copula", 1,
-                  (6, 37, 0), (38, 58, 0), loop.R(0.427, 0.0),
-                  loop.R(0.9989, 0.0), loop.R(0.452, 0.0), loop.R(0.2068,
-                                                                  0.0), None,
-                  loop.R(0.0234, 0.0), 0.0208, loop.R(0.0697, 0.0)),
+        loop.Cell("20261203T202055Z-trips_regime-b2_library-sdgx_copula", 5,
+                  (6.2, 37, 0), (38.2, 58, 0), loop.R(0.4360, 0.0228),
+                  loop.R(0.9993, 0.0004), loop.R(0.4535, 0.0063),
+                  loop.R(0.2084, 0.0033), None, loop.R(0.0233, 0.0007), 0.0208,
+                  loop.R(0.0648, 0.0045)),
     ("sdgx_ctgan", "trips"):
-        loop.Cell("20261203T025444Z-trips-b2_library-sdgx_ctgan", 1, (8, 18, 0),
-                  (19, 38, 1), loop.R(0.8581, 0.0), loop.R(0.9996, 0.0),
-                  loop.R(0.5122, 0.0), loop.R(0.1344, 0.0), loop.R(0.0, 0.0),
-                  loop.R(0.0244, 0.0), 0.0229, loop.R(0.0529, 0.0)),
+        loop.Cell("20261203T203333Z-trips-b2_library-sdgx_ctgan", 5,
+                  (7.8, 18, 1.4), (17, 38, 2.2), loop.R(0.8674, 0.0137),
+                  loop.R(0.9993, 0.0003), loop.R(0.5036, 0.0038),
+                  loop.R(0.1583, 0.0230), loop.R(0.0000, 0.0000),
+                  loop.R(0.0239, 0.0006), 0.0229, loop.R(0.0615, 0.0034)),
     ("sdgx_ctgan", "trips_hot_days"):
-        loop.Cell("20261203T025805Z-trips_hot_days-b2_library-sdgx_ctgan", 1,
-                  (6, 18, 12), (18, 42, 7), loop.R(0.8437, 0.0),
-                  loop.R(0.9993, 0.0), loop.R(0.4902, 0.0), loop.R(0.1368, 0.0),
-                  loop.R(0.0, 0.0), loop.R(0.3296, 0.0), 0.4262,
-                  loop.R(0.3307, 0.0)),
+        loop.Cell("20261203T204501Z-trips_hot_days-b2_library-sdgx_ctgan", 5,
+                  (7, 18, 13.8), (17.6, 42, 5.8), loop.R(0.8358, 0.0296),
+                  loop.R(0.9996, 0.0002), loop.R(0.4934, 0.0093),
+                  loop.R(0.1361, 0.0132), loop.R(0.0000, 0.0000),
+                  loop.R(0.3144, 0.0014), 0.4262, loop.R(0.3330, 0.0090)),
     ("sdgx_ctgan", "trips_heavy_zone"):
-        loop.Cell("20261203T030128Z-trips_heavy_zone-b2_library-sdgx_ctgan", 1,
-                  (6, 17, 0), (17, 35, 2), loop.R(0.8689, 0.0),
-                  loop.R(0.9997, 0.0), loop.R(0.4926, 0.0), loop.R(0.1482, 0.0),
-                  loop.R(0.0, 0.0), loop.R(0.0234, 0.0), 0.0225,
-                  loop.R(0.0604, 0.0)),
+        loop.Cell("20261203T205622Z-trips_heavy_zone-b2_library-sdgx_ctgan", 5,
+                  (5, 17, 0), (15.2, 35, 2.6), loop.R(0.8848, 0.0211),
+                  loop.R(0.9994, 0.0003), loop.R(0.4970, 0.0064),
+                  loop.R(0.1414, 0.0031), loop.R(0.0000, 0.0000),
+                  loop.R(0.0235, 0.0003), 0.0225, loop.R(0.0671, 0.0025)),
     ("sdgx_ctgan", "trips_regime"):
-        loop.Cell("20261203T030453Z-trips_regime-b2_library-sdgx_ctgan", 1,
-                  (3, 37, 0), (16, 58, 0), loop.R(0.6878, 0.0),
-                  loop.R(0.9998, 0.0), loop.R(0.5022, 0.0), loop.R(0.0922,
-                                                                   0.0), None,
-                  loop.R(0.0222, 0.0), 0.0208, loop.R(0.0565, 0.0)),
+        loop.Cell("20261203T210751Z-trips_regime-b2_library-sdgx_ctgan", 5,
+                  (2.8, 37, 0), (16.4, 58, 0), loop.R(0.7781, 0.0185),
+                  loop.R(0.9994, 0.0002), loop.R(0.5031, 0.0126),
+                  loop.R(0.0974, 0.0121), None, loop.R(0.0241, 0.0017), 0.0208,
+                  loop.R(0.0656, 0.0063)),
+}
+# `loop.py compare` of each sweep with the baseline of its scenario: readings
+# moved, of readings judged (95 % for the comparison as a whole), in the
+# order of `make_local_loop_figures.SCENARIOS`. Under neither backend did
+# `table.detection_auc`, `table.pmse_ratio`, the count of failing column
+# cells, the partition readings or the copying tests move. The order of the
+# pickup and the drop-off moved under the copula and not under the GAN.
+MOVED = {
+    "sdgx_copula": ((19, 26), (18, 26), (18, 26), (16, 31)),
+    "sdgx_ctgan": ((16, 26), (16, 26), (16, 26), (16, 31)),
 }
 # `b2_backend_fitted seconds=` on `trips`: 10,000 reference rows, 17 coupled
-# columns and the NULL pattern. Each of these launches fitted twice (the
-# pool branch's engine fitted too, which this branch's last change stops);
-# the faster of the two is typed, the other was 4.1 s and 75.5 s.
+# columns and the NULL pattern, one fit per launch. The mean of the sweep's
+# five launches (the copula's ranged from 4.0 to 10.7 s, the GAN's from 74.6
+# to 80.7 s).
 FIT_SECONDS = {
-    "sdgx_copula": 1.46,
-    "sdgx_ctgan": 72.56,
+    "sdgx_copula": 5.39,
+    "sdgx_ctgan": 77.12,
 }
-# `column.*` and `field.*` cells that fail (metric x column), per scenario in
-# the order of `make_local_loop_figures.SCENARIOS`.
+# `column.*` and `field.*` cells that fail (metric x column), the mean of
+# each sweep, per scenario in the order of
+# `make_local_loop_figures.SCENARIOS`.
 FAILING_CELLS = {
-    "empirical": (38, 43, 41, 38),
-    "sdgx_copula": (38, 44, 42, 38),
-    "sdgx_ctgan": (38, 42, 43, 38),
+    "empirical": (36.8, 42.6, 41.8, 38.2),
+    "sdgx_copula": (36.6, 42.8, 42.6, 38.2),
+    "sdgx_ctgan": (37.6, 42.2, 42.2, 38.2),
+}
+# A million generated rows from every public trip (1,114,244 source rows,
+# `--source_rows 1200000 --num_rows 1000000 --seed=7`; the evaluator on a
+# uniform sample of 100,000 per side): (run, launch seconds, rank-dependent
+# pairs lost of 18, pickup after drop-off, NULL block broken, the pipeline
+# process's peak in MiB). `empirical` is the scale ladder's run
+# (feat/local-inner-loop 39926ab), the copula's is this branch at c8b2b4f.
+MILLION = {
+    "empirical": ("20261203T160247Z-trips-b2_library-ladder-1200000-1000000",
+                  162.3, 18, 0.5029, 0.1220, 4_361),
+    "sdgx_copula": ("20261203T202606Z-trips-b2_library-sdgx_copula-1m", 185.7,
+                    7, 0.4451, 0.0, 4_922),
 }
 # The relational launch (Solution Guides model, 400 users, three tables in
 # one job, same seed): rank-dependent pairs (lost, dependent, invented) over
@@ -474,10 +500,18 @@ def sdgx_table() -> str:
           f"{FAILING_CELLS[backend][position]:g} | {run.auc.mean:.4f} |")
   fits = ", ".join(f"`{backend}` {seconds:.1f} s"
                    for backend, seconds in FIT_SECONDS.items())
+  moved = "; ".join(f"`{backend}` " + ", ".join(f"{count} of {judged}"
+                                                for count, judged in counts)
+                    for backend, counts in MOVED.items())
   hot = [run_of(b, "trips_hot_days") for b in BACKENDS]
   shares = ", ".join(f"`{b}` {cell.top_partition.mean:.1%}"
                      for b, cell in zip(BACKENDS, hot, strict=True))
   lines += [
+      "",
+      "Each cell is the mean of five seeds. Readings that moved against "
+      "the `empirical` baseline by more than the seed-to-seed spread, of "
+      "the readings judged (`loop.py compare`, 95 % for the comparison as a "
+      f"whole), per scenario in the table's order: {moved}.",
       "",
       f"Fit on `trips` (10,000 reference rows, CPU): {fits}. Largest day "
       f"of `trips_hot_days`, {hot[0].top_partition_source:.1%} of the "
@@ -491,6 +525,19 @@ def sdgx_table() -> str:
   for backend in BACKENDS:
     (lost, of, invented), tvd = RELATIONAL[backend]
     lines.append(f"| `{backend}` | {lost} of {of} | {invented} | {tvd:.3f} |")
+  (_, base_s, base_lost, base_order, base_null,
+   base_peak) = MILLION["empirical"]
+  (_, cop_s, cop_lost, cop_order, cop_null, cop_peak) = MILLION["sdgx_copula"]
+  lines += [
+      "", "At a million generated rows (every public trip as the source, "
+      "evaluated on a uniform sample of 100,000 per side), `empirical` → "
+      f"**`sdgx_copula`**: rank-dependent pairs lost {base_lost} of 18 → "
+      f"**{cop_lost} of 18**; NULL block broken {base_null:.1%} → "
+      f"**{cop_null:.1%}**; pickup after drop-off {base_order:.1%} → "
+      f"**{cop_order:.1%}**. The launch takes {base_s:.0f} s → "
+      f"**{cop_s:.0f} s** and the pipeline's process peaks at "
+      f"{base_peak / 1024:.1f} → **{cop_peak / 1024:.1f} GiB**."
+  ]
   near_reference, near_holdout = ORDERS_NEAR_ROWS
   lines += [
       "", "`orders` with a holdout, `sdgx_copula`: landed rows near a "

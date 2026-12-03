@@ -7,28 +7,36 @@
 
 ## 1. Evidence
 
-Eleven loop runs of `b2_library`: each `sdgx` backend on the four skew scenarios (24,000 real NYC taxi trips each, 10,000 of them the reference sample, 5,000 rows generated) and on one relational model, and one more with a holdout. The `empirical` rows are the baseline's five runs.
+Forty loop runs of `b2_library` in eight sweeps of five seeds: each `sdgx` backend on the four skew scenarios (24,000 real NYC taxi trips each, 10,000 of them the reference sample, 5,000 rows generated), each sweep judged against the baseline of its scenario when it ends. The `empirical` rows are those baselines, sweeps over the same five seeds. Three single runs complete it: each backend on one relational model, and one more with a holdout.
+
+```bash
+uv run python scripts/local/loop.py sweep --table trips --source_dataset nyc_taxi --engine b2_library --num_rows 5000 --seeds 5 \
+    --label sdgx_copula --fresh --config config/generator.local.sdgx.example.yaml --against baseline -- --client_type=fake
+```
 
 ![Lost pairs per scenario and backend, and the fit's cost](assets/b2-sdgx-backends.png)
 
-*An `sdgx` model brings back most of the rank dependence `b2_library` loses on every scenario. The copula is fitted in a second or two, the GAN in over a minute; on association between categories and bins the GAN keeps more.*
+*An `sdgx` model brings back most of the rank dependence `b2_library` loses on every scenario. The copula is fitted in a few seconds, the GAN in over a minute; on association between categories and bins the GAN keeps more.*
 
+<!-- sdgx-table:begin -->
 | scenario | `b2_backend` | rank-dependent pairs lost | invented | association pairs lost | invented | NULL block broken | pickup after drop-off | month is not the pickup's | failing column cells | `table.detection_auc` |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| `trips` | `empirical` | 18 of 18 | 0 | 38 of 38 | 0 | 13.9% | 49.7% | 49.6% | 38 | 0.9991 |
-| `trips` | `sdgx_copula` | 3 of 18 | 0 | 27 of 38 | 0 | 0.0% | 41.6% | 20.7% | 38 | 0.9992 |
-| `trips` | `sdgx_ctgan` | 8 of 18 | 0 | 19 of 38 | 1 | 0.0% | 51.2% | 13.4% | 38 | 0.9996 |
-| `trips_hot_days` | `empirical` | 18 of 18 | 0 | 41 of 42 | 0 | 13.8% | 50.1% | 38.2% | 43 | 0.9996 |
-| `trips_hot_days` | `sdgx_copula` | 2 of 18 | 0 | 28 of 42 | 0 | 0.0% | 38.6% | 18.6% | 44 | 0.9995 |
-| `trips_hot_days` | `sdgx_ctgan` | 6 of 18 | 12 | 18 of 42 | 7 | 0.0% | 49.0% | 13.7% | 42 | 0.9993 |
-| `trips_heavy_zone` | `empirical` | 17 of 17 | 0 | 35 of 35 | 0 | 10.3% | 49.3% | 48.8% | 41 | 0.9994 |
-| `trips_heavy_zone` | `sdgx_copula` | 7 of 17 | 0 | 24 of 35 | 0 | 0.0% | 44.1% | 20.1% | 42 | 0.9996 |
-| `trips_heavy_zone` | `sdgx_ctgan` | 6 of 17 | 0 | 17 of 35 | 2 | 0.0% | 49.3% | 14.8% | 43 | 0.9997 |
-| `trips_regime` | `empirical` | 37 of 37 | 0 | 57 of 58 | 0 | n/a | 49.2% | 50.0% | 38 | 0.9999 |
-| `trips_regime` | `sdgx_copula` | 6 of 37 | 0 | 38 of 58 | 0 | n/a | 45.2% | 20.7% | 38 | 0.9989 |
-| `trips_regime` | `sdgx_ctgan` | 3 of 37 | 0 | 16 of 58 | 0 | n/a | 50.2% | 9.2% | 38 | 0.9998 |
+| `trips` | `empirical` | 18 of 18 | 0 | 37.8 of 38 | 0 | 13.4% | 49.9% | 49.5% | 36.8 | 0.9995 |
+| `trips` | `sdgx_copula` | 2.4 of 18 | 0 | 26.6 of 38 | 0 | 0.0% | 41.4% | 20.4% | 36.6 | 0.9992 |
+| `trips` | `sdgx_ctgan` | 7.8 of 18 | 1.4 | 17 of 38 | 2.2 | 0.0% | 50.4% | 15.8% | 37.6 | 0.9993 |
+| `trips_hot_days` | `empirical` | 17.8 of 18 | 0 | 39.6 of 42 | 0 | 13.8% | 49.7% | 38.0% | 42.6 | 0.9995 |
+| `trips_hot_days` | `sdgx_copula` | 2.8 of 18 | 0 | 28.2 of 42 | 0 | 0.0% | 38.5% | 19.2% | 42.8 | 0.9995 |
+| `trips_hot_days` | `sdgx_ctgan` | 7 of 18 | 13.8 | 17.6 of 42 | 5.8 | 0.0% | 49.3% | 13.6% | 42.2 | 0.9996 |
+| `trips_heavy_zone` | `empirical` | 17 of 17 | 0 | 34.4 of 35 | 0 | 10.5% | 49.9% | 49.5% | 41.8 | 0.9996 |
+| `trips_heavy_zone` | `sdgx_copula` | 7 of 17 | 0 | 24.2 of 35 | 0 | 0.0% | 43.9% | 20.5% | 42.6 | 0.9996 |
+| `trips_heavy_zone` | `sdgx_ctgan` | 5 of 17 | 0 | 15.2 of 35 | 2.6 | 0.0% | 49.7% | 14.1% | 42.2 | 0.9994 |
+| `trips_regime` | `empirical` | 36.8 of 37 | 0 | 56.6 of 58 | 0 | n/a | 49.9% | 49.8% | 38.2 | 0.9995 |
+| `trips_regime` | `sdgx_copula` | 6.2 of 37 | 0 | 38.2 of 58 | 0 | n/a | 45.4% | 20.8% | 38.2 | 0.9993 |
+| `trips_regime` | `sdgx_ctgan` | 2.8 of 37 | 0 | 16.4 of 58 | 0 | n/a | 50.3% | 9.7% | 38.2 | 0.9994 |
 
-Fit on `trips` (10,000 reference rows, CPU): `sdgx_copula` 1.5 s, `sdgx_ctgan` 72.6 s. Largest day of `trips_hot_days`, 42.6% of the source's rows: `empirical` 30.8%, `sdgx_copula` 30.1%, `sdgx_ctgan` 33.0%.
+Each cell is the mean of five seeds. Readings that moved against the `empirical` baseline by more than the seed-to-seed spread, of the readings judged (`loop.py compare`, 95 % for the comparison as a whole), per scenario in the table's order: `sdgx_copula` 19 of 26, 18 of 26, 18 of 26, 16 of 31; `sdgx_ctgan` 16 of 26, 16 of 26, 16 of 26, 16 of 31.
+
+Fit on `trips` (10,000 reference rows, CPU): `sdgx_copula` 5.4 s, `sdgx_ctgan` 77.1 s. Largest day of `trips_hot_days`, 42.6% of the source's rows: `empirical` 30.9%, `sdgx_copula` 30.8%, `sdgx_ctgan` 31.4%.
 
 | relational launch (three tables, one job) | rank-dependent pairs lost | invented | `row.null_pattern_tvd` on `orders` (fails from 0.20) |
 |---|---:|---:|---:|
@@ -36,7 +44,10 @@ Fit on `trips` (10,000 reference rows, CPU): `sdgx_copula` 1.5 s, `sdgx_ctgan` 7
 | `sdgx_copula` | 0 of 12 | 0 | 0.024 |
 | `sdgx_ctgan` | 12 of 12 | 1 | 0.028 |
 
+At a million generated rows (every public trip as the source, evaluated on a uniform sample of 100,000 per side), `empirical` → **`sdgx_copula`**: rank-dependent pairs lost 18 of 18 → **7 of 18**; NULL block broken 12.2% → **0.0%**; pickup after drop-off 50.3% → **44.5%**. The launch takes 162 s → **186 s** and the pipeline's process peaks at 4.3 → **4.8 GiB**.
+
 `orders` with a holdout, `sdgx_copula`: landed rows near a reference row 65, near a held-out row 65.
+<!-- sdgx-table:end -->
 
 ![What the backend changes on trips, and what it cannot](assets/b2-sdgx-moves.png)
 
@@ -47,8 +58,8 @@ Read together:
 - **Rank dependence comes back, not all of it.** Every pair still lost under the copula is weakened, not gone, and every one has a column with few values on at least one side: a tax that is one value on almost every row, a toll that is zero on most, a month that takes two values. A randomised rank inside a run of equal values is noise the model's correlation cannot see through. The copula invented no rank pair in any run.
 - **The NULL structure is exact.** The frame carries each row's NULL pattern as one category (§2), so columns NULL on the same rows are NULL on the same rows, and nested NULLs (an order not shipped has no delivery date) keep their nesting: on the relational launch `row.null_pattern_tvd` goes from failing to passing.
 - **The relational launch gains the most under the copula**: all twelve pairs, timestamps that follow each other within days and are NULL on most rows (§2 says why that needed care). **The GAN recovers none of them**: 300 epochs on a few thousand rows do not find a dependence that tight.
-- **Nothing about a single column moves**: the count of failing column cells is the same under every backend to within two, which is what resampling alone moves it by. §3.
-- **`sdgx_ctgan` is the costlier and the less predictable of the two.** It keeps more association on every scenario and more rank dependence on two of the four. It also takes fifty times as long to fit, per table and per worker process; it invented dependence the source does not have (twelve rank pairs on `trips_hot_days`, where it also weakened the pickup's tie to its own drop-off); it is not the same model twice from one seed. The copula is the one to try first.
+- **Nothing about a single column moves**: the count of failing column cells is the same under every backend to within one, and the comparison does not call it moved under either. Nor does it call `table.detection_auc`, `table.pmse_ratio`, the partition readings or the copying tests moved: what an `sdgx` model changes is how the columns of a row go together, and only that. §3.
+- **`sdgx_ctgan` is the costlier and the less predictable of the two.** It keeps more association on every scenario and more rank dependence on two of the four. It also takes about fifteen times as long to fit, per table and per worker process; it invented dependence the source does not have (twelve to fifteen rank pairs on `trips_hot_days` on every seed, and one to three on `trips` on most); it leaves the order of the pickup and the drop-off where `empirical` has it, at chance, where the copula at least moves it; it is not the same model twice from one seed. The copula is the one to try first.
 - **`orders` fails `row.near_match_rate` under every backend**, `empirical` included: it is a narrow table of timestamps and a status. With a holdout the landed rows are as near to rows the engine never saw as to its reference rows, and `row.near_match_lift` passes (the figures' script records both counts).
 
 ## 2. How it works
@@ -102,7 +113,7 @@ Formally, with `F̂ⱼ` the model's marginal of column `j` and `Gⱼ` the profil
 | Marginals, NULL rates, ranges, `similarity` | the profiles' | the profiles' | the profiles' |
 | Dependence between columns | none | rank dependence; NULL patterns exact | rank dependence and some association; NULL patterns exact |
 | A rule between columns (an order, a total) | broken at chance | broken at close to chance | broken at chance |
-| Fit, per worker process and table | none | a second or two | over a minute for 10,000 rows, on the CPU |
+| Fit, per worker process and table | none | a few seconds | over a minute for 10,000 rows, on the CPU |
 | The same rows from the same seed | yes, bit for bit | on one machine | no |
 | Needs the `library` extra | no | yes | yes |
 | When the fit cannot run | n/a | generated as `empirical`; `b2_backend_fallback` says why | the same |
@@ -138,8 +149,8 @@ Regenerate: `uv run --no-sync python3 scripts/doc/make_b2_library_figures.py` (f
 |---|---|---|
 | lost pairs per scenario and backend; fit seconds | `assets/b2-sdgx-backends.png` | `SDGX`, `FIT_SECONDS` in `scripts/doc/make_b2_library_figures.py`; `empirical` from `make_local_loop_figures.MEASURED` |
 | what moves on `trips` | `assets/b2-sdgx-moves.png` | the same blocks |
-| the table of §1 | pasted from `--table` | `SDGX`, `FAILING_CELLS`, `FIT_SECONDS`, `RELATIONAL` |
-| the runs | `runs/local_loop/<RUN>/` (local, not committed) | named in the `SDGX` block; `loop.py show <RUN>` |
+| the table of §1 | pasted from `--table` | `SDGX`, `MOVED`, `FAILING_CELLS`, `FIT_SECONDS`, `MILLION`, `RELATIONAL` |
+| the runs | `runs/local_loop/_sweeps/<SWEEP>/` and `runs/local_loop/<RUN>/` (local, not committed) | named in the `SDGX`, `MILLION` and `RELATIONAL` blocks; `loop.py history --version feat-b2-sdgx-fit` |
 | the mechanism | inline mermaid above | — |
 
 Sources, retrieved 2026-12-03: Patki et al. 2016 (DOI above); Xu et al. 2019 (arXiv above); Rüschendorf 2009 (DOI above, metadata confirmed through Crossref); `sdgx` 0.2.4 as installed from PyPI.
