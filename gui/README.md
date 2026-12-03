@@ -164,6 +164,7 @@ the server with one line per variable.
 | `DATA_SOURCE`       | `mock`                         | `mock` or `bigquery`                                                                                                   |
 | `GCP_PROJECT`       | —                              | required when `DATA_SOURCE=bigquery`: the project the queries run in (a GCP project id)                                |
 | `BQ_LOCATION`       | `europe-west3`                 | the BigQuery location of the datasets                                                                                  |
+| `BQ_EMULATOR_HOST`  | —                              | a BigQuery emulator on this machine instead of BigQuery (loopback `http://host:port` only; `DATA_SOURCE=bigquery`)     |
 | `QUALITY_DATASET`   | `synthetic_data_quality`       | the evaluation and validation dataset                                                                                  |
 | `RAG_DATASET`       | `synthetic_rag`                | the RAG, free-text pool and source-stats dataset                                                                       |
 | `MAX_BYTES_BILLED`  | `10737418240` (10 GiB)         | the per-query cap: the dry-run check and the job's `maximumBytesBilled`                                                |
