@@ -12,8 +12,8 @@
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
 
-# The local stack's two emulators (ADR 0047). Development only: nothing here
-# is part of a deployment, and both services listen on loopback.
+# The local stack's emulators (ADR 0047). Development only: nothing here is
+# part of a deployment, and every service listens on loopback.
 #
 #   scripts/local/stack.sh up      # start, wait until healthy, seed
 #   scripts/local/stack.sh down    # stop and discard every table and object
@@ -65,6 +65,21 @@ services:
       - "127.0.0.1:9060:9060"   # gRPC (Storage Read / Write API)
     depends_on:
       - gcs
+
+  # The run history (scripts/local/history.py, ADR 0047 D13): a second
+  # BigQuery emulator, for the tables the GUI reads. `stack.sh reset` and a
+  # loop run's `--fresh` restart the two services above and leave this one
+  # alone. It is a serving copy of the ledger under runs/local_history/, so
+  # stopping it loses nothing: `stack.sh up` fills it again.
+  history:
+    image: ghcr.io/goccy/bigquery-emulator:0.8.1
+    command:
+      - --project=sdfb-local
+      - --log-level=error
+    environment:
+      GOMEMLIMIT: ${SDFB_LOCAL_HISTORY_GOMEMLIMIT:-512MiB}
+    ports:
+      - "127.0.0.1:9051:9050"   # REST
 
 volumes:
   gcs-objects:

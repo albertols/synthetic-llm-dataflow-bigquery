@@ -697,3 +697,365 @@ def test_a_cell_is_written_as_the_fixture_format_reads_it(loop):
   assert loop.json_cell(b"\x00\x01") == "AAE="
   assert loop.json_cell([decimal.Decimal("1.5"), None]) == ["1.5", None]
   assert loop.json_cell("x") == "x"
+
+
+# --- the launch travels with the evaluation, and both are kept --------------
+
+_LAUNCH = "loop-20261203T120000Z"
+
+
+def _run_rows(tables=("users", "orders")) -> list[dict]:
+  """What a relational launch records in `validation_runs`."""
+  return [{
+      "run_id": f"{_LAUNCH}-{index:02d}-{name}",
+      "landing_table": f"sdfb-local.land.{name}",
+      "valid_count": 3 + index,
+      "launched_at": "2026-12-03T12:00:00+00:00",
+      "created_at": f"2026-12-03T12:00:{20 + index}+00:00",
+      "generator_version": "0.8.0-feat-x-abc1234",
+      "config_digest": "0123456789ab",
+      "relationships_digest": "feedfacecafe",
+  } for index, name in enumerate(tables)]
+
+
+def test_a_launchs_rows_are_asked_for_by_parameter(loop):
+  """The run id is bound, never written into the SQL; a relational
+    launch's per-table rows are its own."""
+  asked = {}
+
+  class _Client:
+
+    def query(self, sql, job_config=None):
+      asked["sql"], asked["params"] = sql, job_config.query_parameters
+      when = datetime.datetime(2026, 12, 3, 12, tzinfo=datetime.UTC)
+      rows = [_Row({"run_id": f"{_LAUNCH}-00-users", "created_at": when})]
+      return type("J", (), {"result": lambda self: rows})()
+
+  rows = loop.launch_rows(_Client(), _LAUNCH)
+  assert _LAUNCH not in asked["sql"]
+  assert "run_id = @run OR STARTS_WITH(run_id, CONCAT(@run, '-'))" in asked[
+      "sql"]
+  (param,) = asked["params"]
+  assert (param.name, param.value) == ("run", _LAUNCH)
+  # Cells as JSON writes them: the ledger and the fixture are files.
+  assert rows == [{
+      "run_id": f"{_LAUNCH}-00-users",
+      "created_at": "2026-12-03T12:00:00+00:00"
+  }]
+
+
+def test_the_tables_a_launch_landed_are_read_off_its_rows(loop):
+  rows = [
+      *_run_rows(), {
+          "run_id": "x",
+          "landing_table": "sdfb-local.other.users"
+      }, {
+          "run_id": "y",
+          "landing_table": "sdfb-local.land.users"
+      }
+  ]
+  assert loop.landed_tables(rows, "land") == ["users", "orders"]
+  assert loop.landed_tables([], "land") == []
+
+
+def test_the_fixture_carries_the_launch_it_is_evaluated_for(
+    loop, emulated, tmp_path, monkeypatch):
+  model = tmp_path / "model.yaml"
+  model.write_text("model: retail\ntables:\n  users:\n    pk: [id]\n")
+  monkeypatch.setattr(loop, "REPO", tmp_path)
+  rows = _run_rows(("users",))
+  loop.export(
+      emulated,
+      tmp_path / "fx",
+      tables=["users"],
+      source_dataset="src",
+      landing_dataset="land",
+      engine="b1_rag",
+      reference_rows=6,
+      relationships="model.yaml",
+      launch=rows)
+  manifest = json.loads((tmp_path / "fx" / "fixture.json").read_text())
+  assert manifest["validation_runs"] == rows
+  assert manifest["launch"] == {
+      "started_at": "2026-12-03T12:00:00+00:00",
+      "finished_at": "2026-12-03T12:00:20+00:00",
+      "model_name": "retail",
+      "model_sha": "feedfacecafe",
+  }
+  # Without a launch (`eval` on rows that were already there) the fixture
+  # is the manual one it always was.
+  plain = _export(loop, emulated, tmp_path / "plain", ["users"])
+  assert plain
+  assert set(json.loads(
+      (tmp_path / "plain" /
+       "fixture.json").read_text())) == {"project", "params", "tables"}
+
+
+def test_a_single_table_launch_names_no_model(loop):
+  fields = loop.launch_fields(_run_rows(("users",)), None)
+  assert set(fields) == {"started_at", "finished_at"}
+  assert loop.launch_fields([], None) == {}
+
+
+def test_a_launcher_flag_is_read_in_either_spelling(loop):
+  assert loop._flag(["--client_type=fake", "--seed=7"], "seed") == "7"
+  assert loop._flag(["--seed", "9", "--x"], "seed") == "9"
+  assert loop._flag(["--seedling=3"], "seed") is None
+  assert loop._flag([], "seed") is None
+
+
+def test_emulator_memory_is_read_in_mebibytes(loop):
+  assert loop.MemoryPeak.parse("1.935GiB / 7.738GiB") == pytest.approx(1981.44)
+  assert loop.MemoryPeak.parse("818MiB / 7.738GiB") == 818
+  assert loop.MemoryPeak.parse("512KiB / 1GiB") == 0.5
+  assert loop.MemoryPeak.parse("") is None
+
+
+def _facts(loop, rows):
+  args, passthrough = loop.parse_args([
+      "run", "--table", "users", "--source_dataset", "src", "--label", "a",
+      "--", "--client_type=fake", "--seed=7"
+  ])
+  header = {
+      "run": "r1",
+      "run_id": _LAUNCH,
+      "engine": "b1_rag",
+      "num_rows": 5000,
+      "source_dataset": "src",
+      "landing_dataset": "land",
+      "reference_rows": 10000,
+      "flags": passthrough,
+      "seconds": {
+          "launch": 2.0,
+          "export": 1.0
+      },
+      "emulator_peak_mib": 900,
+  }
+  board = {
+      "evaluation_id": "eval-1",
+      "status": "SUCCEEDED",
+      "dependence": {
+          "pair.spearman_delta": {
+              "lost": 18,
+              "source_dependent": 18,
+              "invented": 0
+          }
+      },
+      "tables": {
+          "users": {
+              "rows_synthetic": 40
+          }
+      },
+  }
+  report = {"evaluation": {"overall_score": 0.84, "relationship_model": None}}
+  return loop.facts_of(header, args, report, board, rows, None)
+
+
+def test_the_ledger_facts_say_what_ran_and_what_it_cost(loop):
+  facts = _facts(loop, _run_rows())
+  assert facts["generator_version"] == "0.8.0-feat-x-abc1234"
+  assert facts["config_digest"] == "0123456789ab"
+  assert (facts["seed"], facts["table"], facts["label"]) == ("7", "users", "a")
+  # Rows the launch says it landed, over the seconds the launch took.
+  assert facts["rows_landed"] == 7 and facts["rows_per_second"] == 3.5
+  assert facts["headline"] == {
+      "status": "SUCCEEDED",
+      "overall_score": 0.84,
+      "rank_pairs": [18, 18, 0]
+  }
+  assert facts["emulator_peak_mib"] == 900
+  # With no row of the launch, the landed tables' own counts.
+  assert _facts(loop, [])["rows_landed"] == 40
+  assert _facts(loop, [])["generator_version"] is None
+
+
+def _kept(loop, tmp_path, monkeypatch, rows, serve):
+  """`keep` on a run directory, with the ledger in a temporary directory
+    and the history instance stood in for."""
+  history = loop.history
+  monkeypatch.setattr(history, "LEDGER", tmp_path / "ledger")
+  monkeypatch.setattr(history, "client", serve)
+  run_dir = tmp_path / "runs" / "r1"
+  written = run_dir / "evaluation" / "eval-1" / "evaluation_data_history"
+  written.mkdir(parents=True)
+  final = {
+      "evaluation_id":
+          "eval-1",
+      "event":
+          "FINAL",
+      "base_run_id":
+          _LAUNCH,
+      "generator_version":
+          "v",
+      "tables": [{
+          "name": "users",
+          "run_id": f"{_LAUNCH}-00-users",
+          "role": "isolated"
+      }],
+  }
+  (written / "0005-final.jsonl").write_text(json.dumps(final) + "\n")
+  return loop.keep("r1", run_dir, rows, {"run": "r1"})
+
+
+def test_a_run_without_its_launch_stays_in_the_ledger_unpublished(
+    loop, tmp_path, monkeypatch):
+
+  def never():
+    raise AssertionError("an unlinked run must not reach the history")
+
+  line = _kept(loop, tmp_path, monkeypatch, [], never)
+  assert line.startswith("history: kept in the ledger, not published")
+  assert "no validation_runs row" in line
+  assert (tmp_path / "ledger" / "r1" / "run.json").is_file()
+
+
+def test_a_linked_run_is_published(loop, tmp_path, monkeypatch):
+  inserted = []
+
+  class _Served:
+    """A history instance that already has its tables."""
+    project = "sdfb-local"
+
+    def list_datasets(self):
+      return [type("D", (), {"dataset_id": "synthetic_data_quality"})()]
+
+    def list_tables(self, dataset):
+      del dataset
+      return [type("T", (), {"table_id": "evaluation_data_history"})()]
+
+    def query(self, sql, job_config=None):
+      del sql, job_config
+      return type("J", (), {"result": lambda self: []})()
+
+    def insert_rows_json(self, fqn, rows):
+      inserted.append((fqn.rsplit(".", 1)[1], len(rows)))
+      return []
+
+  line = _kept(loop, tmp_path, monkeypatch, _run_rows(("users",)), _Served)
+  assert line.startswith("history: published")
+  assert ("validation_runs", 1) in inserted
+  assert inserted[-1] == ("evaluation_data_history", 1)
+
+
+def test_a_history_that_does_not_answer_costs_the_run_nothing(
+    loop, tmp_path, monkeypatch):
+
+  def down():
+    raise ConnectionRefusedError("no history instance")
+
+  line = _kept(loop, tmp_path, monkeypatch, _run_rows(("users",)), down)
+  assert "the run history does not answer (ConnectionRefusedError)" in line
+  assert "stack.sh up" in line
+  # The entry is in the ledger all the same: `up` will serve it.
+  assert (tmp_path / "ledger" / "r1" / "generation" /
+          "validation_runs.jsonl").is_file()
+
+
+# --- seeds --------------------------------------------------------------------
+
+
+def test_a_sweep_runs_each_seed_and_keeps_their_spread(loop, tmp_path,
+                                                       monkeypatch, capsys):
+  monkeypatch.setattr(loop, "RUNS", tmp_path)
+  seen = []
+
+  def run_once(args, passthrough, sweep=None):
+    seed = int(loop._flag(passthrough, "seed"))
+    seen.append((seed, sweep, args.fresh, list(passthrough)))
+    return {
+        "run": f"run-{seed}",
+        "dependence": {
+            "pair.spearman_delta": {
+                "lost": 18
+            }
+        },
+        "tables": {
+            "trips": {
+                "structure": {
+                    "table.detection_auc": {
+                        "value": 0.99 + seed / 1000
+                    }
+                },
+                "privacy": {},
+                "rules": [],
+                "columns": {},
+            }
+        },
+    }
+
+  monkeypatch.setattr(loop, "run_once", run_once)
+  assert loop.main([
+      "sweep", "--table", "trips", "--source_dataset", "nyc_taxi", "--seeds",
+      "3", "--first_seed", "5", "--fresh", "--label", "base", "--",
+      "--client_type=fake"
+  ]) == 0
+  assert [seed for seed, *_ in seen] == [5, 6, 7]
+  (name,) = loop.sweeps.names(tmp_path)
+  assert name.endswith("-trips-b1_rag-base")
+  # Every run of the sweep knows it, starts clean, and keeps the caller's flags.
+  assert all(sweep == name and fresh for _, sweep, fresh, _ in seen)
+  assert seen[0][3] == ["--client_type=fake", "--seed=5"]
+  sweep = loop.sweeps.load(tmp_path, name)
+  assert sweep["seeds"] == [5, 6, 7
+                           ] and sweep["runs"] == ["run-5", "run-6", "run-7"]
+  auc = sweep["readings"]["trips · table.detection_auc"]
+  assert auc["n"] == 3 and auc["mean"] == pytest.approx(0.996)
+  assert auc["sd"] == pytest.approx(0.001)
+  assert "3 seeds" in capsys.readouterr().out
+  # The sweep becomes the reference for its table and engine.
+  assert loop.main(["baseline", "set", name]) == 0
+  assert loop.sweeps.baselines(tmp_path) == {"trips/b1_rag": name}
+  assert loop.main(["baseline", "show"]) == 0
+  assert f"trips/b1_rag: {name}" in capsys.readouterr().out
+
+
+def test_a_sweep_sets_the_seed_itself(loop):
+  with pytest.raises(SystemExit, match="sets --seed itself"):
+    loop.main(["sweep", "--table", "trips", "--", "--seed=3"])
+
+
+def test_a_baseline_must_be_a_sweep_that_exists(loop, tmp_path, monkeypatch):
+  monkeypatch.setattr(loop, "RUNS", tmp_path)
+  with pytest.raises(SystemExit, match="no sweep 'nope'"):
+    loop.main(["baseline", "set", "nope"])
+
+
+def test_compare_judges_against_the_spread_when_one_side_is_a_sweep(
+    loop, board, tmp_path, monkeypatch, capsys):
+  monkeypatch.setattr(loop, "RUNS", tmp_path)
+  flat = loop._flat(board)
+  key = "trips · table.corr_max_delta"
+  flats = [{**flat, key: flat[key] + delta} for delta in (-0.01, 0.0, 0.01)]
+  loop.sweeps.save(
+      tmp_path, {
+          "sweep": "base",
+          "table": "trips",
+          "engine": "b1_rag",
+          "runs": ["a", "b", "c"],
+          "readings": loop.sweeps.summarise(flats),
+      })
+  better = json.loads(json.dumps(board))
+  better["run"] = "r2"
+  better["tables"]["trips"]["structure"]["table.corr_max_delta"]["value"] = 0.19
+  (tmp_path / "r2").mkdir()
+  (tmp_path / "r2" / "scoreboard.json").write_text(json.dumps(better))
+  assert loop.main(["compare", "base", "r2", "--moved"]) == 0
+  out = capsys.readouterr().out
+  assert "A = sweep base (3 seeds)" in out and "B = run r2" in out
+  moved = [line for line in out.splitlines() if line.endswith("moved")]
+  assert len(moved) == 1 and moved[0].startswith(key)
+
+
+def test_two_single_runs_are_compared_without_a_verdict(loop, board, tmp_path,
+                                                        monkeypatch, capsys):
+  monkeypatch.setattr(loop, "RUNS", tmp_path)
+  for name in ("r1", "r2"):
+    (tmp_path / name).mkdir()
+    (tmp_path / name / "scoreboard.json").write_text(
+        json.dumps({
+            **board, "run": name
+        }))
+  assert loop.main(["compare", "r1", "r2"]) == 0
+  out = capsys.readouterr().out
+  assert "| reading | r1 | r2 | change |" in out
+  assert "Neither is a sweep" in out

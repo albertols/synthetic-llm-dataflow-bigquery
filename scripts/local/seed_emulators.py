@@ -125,7 +125,9 @@ def _load_safe(field: dict) -> dict:
   return out
 
 
-def _schema(fields: list[dict]) -> list[bigquery.SchemaField]:
+def load_safe_schema(fields: list[dict]) -> list[bigquery.SchemaField]:
+  """A schema file's fields as the emulator accepts them: name, type, mode
+    and description at every level, nothing else."""
   return [bigquery.SchemaField.from_api_repr(_load_safe(f)) for f in fields]
 
 
@@ -170,7 +172,7 @@ def ensure_table(client: bigquery.Client, dataset: str, name: str,
 def seed_source(client: bigquery.Client, name: str) -> None:
   """One fixture's source table and its reference rows."""
   ddl = load_ddl(name)
-  schema = _schema(derive_bq_load_schema(ddl)["fields"])
+  schema = load_safe_schema(derive_bq_load_schema(ddl)["fields"])
   if not ensure_table(client, SOURCE_DATASET, name, schema,
                       ddl.table_info.description):
     return
@@ -197,7 +199,7 @@ def seed_provisioned(client: bigquery.Client, dataset: str, name: str,
   """One table of `config/bq_schema/`, from its schema file."""
   ensure_dataset(client, dataset)
   fields = json.loads(path.read_text(encoding="utf-8"))
-  ensure_table(client, dataset, name, _schema(fields),
+  ensure_table(client, dataset, name, load_safe_schema(fields),
                f"Local emulator copy of {dataset}.{name}.")
 
 
@@ -232,7 +234,7 @@ def load_table(client: bigquery.Client,
   blob = gcs.bucket(BUCKET).blob(f"{SEED_PREFIX}/{dataset}/{name}.jsonl")
   blob.upload_from_string(
       public_data.ndjson(table), content_type="application/json")
-  schema = _schema(fields or public_data.bigquery_schema(table))
+  schema = load_safe_schema(fields or public_data.bigquery_schema(table))
   if partition_by:
     # Created first: the emulator keeps the partitioning of a table it is
     # asked to create, which is what a launch reads back from the source.

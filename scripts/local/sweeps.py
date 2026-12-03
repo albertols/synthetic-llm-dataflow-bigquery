@@ -1,0 +1,231 @@
+#  Copyright 2026 The synthetic-llm-dataflow-bigquery Authors
+#
+#  Licensed under the Apache License, Version 2.0 (the "License");
+#  you may not use this file except in compliance with the License.
+#  You may obtain a copy of the License at
+#
+#      https://www.apache.org/licenses/LICENSE-2.0
+#
+#  Unless required by applicable law or agreed to in writing, software
+#  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#  See the License for the specific language governing permissions and
+#  limitations under the License.
+"""Seed sweeps for the local loop: what a reading is, and what is noise.
+
+One loop run is one seed. Two runs that differ only in their seed do not
+score the same, so a difference between two single runs says nothing until
+it is larger than that spread. A sweep is the same launch over several
+seeds; this module turns its scoreboards into one mean and one standard
+deviation per reading, and compares two of them (or a run against one) with
+the spread in hand.
+
+  summarise(flats)      per reading: n, mean, sd, min, max
+  compare(a, b)         per reading: the difference, the margin a difference
+                        must exceed, and `moved` or `within noise`
+  save / load           `runs/local_loop/_sweeps/<SWEEP>/sweep.json`
+  baselines             which sweep is the reference for a (table, engine)
+
+The margin is a two-sided 95 % interval on the difference: Welch's standard
+error and degrees of freedom for two sweeps, a prediction interval when one
+side is a single run. With one run on each side there is no spread to judge
+by, and the comparison says so instead of calling anything.
+
+No I/O beyond the two JSON files; `loop.py` owns the runs.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import Any
+
+SWEEPS_DIR = "_sweeps"
+BASELINES_FILE = "_baselines.json"
+MOVED, WITHIN, UNKNOWN = "moved", "within noise", "spread unknown"
+# Two-sided 95 % critical values of Student's t, by degrees of freedom; the
+# normal value beyond the table.
+_T95 = (12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228,
+        2.201, 2.179, 2.160, 2.145, 2.131, 2.120, 2.110, 2.101, 2.093, 2.086,
+        2.080, 2.074, 2.069, 2.064, 2.060, 2.056, 2.052, 2.048, 2.045, 2.042)
+_NORMAL95 = 1.960
+# Differences below this are the same number written twice.
+_EQUAL = 1e-12
+# A whole number up to here is printed as one; beyond, in scientific form.
+_WHOLE_SHOWN = 1e9
+
+
+def critical(df: float) -> float:
+  """The two-sided 95 % t value for `df` degrees of freedom (rounded down:
+    fewer degrees, wider margin)."""
+  whole = int(df)
+  if whole < 1:
+    return math.inf
+  return _T95[whole - 1] if whole <= len(_T95) else _NORMAL95
+
+
+def stats(values: Sequence[float]) -> dict[str, Any]:
+  """n, mean, sample standard deviation (None for one value), min, max."""
+  n = len(values)
+  mean = sum(values) / n
+  sd = None
+  if n > 1:
+    sd = math.sqrt(sum((v - mean)**2 for v in values) / (n - 1))
+  return {
+      "n": n,
+      "mean": mean,
+      "sd": sd,
+      "min": min(values),
+      "max": max(values)
+  }
+
+
+def summarise(flats: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
+  """Per reading, its statistics over the runs that have a number for it."""
+  readings: dict[str, list[float]] = {}
+  for flat in flats:
+    for name, value in flat.items():
+      if isinstance(value, (int, float)) and not isinstance(value, bool):
+        readings.setdefault(name, []).append(float(value))
+  return {name: stats(values) for name, values in sorted(readings.items())}
+
+
+def _margin(a: Mapping[str, Any], b: Mapping[str, Any]) -> float | None:
+  """What |mean(b) - mean(a)| must exceed to be more than seed noise; None
+    when neither side has a spread."""
+  var_a = None if a.get("sd") is None else a["sd"]**2
+  var_b = None if b.get("sd") is None else b["sd"]**2
+  if var_a is None and var_b is None:
+    return None
+  if var_a is not None and var_b is not None:
+    se2 = var_a / a["n"] + var_b / b["n"]
+    if se2 <= 0:
+      return 0.0
+    # Welch-Satterthwaite.
+    df = se2**2 / ((var_a / a["n"])**2 / (a["n"] - 1) + (var_b / b["n"])**2 /
+                   (b["n"] - 1))
+    return critical(df) * math.sqrt(se2)
+  # One side is a single run: where one more run of the other would land.
+  many = a if var_a is not None else b
+  variance = var_a if var_a is not None else var_b
+  assert variance is not None
+  return critical(many["n"] - 1) * math.sqrt(variance * (1 + 1 / many["n"]))
+
+
+def compare(a: Mapping[str, Mapping[str, Any]],
+            b: Mapping[str, Mapping[str, Any]]) -> list[dict[str, Any]]:
+  """Every reading either side has, with its verdict."""
+  rows = []
+  for name in sorted(set(a) | set(b)):
+    left, right = a.get(name), b.get(name)
+    row: dict[str, Any] = {
+        "reading": name,
+        "a": None if left is None else left["mean"],
+        "b": None if right is None else right["mean"],
+        "delta": None,
+        "margin": None,
+        "verdict": UNKNOWN,
+    }
+    if left is not None and right is not None:
+      row["delta"] = right["mean"] - left["mean"]
+      row["margin"] = _margin(left, right)
+      if row["margin"] is not None:
+        row["verdict"] = (
+            MOVED if abs(row["delta"]) > max(row["margin"], _EQUAL) else WITHIN)
+    rows.append(row)
+  return rows
+
+
+def _number(value: Any) -> str:
+  if value is None:
+    return "-"
+  if float(value).is_integer() and abs(value) < _WHOLE_SHOWN:
+    return str(int(value))
+  return f"{value:.4g}"
+
+
+def render_compare(rows: Sequence[Mapping[str, Any]],
+                   a: str,
+                   b: str,
+                   moved_only: bool = False) -> str:
+  """The comparison as text: the readings that moved first."""
+  order = {MOVED: 0, UNKNOWN: 1, WITHIN: 2}
+  shown = sorted((r for r in rows if not moved_only or r["verdict"] == MOVED),
+                 key=lambda r: (order[r["verdict"]], r["reading"]))
+  moved = sum(r["verdict"] == MOVED for r in rows)
+  judged = sum(r["verdict"] != UNKNOWN for r in rows)
+  lines = [f"A = {a}", f"B = {b}", ""]
+  if judged:
+    lines.append(f"{moved} of {judged} readings moved by more than the "
+                 "seed-to-seed spread (95 %).")
+  else:
+    lines.append("Neither side is a sweep: there is no seed-to-seed spread to "
+                 "judge a difference by. `loop.py sweep` gives one.")
+  lines.append("")
+  width = max((len(r["reading"]) for r in shown), default=7)
+  lines.append("  ".join([
+      "reading".ljust(width),
+      *(title.rjust(10) for title in ("A", "B", "B - A", "margin")), "verdict"
+  ]))
+  for row in shown:
+    lines.append("  ".join([
+        row["reading"].ljust(width),
+        *(_number(row[key]).rjust(10) for key in ("a", "b", "delta", "margin")),
+        row["verdict"]
+    ]))
+  return "\n".join(lines)
+
+
+def single(flat: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+  """One run's readings in a sweep's shape (n = 1, no spread)."""
+  return summarise([flat])
+
+
+def save(runs_dir: Path, sweep: Mapping[str, Any]) -> Path:
+  """Write a sweep under `<runs_dir>/_sweeps/<name>/sweep.json`."""
+  path = runs_dir / SWEEPS_DIR / str(sweep["sweep"]) / "sweep.json"
+  path.parent.mkdir(parents=True, exist_ok=True)
+  path.write_text(
+      json.dumps(sweep, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+  return path
+
+
+def load(runs_dir: Path, name: str) -> dict[str, Any] | None:
+  path = runs_dir / SWEEPS_DIR / name / "sweep.json"
+  if not path.is_file():
+    return None
+  loaded: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
+  return loaded
+
+
+def names(runs_dir: Path) -> list[str]:
+  root = runs_dir / SWEEPS_DIR
+  if not root.is_dir():
+    return []
+  return sorted(p.name for p in root.iterdir() if (p / "sweep.json").is_file())
+
+
+def baseline_key(table: str, engine: str) -> str:
+  return f"{table}/{engine}"
+
+
+def baselines(runs_dir: Path) -> dict[str, str]:
+  """`table/engine` -> the sweep that is its reference."""
+  path = runs_dir / BASELINES_FILE
+  if not path.is_file():
+    return {}
+  loaded: dict[str, str] = json.loads(path.read_text(encoding="utf-8"))
+  return loaded
+
+
+def set_baseline(runs_dir: Path, sweep: Mapping[str, Any]) -> str:
+  """Make `sweep` the reference for its table and engine; returns the key."""
+  key = baseline_key(str(sweep["table"]), str(sweep["engine"]))
+  current = baselines(runs_dir)
+  current[key] = str(sweep["sweep"])
+  runs_dir.mkdir(parents=True, exist_ok=True)
+  (runs_dir / BASELINES_FILE).write_text(
+      json.dumps(current, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+  return key

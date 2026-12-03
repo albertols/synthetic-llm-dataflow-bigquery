@@ -13,19 +13,29 @@
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
 
-# The local stack (ADR 0047): the BigQuery and GCS emulators, under Colima.
+# The local stack (ADR 0047): the BigQuery and GCS emulators a launch uses and
+# the run history's own BigQuery emulator, under Colima.
 #
-#   scripts/local/stack.sh up          start Colima if needed, start both
-#                                      emulators, wait until they answer, seed
+#   scripts/local/stack.sh up          start Colima if needed, start the
+#                                      emulators, wait until they answer, seed,
+#                                      and fill the history from its ledger
 #   scripts/local/stack.sh status      what is running and whether it answers
 #   scripts/local/stack.sh logs [svc]  follow the emulators' logs (bigquery,
 #                                      gcs, or both)
 #   scripts/local/stack.sh seed [...]  seed again; arguments go to
 #                                      seed_emulators.py (--public --users N,
 #                                      --scenario NAME|all)
-#   scripts/local/stack.sh reset       down, then up: a clean slate, reseeded
-#   scripts/local/stack.sh down        stop the emulators; every table and
-#                                      object is discarded
+#   scripts/local/stack.sh reset       restart the two emulators a launch
+#                                      uses: a clean slate, reseeded. The run
+#                                      history is left as it is
+#   scripts/local/stack.sh down        stop every emulator; tables and objects
+#                                      are discarded (the history's ledger, on
+#                                      disk, is not: `up` fills it again)
+#   scripts/local/stack.sh history ... the run history (history.py): list,
+#                                      check RUN, publish RUN, rebuild
+#   scripts/local/stack.sh gui [--dev] the GUI on the run history, at
+#                                      http://127.0.0.1:8787 (--dev: with hot
+#                                      reload, at http://127.0.0.1:5173)
 #   scripts/local/stack.sh vm          the VM the emulators run in: its size,
 #                                      and the size this script asks for
 #   scripts/local/stack.sh resize      restart the Colima VM at the configured
@@ -52,14 +62,17 @@ repo="$(cd "${here}/../.." && pwd)"
 
 BIGQUERY_URL="http://127.0.0.1:9050"
 GCS_URL="http://127.0.0.1:4443"
+HISTORY_URL="http://127.0.0.1:9051"
 LLM_URL="http://127.0.0.1:8000"
 
 VM_CPUS="${SDFB_LOCAL_VM_CPUS:-4}"
 VM_MEMORY_GB="${SDFB_LOCAL_VM_MEMORY_GB:-8}"
 VM_DISK_GB="${SDFB_LOCAL_VM_DISK_GB:-60}"
-# The share of the runtime's memory the BigQuery emulator's collector may
-# use before it works to stay under it (compose.yaml, GOMEMLIMIT).
+# The share of the runtime's memory each BigQuery emulator's collector may
+# use before it works to stay under it (compose.yaml, GOMEMLIMIT): the one a
+# launch uses, and the run history's.
 EMULATOR_MEMORY_PERCENT=60
+HISTORY_MEMORY_PERCENT=15
 
 # Homebrew's docker-compose is a standalone binary; Docker Desktop and
 # OrbStack ship it as the `docker compose` plugin. Either works.
@@ -112,15 +125,32 @@ runtime_size() {
 
 # The emulator's memory limit follows the runtime it finds, not the size
 # asked for: a VM started before this script grew is still its old size.
-emulator_memory_limit() {
-  local size memory
+memory_limit() {
+  local percent="$1" fallback="$2" size memory
   size="$(runtime_size)"
   memory="${size#* }"
   if [ -z "${memory}" ] || [ "${memory}" -le 0 ]; then
-    echo "1024MiB"
+    echo "${fallback}"
     return
   fi
-  echo "$(( memory * EMULATOR_MEMORY_PERCENT / 100 ))MiB"
+  echo "$(( memory * percent / 100 ))MiB"
+}
+
+compose_up() {
+  SDFB_LOCAL_GOMEMLIMIT="$(memory_limit "${EMULATOR_MEMORY_PERCENT}" 1024MiB)" \
+    SDFB_LOCAL_HISTORY_GOMEMLIMIT="$(memory_limit "${HISTORY_MEMORY_PERCENT}" 512MiB)" \
+    compose up -d
+}
+
+# The two emulators a launch uses, gone with what they held. The run
+# history keeps running.
+down_work() {
+  compose rm --stop --force --volumes gcs bigquery
+  docker volume rm --force sdfb-local_gcs-objects >/dev/null 2>&1 || true
+}
+
+history() {
+  (cd "${repo}" && uv run python scripts/local/history.py "$@")
 }
 
 vm() {
@@ -161,11 +191,34 @@ resize() {
 
 up() {
   ensure_runtime
-  SDFB_LOCAL_GOMEMLIMIT="$(emulator_memory_limit)" compose up -d
+  compose_up
   wait_for "GCS emulator" "${GCS_URL}/storage/v1/b"
   wait_for "BigQuery emulator" \
     "${BIGQUERY_URL}/bigquery/v2/projects/sdfb-local/datasets"
+  wait_for "run history" \
+    "${HISTORY_URL}/bigquery/v2/projects/sdfb-local/datasets"
   seed
+  # A history that was just started is empty: fill it from the ledger.
+  history fill
+}
+
+gui() {
+  if ! answers "${HISTORY_URL}/bigquery/v2/projects/sdfb-local/datasets"; then
+    echo "the run history does not answer at ${HISTORY_URL}:" \
+      "scripts/local/stack.sh up" >&2
+    exit 1
+  fi
+  cd "${repo}/gui"
+  [ -d node_modules ] || npm ci
+  export DATA_SOURCE=bigquery GCP_PROJECT=sdfb-local
+  export BQ_EMULATOR_HOST="${HISTORY_URL}"
+  if [ "${1:-}" = "--dev" ]; then
+    echo "GUI (dev) on http://127.0.0.1:5173, reading the run history"
+    exec npm run dev
+  fi
+  npm run build -w @synthetic-platform/web
+  echo "GUI on http://127.0.0.1:8787, reading the run history"
+  exec npm start
 }
 
 seed() {
@@ -185,6 +238,9 @@ case "${command}" in
       && echo "GCS emulator: up" || echo "GCS emulator: down"
     answers "${BIGQUERY_URL}/bigquery/v2/projects/sdfb-local/datasets" \
       && echo "BigQuery emulator: up" || echo "BigQuery emulator: down"
+    answers "${HISTORY_URL}/bigquery/v2/projects/sdfb-local/datasets" \
+      && echo "run history: up (scripts/local/stack.sh gui shows it)" \
+      || echo "run history: down"
     answers "${LLM_URL}/v1/models" \
       && echo "model server: up on port 8000 (launches reuse it)" \
       || echo "model server: not running (a launch starts its own)"
@@ -205,8 +261,14 @@ case "${command}" in
     seed "$@"
     ;;
   reset)
-    compose down --volumes
+    down_work
     up
+    ;;
+  history)
+    history "$@"
+    ;;
+  gui)
+    gui "$@"
     ;;
   down)
     compose down --volumes
@@ -226,7 +288,7 @@ case "${command}" in
     exec uv run python scripts/local/serve_llm.py "$@"
     ;;
   *)
-    echo "usage: $0 up|status|logs|seed|reset|down|vm|resize|stop-vm|llm" >&2
+    echo "usage: $0 up|status|logs|seed|reset|down|history|gui|vm|resize|stop-vm|llm" >&2
     exit 2
     ;;
 esac

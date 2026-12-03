@@ -325,7 +325,7 @@ def test_seed_provisions_every_schema_a_deployment_does():
       ("synthetic_rag", "source_table_stats"),
   } <= tables
   for _, _, path in seed.provisioned_tables():
-    assert seed._schema(json.loads(path.read_text(encoding="utf-8")))
+    assert seed.load_safe_schema(json.loads(path.read_text(encoding="utf-8")))
 
 
 def test_seed_schemas_drop_what_the_emulator_rejects():
@@ -357,14 +357,23 @@ def test_seed_schemas_drop_what_the_emulator_rejects():
 
 def test_compose_pins_its_images_and_binds_loopback_only():
   compose = yaml.safe_load((_LOCAL / "compose.yaml").read_text())
-  assert set(compose["services"]) == {"bigquery", "gcs"}
+  # The two a launch uses, and the run history's own (ADR 0047 D13).
+  assert set(compose["services"]) == {"bigquery", "gcs", "history"}
   for service in compose["services"].values():
     tag = service["image"].rsplit(":", 1)[1]
     assert tag[0].isdigit(), service["image"]
     assert all(p.startswith("127.0.0.1:") for p in service["ports"])
   # Without a limit the emulator's heap grows until the VM kills it: two
   # relational launches were enough (measured, 1.9 GiB VM).
-  assert compose["services"]["bigquery"]["environment"]["GOMEMLIMIT"]
+  for name in ("bigquery", "history"):
+    assert compose["services"][name]["environment"]["GOMEMLIMIT"]
+  # The history is the same emulator, pinned to the same release: a row
+  # published to it reads back as the work instance would read it.
+  assert compose["services"]["history"]["image"] == (
+      compose["services"]["bigquery"]["image"])
+  # Staged objects live in a volume a stop removes, not in the VM's memory.
+  assert "-backend=filesystem" in compose["services"]["gcs"]["command"]
+  assert compose["volumes"] == {"gcs-objects": None}
 
 
 @pytest.mark.parametrize("name", [
@@ -588,4 +597,4 @@ def test_the_stack_script_parses_and_names_its_commands():
                          check=False)
   assert usage.returncode == 2
   assert usage.stderr.strip().endswith(
-      "up|status|logs|seed|reset|down|vm|resize|stop-vm|llm")
+      "up|status|logs|seed|reset|down|history|gui|vm|resize|stop-vm|llm")
