@@ -119,6 +119,18 @@ def _script(name: str):
   return importlib.import_module(name)
 
 
+def _reset_stack() -> None:
+  """`stack.sh reset`: fresh emulators, with the default tables seeded."""
+  reset = subprocess.run([str(_LOCAL / "stack.sh"), "reset"],
+                         capture_output=True,
+                         text=True,
+                         check=False)
+  if reset.returncode != 0:
+    pytest.fail("scripts/local/stack.sh reset failed; is a Docker runtime "
+                "installed (scripts/local/bootstrap_macos.sh)?\n" +
+                reset.stderr[-800:])
+
+
 @pytest.fixture(scope="session")
 def emulators():
   """A FRESH pair of emulators, with the shims installed for the session.
@@ -128,14 +140,7 @@ def emulators():
     been busy would not measure the same thing twice. Whatever had landed
     is discarded, as `stack.sh reset` says.
     """
-  reset = subprocess.run([str(_LOCAL / "stack.sh"), "reset"],
-                         capture_output=True,
-                         text=True,
-                         check=False)
-  if reset.returncode != 0:
-    pytest.fail("scripts/local/stack.sh reset failed; is a Docker runtime "
-                "installed (scripts/local/bootstrap_macos.sh)?\n" +
-                reset.stderr[-800:])
+  _reset_stack()
   shims = _script("emulator_shims")
   shims.install()
   shims.require_running()
@@ -162,11 +167,21 @@ def public_tables(emulators):  # pylint: disable=unused-argument
 def taxi_trips(bigquery_client):
   """A 3,000-row `trips` scenario, partitioned by day; fails when the
     public files were never downloaded. Small on purpose: the emulator keeps
-    every table read back from it for the rest of the session."""
+    every table read back from it for the rest of the session.
+
+    The stack is reset again before it. By this point a session has run the
+    relational launches, and the emulator holds every result of theirs: on
+    a 2 GB VM one full session in four ran out of memory in the loop test
+    that follows (2026-12-03, `exit=137 oom=true`), and every test after it
+    failed on a refused connection. A reset reseeds what `stack.sh up` seeds
+    (the fixture tables and the public ones), which is what the later tests
+    read; nothing they need was landed by an earlier test.
+    """
   scenarios, seed = _script("skew_scenarios"), _script("seed_emulators")
   if not scenarios.cached():
     pytest.fail("no NYC taxi files in data/nyc_taxi; run "
                 "scripts/local/bootstrap_macos.sh --data")
+  _reset_stack()
   from google.cloud import storage
   table = scenarios.build("trips", scenarios.read(), 3_000)
   for dataset in (scenarios.SOURCE_DATASET, scenarios.LANDING_DATASET):
