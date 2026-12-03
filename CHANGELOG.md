@@ -34,7 +34,7 @@ Measured numbers behind these releases live in [`docs/releases/`](docs/releases/
 
 ### 📗 Docs
 - Both report prompts gain a **local stack variant**: [`end_to_end_evaluation_report_generation`](.github/prompts/end_to_end_evaluation_report_generation.prompt.md) starts from a loop run's digest and scoreboard, and [`end_to_end_validation_report_generation`](.github/prompts/end_to_end_validation_report_generation.prompt.md) says which of its steps run on the emulators and what stands in for the Dataflow and Cloud Logging evidence.
-- [The engines' baseline on the local loop](docs/designs/2026-12-03-local-inner-loop-baseline.md): what `b1_rag` and `b2_library` score on each skew scenario before any change, the reference the engine work is measured against. Both lose every column pair the source ties together.
+- [The engines' baseline on the local loop](docs/designs/2026-12-03-local-inner-loop-baseline.md): what `b1_rag` and `b2_library` score on each skew scenario before any change, over five seeds per cell, with how much each reading moves from seed to seed: the reference the engine work is measured against. Both lose every column pair the source ties together, or all but one.
 - [`docs/LOCAL_STACK.md`](docs/LOCAL_STACK.md): the skew scenarios (§4), the inner loop with its history, sweeps and large tables (§8) and the VM's size (§10); ADR 0047 gains D10 to D16.
 - [The local loop at a million rows](docs/designs/2026-12-03-local-loop-at-scale.md): what the BigQuery emulator carries, rung by rung, where it broke and why, and the answer to whether the loop needs another store.
 

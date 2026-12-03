@@ -104,8 +104,63 @@ class Cell(NamedTuple):
 
 
 # --- MEASURED (the only place these numbers are typed) -----------------------
-# FILLED IN BELOW FROM THE BASELINE SWEEPS.
-MEASURED: dict[tuple[str, str], Cell] = {}
+# Eight baseline sweeps of 2026-12-03 on an Apple M6 / 32 GB, generator 0.8.0
+# on branch feat/local-inner-loop at 1e57366 (a clean tree; no engine
+# change):
+#   loop.py sweep --table <scenario> --source_dataset nyc_taxi \
+#       --engine <engine> --num_rows 5000 --seeds 5 --label baseline \
+#       --fresh -- --client_type=fake
+# 24,000 source rows per scenario, 5,000 landed per run, reference sample
+# 10,000; seeds 1, 1000004, 2000007, 3000010, 4000013 (no batch of draws in
+# common). Each `R` is the sweep's mean and sample standard deviation of a
+# reading in `sweep.json`; the pair counts are means over the five
+# scoreboards. For b1_rag the fake client is exact: at the product's defaults
+# these tables need no LLM call (`llm_route_unused`).
+# `b2_library` sampled with its empirical backend (`b2_backend_fallback`):
+# sdgx is not fitted (docs/designs/2026-11-16-b2-library-backend-assessment.md).
+MEASURED: dict[tuple[str, str], Cell] = {
+    ("b1_rag", "trips"):
+        Cell("20261203T164132Z-trips-b1_rag-baseline", 5,
+             (18, 18, 0), (38, 38, 0), R(1.0039, 0.0166), R(0.9995, 0.0004),
+             R(0.4979, 0.0026), R(0.5003, 0.0078), R(0.1293, 0.0050),
+             R(0.0343, 0.0022), 0.0229, R(0.2482, 0.0084)),
+    ("b2_library", "trips"):
+        Cell("20261203T170158Z-trips-b2_library-baseline", 5, (18, 18, 0),
+             (37.8, 38, 0), R(1.0049, 0.0197), R(0.9995, 0.0002),
+             R(0.4989, 0.0085), R(0.4950, 0.0062), R(0.1344, 0.0045),
+             R(0.0232, 0.0010), 0.0229, R(0.0558, 0.0070)),
+    ("b1_rag", "trips_heavy_zone"):
+        Cell("20261203T165220Z-trips_heavy_zone-b1_rag-baseline", 5,
+             (17, 17, 0), (34.8, 35, 0), R(0.9933, 0.0020), R(0.9997, 0.0003),
+             R(0.4983, 0.0072), R(0.5089, 0.0093), R(0.1012, 0.0038),
+             R(0.0337, 0.0006), 0.0225, R(0.2453, 0.0047)),
+    ("b2_library", "trips_heavy_zone"):
+        Cell("20261203T171140Z-trips_heavy_zone-b2_library-baseline", 5,
+             (17, 17, 0), (34.4, 35, 0), R(1.0049, 0.0197), R(0.9996, 0.0003),
+             R(0.4990, 0.0085), R(0.4952, 0.0065), R(0.1052, 0.0035),
+             R(0.0231, 0.0011), 0.0225, R(0.0575, 0.0047)),
+    ("b1_rag", "trips_hot_days"):
+        Cell("20261203T164649Z-trips_hot_days-b1_rag-baseline", 5,
+             (17.8, 18, 0), (40.2, 42, 0), R(0.9924, 0.0035), R(0.9997, 0.0001),
+             R(0.4931, 0.0060), R(0.4198, 0.0067), R(0.1328, 0.0040),
+             R(0.0326, 0.0023), 0.4262, R(0.7207, 0.0010)),
+    ("b2_library", "trips_hot_days"):
+        Cell("20261203T170645Z-trips_hot_days-b2_library-baseline", 5,
+             (17.8, 18, 0), (39.6, 42, 0), R(1.0058, 0.0141), R(0.9995, 0.0001),
+             R(0.4968, 0.0085), R(0.3796, 0.0111), R(0.1378, 0.0046),
+             R(0.3085, 0.0086), 0.4262, R(0.3406, 0.0084)),
+    ("b1_rag", "trips_regime"):
+        Cell("20261203T165708Z-trips_regime-b1_rag-baseline", 5, (37, 37, 0),
+             (57.2, 58, 0), R(0.9965, 0.0131), R(0.9998, 0.0002),
+             R(0.4984, 0.0024), R(0.4984, 0.0040), None, R(0.0344,
+                                                           0.0008), 0.0208,
+             R(0.2407, 0.0040)),
+    ("b2_library", "trips_regime"):
+        Cell("20261203T171635Z-trips_regime-b2_library-baseline",
+             5, (36.8, 37, 0), (56.6, 58, 0), R(1.0059, 0.0224),
+             R(0.9995, 0.0004), R(0.4988, 0.0084), R(0.4978, 0.0026), None,
+             R(0.0217, 0.0009), 0.0208, R(0.0613, 0.0038)),
+}
 # The source's own exception rate for the ordered pair (`trips`, the rule's
 # support in the scoreboard: 99.9 % of the source rows obey it). The other
 # two rules hold on every source row.
@@ -115,9 +170,10 @@ SOURCE_ORDERED_BROKEN = 0.001
 # design document states this one fact from here.
 TINY_SOURCE_ROWS, TINY_LANDED = 14, 5_000
 # Two sweeps of the same code on seeds that share no batch (`trips`,
-# `b1_rag`): how many readings `loop.py compare` called moved, of how many it
-# judged. FILLED IN BELOW.
-SAME_CODE_MOVED, SAME_CODE_JUDGED = 0, 0
+# `b1_rag`: the baseline sweep above against
+# 20261203T172130Z-trips-b1_rag-again, `--first_seed 500001`): how many
+# readings `loop.py compare` called moved, of how many it judged.
+SAME_CODE_MOVED, SAME_CODE_JUDGED = 0, 26
 # How many readings one scoreboard of one table holds: what the comparison's
 # 5 % is shared over when the margins of `--table` are computed.
 READINGS_PER_SCOREBOARD = SAME_CODE_JUDGED
@@ -264,16 +320,18 @@ def fig_rules():
                        fontsize=10.5)
     _percent(ax, 0.66)
   axes[0].invert_yaxis()
-  axes[0].text(
-      0,
-      -0.2, "bar: mean of the scenarios   ·   dot: one scenario, mean of five "
+  fig.tight_layout(w_pad=2.0)
+  # A note for the figure, not a label of the first panel: placed after the
+  # layout, so that the panels are not squeezed to make room for it.
+  fig.subplots_adjust(bottom=0.2)
+  fig.text(
+      axes[0].get_position().x0,
+      0.05, "bar: mean of the scenarios   ·   dot: one scenario, mean of five "
       "seeds, with their spread (±1 sd)   ·   blue line: the source's own "
       "share",
-      transform=axes[0].transAxes,
       color=MUTED,
       fontsize=9.5,
-      va="top")
-  fig.tight_layout(w_pad=2.0)
+      va="center")
   fig.savefig(ASSETS / "local-loop-baseline-rules.png", dpi=170)
   plt.close(fig)
 
@@ -319,8 +377,8 @@ def fig_partitions():
   _style(right)
   _title(
       right, "Spread of the rows over the day partitions",
-      "distance from the source's spread; 0 is the same spread · mean of "
-      "five seeds, ±1 sd")
+      "distance from the source's spread; 0 is the same · five seeds, "
+      "±1 sd")
   rows, labels = [], []
   for scenario in SCENARIOS:
     for engine in ENGINES:

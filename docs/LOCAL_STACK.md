@@ -571,7 +571,7 @@ Clean up everything the stack put on the machine: `scripts/local/stack.sh stop-v
 
 ## 12. Measured, and where this comes from
 
-Wall-clock times on the machine this was built on (Apple M6, 32 GB, 2026-12-02), all with 2,000 seeded users. They tell you what to expect from the loop, not what a Dataflow job costs.
+Wall-clock times on the machine this was built on (Apple M6, 32 GB, 2026-12-02 and 03), all with 2,000 seeded users. They tell you what to expect from the loop, not what a Dataflow job costs. Two write-ups carry the rest and are not repeated here: [the scale ladder](designs/2026-12-03-local-loop-at-scale.md) (24,000 rows to a million, a relational launch on every row of the public tables, seconds and memory per stage) and [the baseline](designs/2026-12-03-local-inner-loop-baseline.md) (what each engine scores over five seeds, and how much a reading moves from seed to seed).
 
 | Step | Time |
 |---|---|
@@ -593,7 +593,7 @@ Wall-clock times on the machine this was built on (Apple M6, 32 GB, 2026-12-02),
 | Source | Used for |
 |---|---|
 | [`GoogleCloudPlatform/terraform-google-analytics-lakehouse`](https://github.com/GoogleCloudPlatform/terraform-google-analytics-lakehouse) (`variables.tf`, `src/yaml/copy-data.yaml`), read 2026-12-02 | the public bucket and its `thelook_ecommerce` prefix |
-| [`goccy/bigquery-emulator`](https://github.com/goccy/bigquery-emulator) 0.8.1, [`fsouza/fake-gcs-server`](https://github.com/fsouza/fake-gcs-server) 1.56.1 | the two emulators |
+| [`goccy/bigquery-emulator`](https://github.com/goccy/bigquery-emulator) 0.8.1, [`fsouza/fake-gcs-server`](https://github.com/fsouza/fake-gcs-server) 1.56.1 | the emulators (the BigQuery one runs twice: the work instance and the run history) |
 | [`vllm-project/vllm-metal`](https://github.com/vllm-project/vllm-metal) 0.34.0 | the model server |
 
 The diagrams are inline mermaid in the repository's house classes (orange: Beam code and what it generates; blue: stores; purple: the model; green: CPU tooling).
