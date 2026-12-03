@@ -41,7 +41,8 @@ A sample is a small share of the source, so its counts say little more.
 The integer columns of ADR 0026 keep their own scrub; this covers what it
 leaves out: every category, and numbers that are not whole.
 
-Design: docs/DESIGN.md §5 Fidelity (ADR 0026, 0048).
+Design: docs/DESIGN.md §5 Fidelity
+(ADR 0026, 0048).
 """
 
 # Heavy or optional dependencies are imported lazily, where they are used.

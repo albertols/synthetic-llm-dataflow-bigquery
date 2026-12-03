@@ -33,7 +33,8 @@ from the one self-hosted model at a low temperature, their candidates
 pooled. The engine owns the client and the persistence; nothing here calls
 a model or knows an engine.
 
-Design: docs/DESIGN.md §5 Fidelity (ADR 0048).
+Design: docs/DESIGN.md §2 Engines
+(ADR 0013).
 """
 
 from __future__ import annotations
