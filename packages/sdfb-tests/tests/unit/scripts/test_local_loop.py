@@ -1207,3 +1207,109 @@ def test_a_step_that_fails_stops_the_loop_with_its_last_lines(
     ], tmp_path / "launch.log", peaks)
   assert "no such table" in capsys.readouterr().err
   assert not peaks
+
+
+# --- what `--fresh` seeds -----------------------------------------------------
+
+
+@pytest.mark.parametrize("dataset, table, rows, users, seeded", [
+    ("nyc_taxi", "trips", None, None, ["--scenario", "trips"]),
+    ("nyc_taxi", "trips", 250_000, None,
+     ["--scenario", "trips", "--rows", "250000"]),
+    ("thelook_ecommerce", "order_items", None, 0,
+     ["--public", "--users", "0", "--replace"]),
+    ("thelook_ecommerce", "order_items", None, None, None),
+    ("synthetic_source", "customers", None, None, None),
+])
+def test_a_fresh_run_seeds_the_source_it_is_about_to_read(
+    loop, tmp_path, monkeypatch, dataset, table, rows, users, seeded):
+  """A reset brings back the fixtures and the default public subset. A skew
+    scenario is added (at the size asked for), and the public tables are
+    reloaded only when a size is asked of them."""
+  steps = []
+
+  def step(name, argv, log, peaks=None):
+    del log, peaks
+    steps.append((name, list(argv)))
+    return 1.0
+
+  monkeypatch.setattr(loop, "_step", step)
+  seconds = loop.fresh_stack(
+      dataset, table, tmp_path / "reset.log", rows, users=users)
+  assert steps[0] == ("reset", [str(loop.STACK), "reset"])
+  if seeded is None:
+    assert len(steps) == 1 and set(seconds) == {"reset"}
+    return
+  (_, argv) = steps[1]
+  assert argv[1].endswith("seed_emulators.py") and argv[2:] == seeded
+  assert set(seconds) == {"reset", "seed"}
+
+
+def test_the_emulators_peak_starts_again_after_a_reset(loop):
+  """A run that resets the emulator must not count what the run before it
+    left there, nor a sample that was on its way when the reset ended."""
+  memory = loop.MemoryPeak()
+  memory.note(1_600.4, epoch=0)
+  assert memory.peak == 1_600
+  memory.restart()
+  assert memory.peak is None
+  memory.note(1_700.0, epoch=0)  # sampled before the reset, arrived after
+  assert memory.peak is None
+  memory.note(410.2, epoch=1)
+  memory.note(None, epoch=1)
+  memory.note(380.0, epoch=1)
+  assert memory.peak == 410
+
+
+def test_a_fresh_run_says_when_the_emulators_are_new(loop, tmp_path,
+                                                     monkeypatch):
+  order = []
+  monkeypatch.setattr(
+      loop,
+      "_step",
+      lambda name, argv, log, peaks=None: order.append(name) or 1.0)
+  loop.fresh_stack(
+      "nyc_taxi",
+      "trips",
+      tmp_path / "reset.log",
+      after_reset=lambda: order.append("counting from here"))
+  assert order == ["reset", "counting from here", "seed"]
+
+
+def test_each_rule_and_the_largest_partition_are_readings_of_their_own(
+    loop, board):
+  """A sweep keeps a mean and a spread per reading, and `compare` a verdict:
+    a change that mends one rule has to show as that rule's line, not only
+    as the worst of them."""
+  trips = json.loads(json.dumps(board))
+  table = trips["tables"]["trips"]
+  table["rules"] = [{
+      "kind": "ordered",
+      "columns": ["starts", "ends"],
+      "detail": "",
+      "source_support": 0.999,
+      "violations": 0.41,
+  }, {
+      "kind": "null block",
+      "columns": ["a", "b"],
+      "detail": "2 columns",
+      "source_support": 1.0,
+      "violations": 0.0,
+  }]
+  table["partition"] = {
+      "column": "at",
+      "partitions_source": 3,
+      "partitions_synthetic": 3,
+      "top_share_source": 0.4,
+      "top_share_synthetic": 0.03,
+      "share_tvd": 0.7,
+  }
+  table["whole"] = {"partition": {"share_tvd": 0.25}}
+  flat = loop._flat(trips)
+  assert flat["trips · rule broken · ordered: starts, ends"] == 0.41
+  assert flat["trips · rule broken · null block (2 columns): a, b"] == 0.0
+  assert flat["trips · largest partition's share"] == 0.03
+  assert flat["trips · partition share distance"] == 0.7
+  assert flat["trips · partition share distance, whole tables"] == 0.25
+  assert flat["trips · rules broken (of 2)"] == 1
+  assert flat["trips · worst rule violation"] == 0.41

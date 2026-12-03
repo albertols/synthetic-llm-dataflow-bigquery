@@ -316,6 +316,19 @@ def test_the_listing_says_what_ran_on_which_code_and_what_it_cost(
   assert "413" in cells  # rows per second, rounded
 
 
+def test_the_history_is_read_by_table_engine_or_code_version(history, tmp_path):
+  """`loop.py history --version feat-x` is how a branch's runs are read
+    apart from another's: the version names the branch and the commit."""
+  _entry(history, tmp_path)
+  found = history.entries(tmp_path / "ledger")
+  assert history.matching(found) == found
+  assert history.matching(found, engine="b1_rag", version="feat-x") == found
+  assert history.matching(found, version="abc1234") == found
+  assert not history.matching(found, version="feat-y")
+  assert not history.matching(found, engine="b2_library")
+  assert not history.matching(found, table="orders")
+
+
 def test_the_ledger_and_the_host_are_read_when_they_are_used(
     history, tmp_path, monkeypatch):
   """Regression: both were bound when the module was imported, so a caller

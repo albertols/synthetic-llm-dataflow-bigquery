@@ -153,6 +153,54 @@ What live mode guarantees:
 Without `GCP_PROJECT`, startup stops with
 `GCP_PROJECT: GCP_PROJECT is required when DATA_SOURCE=bigquery`.
 
+## Quickstart: the local run history (a BigQuery emulator)
+
+On a Mac with the local stack
+([`docs/LOCAL_STACK.md`](../docs/LOCAL_STACK.md) §8), every run of the inner
+loop is kept with the generation it scored, in a BigQuery emulator that is
+never reset. The GUI reads it like a project:
+
+```bash
+scripts/local/stack.sh up     # from the repository root: the emulators, the run history
+scripts/local/stack.sh gui    # npm ci if needed, builds the SPA, starts the BFF on :8787
+scripts/local/stack.sh gui --dev   # the same with hot reload, on :5173
+```
+
+which is `DATA_SOURCE=bigquery GCP_PROJECT=sdfb-local
+BQ_EMULATOR_HOST=http://127.0.0.1:9051 npm start`.
+
+```mermaid
+flowchart LR
+  classDef cpu   fill:#1baf7a,color:#fff,stroke:#127a55
+  classDef store fill:#2a78d6,color:#fff,stroke:#1d5599
+  L["⚙️ loop.py run<br/>sweep"]:::cpu --> G[("📄 ledger<br/>runs/local_history")]:::store
+  G -- "publish" --> H[("🗄️ run history<br/>127.0.0.1:9051")]:::store
+  H -- "named queries" --> B["⚙️ BFF<br/>BQ_EMULATOR_HOST"]:::cpu
+  B --> S["⚙️ SPA<br/>list, run, compare"]:::cpu
+```
+
+What is the same as live mode: the named queries, the read-only assertion,
+the dry run before each query, the contract validation of every answer. What
+differs, and only when `BQ_EMULATOR_HOST` is set:
+
+- **No credentials.** The client is built with a pass-through auth client and
+  the emulator's endpoint. The address must be loopback `http://host:port`, or
+  startup stops: an endpoint that is sent no credentials must never be one a
+  real project's data could be behind.
+- **Parameters are written into the SQL as typed literals.** This emulator
+  does not implement typed query parameters (a NULL loses its type, an array
+  is always of strings). Each value is rendered from its declared type
+  (`CAST(NULL AS STRING)`, `ARRAY<INT64>[1, 2]`, a JSON-escaped string) by
+  `inlineParams` in
+  [`apps/server/src/providers/bigquery.ts`](apps/server/src/providers/bigquery.ts).
+  Against BigQuery the query and its parameters are sent as before.
+
+The evaluations listed are the loop's runs: filter by generator version (it
+names the branch and commit), by configuration digest or by engine; open one
+for its generation record; compare 2 to 12 for the configuration keys that
+differ. A run view's "Params from `validation_runs`" and a verified reference
+panel say the evaluation is tied to the launch that made the rows.
+
 ## Environment variables
 
 Read and validated at startup by

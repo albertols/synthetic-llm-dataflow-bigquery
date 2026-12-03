@@ -328,6 +328,24 @@ def _short(version: str | None) -> str:
   return version.split("-", 1)[1] if "-" in version else version
 
 
+def matching(found: list[Entry],
+             table: str | None = None,
+             engine: str | None = None,
+             version: str | None = None) -> list[Entry]:
+  """The entries of one table, one engine, or whose `generator_version`
+    contains `version` (a branch name, a commit); None leaves a filter
+    out."""
+
+  def kept(item: Entry) -> bool:
+    facts = item.facts()
+    return ((table is None or facts.get("table") == table) and
+            (engine is None or facts.get("engine") == engine) and
+            (version is None or
+             version in str(facts.get("generator_version") or "")))
+
+  return [item for item in found if kept(item)]
+
+
 def listing(found: list[Entry]) -> str:
   """One line per entry: what ran, on which code and configuration, and
     what it scored and cost."""

@@ -367,8 +367,8 @@ def main(argv: list[str] | None = None) -> int:
       "--users",
       type=int,
       default=public_data.DEFAULT_USERS,
-      help="users in the thelook_ecommerce subset; 0 loads every row, which "
-      "needs a larger VM than the default 2 GB (default: %(default)s)")
+      help="users in the thelook_ecommerce subset; 0 loads every row "
+      "(926,398 over the six tables) (default: %(default)s)")
   parser.add_argument(
       "--replace",
       action="store_true",

@@ -416,7 +416,7 @@ flowchart LR
 - **An evaluation is published only with the generation it scored.** An entry whose evaluation does not name its launch's runs stays in the ledger and is refused, with the reason (`stack.sh history check <RUN>`). `loop.py eval` on rows that were already landed is such a run unless it is given `--run_id`.
 
 ```bash
-uv run python scripts/local/loop.py history [--table T] [--engine E] [--last N]
+uv run python scripts/local/loop.py history [--table T] [--engine E] [--version BRANCH_OR_COMMIT] [--last N]
 scripts/local/stack.sh gui            # http://127.0.0.1:8787: list, run view, compare
 scripts/local/stack.sh history check <RUN>
 ```
@@ -455,14 +455,23 @@ The evaluator's offline mode holds both sides in memory, and the emulator keeps 
 - each side goes to the evaluator as a uniform sample of that many rows. The source's is the first rows in the launch's own row-hash order, so the reference sample and its holdout are still its first rows; the evaluation says it was sampled, with the tables' true counts and the rate;
 - the partition spread is counted over both whole tables by SQL, and printed beside the sample's readings.
 
-A relational launch is never sampled: rows sampled table by table would lose the parents their children point at.
+A relational launch is never sampled: rows sampled table by table would lose the parents their children point at. Its tables go to the evaluator whole, so its size is bounded by the evaluator's memory and not by the emulator.
 
 ```bash
 uv run python scripts/local/loop.py run --table trips --source_dataset nyc_taxi --fresh \
-    --source_rows 250000 --num_rows 100000 -- --client_type=fake
+    --source_rows 1200000 --num_rows 1000000 -- --client_type=fake     # every public trip, a million generated
+uv run python scripts/local/loop.py run --table order_items --source_dataset thelook_ecommerce \
+    --relationships config/relationships/gcp_public_fk_example.yaml --fresh \
+    --users 20000 --num_rows 20000 -- --client_type=fake              # the public tables at 20,000 users
 ```
 
-What the emulator carries, measured, is in §12.
+| Flag | With `--fresh`, on | Does |
+|---|---|---|
+| `--source_rows N` | a skew scenario (`nyc_taxi`) | rebuilds the scenario at `N` rows, up to every trip in the two public files |
+| `--users N` | the public tables (`thelook_ecommerce`) | reloads the referentially closed subset at `N` users; 0 is every row |
+| `--eval_rows N` | any single table | the evaluation sample per side (0: always whole) |
+
+Each run's scoreboard and ledger entry record the seconds of every step, the emulator's peak memory and the peak memory of the pipeline's and the evaluator's processes. What the emulators carry, rung by rung, and why a million rows needed loads in parts, is in [the scale write-up](designs/2026-12-03-local-loop-at-scale.md); the headline numbers are in §12.
 
 ## 9. Tests
 

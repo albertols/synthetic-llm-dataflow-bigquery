@@ -93,7 +93,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -545,23 +545,33 @@ def _step(name: str,
   return seconds
 
 
-def fresh_stack(source_dataset: str,
-                table: str,
-                log: Path,
-                source_rows: int | None = None,
-                peaks: dict[str, int] | None = None) -> dict[str, float]:
-  """Reset the emulators and seed them again, with `table` when it is a
-    skew scenario (the fixtures and the public tables come back on their
-    own), at `source_rows` rows when given. The run history is not reset.
-    Returns each step's seconds."""
-  seconds = {"reset": _step("reset", [str(STACK), "reset"], log)}
+def fresh_stack(
+    source_dataset: str,
+    table: str,
+    log: Path,
+    source_rows: int | None = None,
+    peaks: dict[str, int] | None = None,
+    users: int | None = None,
+    after_reset: Callable[[], None] | None = None) -> dict[str, float]:
+  """Reset the emulators and seed them again. The fixtures and the default
+    subset of the public tables come back on their own; this adds `table`
+    when it is a skew scenario (at `source_rows` rows when given), or
+    reloads the public tables at `users` users when that is asked of them
+    (0: every row). The run history is not reset. `after_reset` is called
+    once the emulators are new. Returns each step's seconds."""
+  seconds = {"reset": _step("reset", [str(STACK), "reset"], log, peaks)}
+  if after_reset is not None:
+    after_reset()
+  seed = [sys.executable, str(REPO / "scripts" / "local" / "seed_emulators.py")]
   if source_dataset == seed_emulators.skew_scenarios.SOURCE_DATASET:
     size = ["--rows", str(source_rows)] if source_rows else []
-    seconds["seed"] = _step("seed", [
-        sys.executable,
-        str(REPO / "scripts" / "local" / "seed_emulators.py"), "--scenario",
-        table, *size
-    ], log.with_name("seed.log"), peaks)
+    seed += ["--scenario", table, *size]
+  elif (source_dataset == seed_emulators.PUBLIC_SOURCE_DATASET and
+        users is not None):
+    seed += ["--public", "--users", str(users), "--replace"]
+  else:
+    return seconds
+  seconds["seed"] = _step("seed", seed, log.with_name("seed.log"), peaks)
   return seconds
 
 
@@ -570,14 +580,29 @@ class MemoryPeak:
 
     `docker stats` is sampled every two seconds on a thread; `peak` is None
     when Docker never answered (another runtime, or no container by that
-    name).
+    name). `restart` forgets what was seen so far: a run that resets the
+    emulator first must not count what the previous run left in it.
     """
 
   def __init__(self, container: str = EMULATOR_CONTAINER) -> None:
     self._container = container
     self._stop = threading.Event()
     self._thread = threading.Thread(target=self._watch, daemon=True)
+    self._lock = threading.Lock()
+    self._epoch = 0
     self.peak: int | None = None
+
+  def restart(self) -> None:
+    """Start the peak again; a sample already on its way is dropped."""
+    with self._lock:
+      self._epoch += 1
+      self.peak = None
+
+  def note(self, used: float | None, epoch: int) -> None:
+    """Count one sample taken during `epoch`."""
+    with self._lock:
+      if used is not None and epoch == self._epoch:
+        self.peak = max(self.peak or 0, round(used))
 
   @staticmethod
   def parse(usage: str) -> float | None:
@@ -589,6 +614,7 @@ class MemoryPeak:
 
   def _watch(self) -> None:
     while not self._stop.is_set():
+      epoch = self._epoch
       try:
         done = subprocess.run([
             "docker", "stats", "--no-stream", "--format", "{{.MemUsage}}",
@@ -601,8 +627,7 @@ class MemoryPeak:
         used = self.parse(done.stdout)
       except (OSError, subprocess.SubprocessError):
         used = None
-      if used is not None:
-        self.peak = max(self.peak or 0, round(used))
+      self.note(used, epoch)
       self._stop.wait(MEMORY_POLL_S)
 
   def __enter__(self) -> MemoryPeak:
@@ -872,6 +897,17 @@ def _flat(board: Mapping[str, Any]) -> dict[str, Any]:
     if "partition" in table:
       flat[f"{name} · partition share distance"] = table["partition"][
           "share_tvd"]
+      flat[f"{name} · largest partition's share"] = table["partition"][
+          "top_share_synthetic"]
+    whole = (table.get("whole") or {}).get("partition")
+    if whole:
+      flat[f"{name} · partition share distance, whole tables"] = whole[
+          "share_tvd"]
+    # Each rule on its own line: an engine change is usually about one.
+    for rule in table["rules"]:
+      detail = f" ({rule['detail']})" if rule["detail"] else ""
+      flat[f"{name} · rule broken · {rule['kind']}{detail}: "
+           f"{', '.join(rule['columns'])}"] = rule["violations"]
     broken = [r["violations"] for r in table["rules"] if r["violations"]]
     flat[f"{name} · rules broken (of {len(table['rules'])})"] = len(broken)
     flat[f"{name} · worst rule violation"] = max(broken, default=0.0)
@@ -1020,7 +1056,7 @@ def run_once(args: argparse.Namespace,
       if args.fresh:
         seconds.update(
             fresh_stack(args.source_dataset, args.table, run_dir / "reset.log",
-                        args.source_rows, peaks))
+                        args.source_rows, peaks, args.users, memory.restart))
       seconds["launch"] = _step("launch", launch_argv(args, run_id,
                                                       passthrough),
                                 run_dir / "launch.log", peaks)
@@ -1173,11 +1209,8 @@ def cmd_baseline(args: argparse.Namespace) -> int:
 
 
 def cmd_history(args: argparse.Namespace) -> int:
-  found = [
-      entry for entry in history.entries()
-      if (args.table is None or entry.facts().get("table") == args.table) and
-      (args.engine is None or entry.facts().get("engine") == args.engine)
-  ][-args.last:]
+  found = history.matching(history.entries(), args.table, args.engine,
+                           args.version)[-args.last:]
   print(history.listing(found) if found else "no runs in the ledger yet")
   return 0
 
@@ -1245,6 +1278,11 @@ def parse_args(argv: list[str]) -> tuple[argparse.Namespace, list[str]]:
         type=int,
         help="with --fresh, seed the skew scenario at this many rows instead "
         "of its own count (up to every trip in the public files)")
+    sub.add_argument(
+        "--users",
+        type=int,
+        help="with --fresh on thelook_ecommerce, reload the public tables at "
+        "this many users instead of the default subset (0: every row)")
     if name == "run":
       sub.add_argument(
           "--against",
@@ -1279,6 +1317,10 @@ def parse_args(argv: list[str]) -> tuple[argparse.Namespace, list[str]]:
       "history", help="the ledger: what ran, on which code, what it scored")
   past.add_argument("--table")
   past.add_argument("--engine")
+  past.add_argument(
+      "--version",
+      help="only the runs whose generator_version contains this: a branch "
+      "name, a commit")
   past.add_argument("--last", type=int, default=30)
   args = parser.parse_args(argv)
   if args.command in ("run", "eval", "sweep") and args.landing_dataset is None:
