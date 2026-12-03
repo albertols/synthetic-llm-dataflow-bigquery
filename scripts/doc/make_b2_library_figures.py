@@ -455,7 +455,8 @@ def sdgx_table() -> str:
           f"{run.cramers[1]} | {run.cramers[2]} | {block} | "
           f"{run.ordered:.1%} | {run.month:.1%} | "
           f"{FAILING_CELLS[backend][position]} | {run.auc:.4f} |")
-  fits = ", ".join(f"`{b}` {FIT_SECONDS[b]:.1f} s" for b in FIT_SECONDS)
+  fits = ", ".join(f"`{backend}` {seconds:.1f} s"
+                   for backend, seconds in FIT_SECONDS.items())
   hot = [run_of(b, "trips_hot_days").top_partition for b in BACKENDS]
   shares = ", ".join(
       f"`{b}` {landed:.1%}" for b, (landed,

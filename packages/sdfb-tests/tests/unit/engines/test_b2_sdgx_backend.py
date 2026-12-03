@@ -22,6 +22,9 @@ Two layers of tests:
 * with ``sdgx`` itself, when the ``library`` extra is installed (it is not
   in the default CI environment): both models fit on Python 3.14 beside
   numpy 2 and pandas 3, on the CPU, with nothing written to disk.
+
+Design: docs/DESIGN.md §2 Engines
+(ADR 0049).
 """
 
 # Test module: pytest fixtures and white-box access are intentional.

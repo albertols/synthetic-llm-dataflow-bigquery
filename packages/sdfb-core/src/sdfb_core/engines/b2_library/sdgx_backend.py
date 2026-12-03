@@ -45,7 +45,8 @@ model emits reaches a row.
 ``sdgx`` is imported in :meth:`SdgxBackend.fit` only: it pulls torch, and
 this module must import with ``sdfb-core``'s base dependencies alone.
 
-Design: docs/DESIGN.md §5 Fidelity (ADR 0013, 0049).
+Design: docs/DESIGN.md §2 Engines
+(ADR 0049).
 """
 
 # Heavy or optional dependencies are imported lazily, where they are used.
