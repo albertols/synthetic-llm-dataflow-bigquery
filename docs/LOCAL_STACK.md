@@ -431,14 +431,19 @@ One run is one seed, and two seeds do not score the same. A difference between t
 
 ```bash
 uv run python scripts/local/loop.py sweep --table trips --source_dataset nyc_taxi \
-    --seeds 5 --fresh --label baseline -- --client_type=fake     # seeds 1..5, one run each
+    --seeds 5 --fresh --label baseline -- --client_type=fake     # five seeds, one run each
 uv run python scripts/local/loop.py baseline set <SWEEP>         # the reference for (trips, b1_rag)
+uv run python scripts/local/loop.py sweep --table trips --source_dataset nyc_taxi \
+    --seeds 5 --fresh --label change --config <FILE> --against baseline -- --client_type=fake
+                                                                 # a change, over five seeds: what moved
 uv run python scripts/local/loop.py run --table trips --source_dataset nyc_taxi \
-    --fresh --against baseline -- --client_type=fake             # what moved against it
+    --fresh --against baseline -- --client_type=fake             # one run against it: a wider margin
 uv run python scripts/local/loop.py compare <SWEEP_A> <SWEEP_B> [--moved]
 ```
 
-A sweep keeps a mean and a sample standard deviation per reading (`runs/local_loop/_sweeps/<SWEEP>/sweep.json`). `compare` takes runs or sweeps and gives each reading a verdict:
+A sweep keeps a mean and a sample standard deviation per reading (`runs/local_loop/_sweeps/<SWEEP>/sweep.json`).
+
+**Its seeds are far apart, on purpose.** With an explicit seed the pipeline draws batch `b` from `seed + b`, so `--seed 2` lands the rows of `--seed 1` shifted by one batch: measured, 4,976 of 5,000 rows the same. A sweep over 1, 2, 3 would report a spread a tenth of the real one and call every difference real. The sweep's seeds are 1,000,003 apart (`--first_seed` moves the first), more than any launch here has batches. If you pick seeds by hand for an A/B pair, pick them as far apart. `compare` takes runs or sweeps and gives each reading a verdict:
 
 | Verdict | When |
 |---|---|

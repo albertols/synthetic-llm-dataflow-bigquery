@@ -1148,18 +1148,26 @@ def cmd_compare(a: str, b: str, moved_only: bool = False) -> int:
   return 0
 
 
+def against(args: argparse.Namespace) -> str | None:
+  """What `--against` names: a run, a sweep, or with `baseline` the
+    baseline of this table and engine. None when it was not given."""
+  name = getattr(args, "against", None)
+  if name != "baseline":
+    return name
+  key = sweeps.baseline_key(args.table, args.engine)
+  name = sweeps.baselines(RUNS).get(key, "")
+  if not name:
+    raise SystemExit(f"no baseline for {key}: `loop.py baseline set "
+                     "<SWEEP>` names one")
+  return name
+
+
 def cmd_run(args: argparse.Namespace, passthrough: Sequence[str]) -> int:
+  reference = against(args)  # before the launch: a wrong name costs nothing
   board = run_once(args, passthrough)
-  if args.command == "run" and args.against:
-    name = args.against
-    if name == "baseline":
-      key = sweeps.baseline_key(args.table, args.engine)
-      name = sweeps.baselines(RUNS).get(key, "")
-      if not name:
-        raise SystemExit(f"no baseline for {key}: `loop.py baseline set "
-                         "<SWEEP>` names one")
+  if reference:
     print()
-    cmd_compare(name, board["run"], moved_only=True)
+    cmd_compare(reference, board["run"], moved_only=True)
   return 0
 
 
@@ -1175,6 +1183,7 @@ def cmd_sweep(args: argparse.Namespace, passthrough: Sequence[str]) -> int:
   if _flag(passthrough, "seed") is not None:
     raise SystemExit("a sweep sets --seed itself: drop it from the flags "
                      "after `--` (--first_seed chooses where it starts)")
+  reference = against(args)
   stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
   label = f"-{args.label}" if args.label else ""
   name = f"{stamp}-{args.table}-{args.engine}{label}"
@@ -1204,6 +1213,9 @@ def cmd_sweep(args: argparse.Namespace, passthrough: Sequence[str]) -> int:
     spread = "-" if cell["sd"] is None else f"{cell['sd']:.4g}"
     print(f"{reading.ljust(width)}  mean {cell['mean']:<10.4g} sd {spread}")
   print(f"written to {_shown(path)}")
+  if reference:
+    print()
+    cmd_compare(reference, name, moved_only=True)
   return 0
 
 
@@ -1296,12 +1308,11 @@ def parse_args(argv: list[str]) -> tuple[argparse.Namespace, list[str]]:
         type=int,
         help="with --fresh on thelook_ecommerce, reload the public tables at "
         "this many users instead of the default subset (0: every row)")
-    if name == "run":
-      sub.add_argument(
-          "--against",
-          help="compare the run with a sweep or run of that name when it "
-          "is done; `baseline` is the baseline of its table and engine")
-    else:
+    sub.add_argument(
+        "--against",
+        help="when it is done, compare it with the sweep or run of that "
+        "name; `baseline` is the baseline of its table and engine")
+    if name == "sweep":
       sub.add_argument(
           "--seeds",
           type=int,

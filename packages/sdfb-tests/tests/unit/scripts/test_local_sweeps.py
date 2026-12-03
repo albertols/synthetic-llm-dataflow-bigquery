@@ -156,7 +156,7 @@ def test_the_level_is_for_the_comparison_as_a_whole(sweeps):
   assert all(row["margin"] > alone["margin"] for row in together)
   # The margin of one reading among thirty is the margin at 5 % / 30.
   assert together[0]["margin"] == pytest.approx(
-      sweeps._margin(a[key], b[key], 0.05 / 30))
+      sweeps.margin(a[key], b[key], 0.05 / 30))
 
 
 def test_two_sweeps_of_unchanged_code_are_rarely_told_apart(sweeps):
@@ -178,7 +178,7 @@ def test_two_sweeps_of_unchanged_code_are_rarely_told_apart(sweeps):
         row["verdict"] == sweeps.MOVED for row in sweeps.compare(a, b))
     each += any(
         abs(b[name]["mean"] -
-            a[name]["mean"]) > sweeps._margin(a[name], b[name]) for name in a)
+            a[name]["mean"]) > sweeps.margin(a[name], b[name]) for name in a)
   assert accused / 300 < 0.08
   assert each / 300 > 0.5
 

@@ -161,9 +161,9 @@ def _variance(side: Mapping[str, Any]) -> float | None:
   return float(side["sd"]**2)
 
 
-def _margin(a: Mapping[str, Any],
-            b: Mapping[str, Any],
-            alpha: float = 1 - LEVEL) -> float | None:
+def margin(a: Mapping[str, Any],
+           b: Mapping[str, Any],
+           alpha: float = 1 - LEVEL) -> float | None:
   """What |mean(b) - mean(a)| must exceed to be more than seed noise at
     level `alpha`; None when neither side has a spread."""
   var_a, var_b = _variance(a), _variance(b)
@@ -196,7 +196,7 @@ def compare(a: Mapping[str, Mapping[str, Any]],
     """
   both = [
       name for name in sorted(set(a) | set(b))
-      if name in a and name in b and _margin(a[name], b[name]) is not None
+      if name in a and name in b and margin(a[name], b[name]) is not None
   ]
   alpha = (1 - level) / max(len(both), 1)
   rows = []
@@ -212,7 +212,7 @@ def compare(a: Mapping[str, Mapping[str, Any]],
     }
     if left is not None and right is not None:
       row["delta"] = right["mean"] - left["mean"]
-      row["margin"] = _margin(left, right, alpha)
+      row["margin"] = margin(left, right, alpha)
       if row["margin"] is not None:
         row["verdict"] = (
             MOVED if abs(row["delta"]) > max(row["margin"], _EQUAL) else WITHIN)

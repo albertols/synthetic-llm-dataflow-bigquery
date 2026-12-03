@@ -41,7 +41,9 @@ import datetime
 import decimal
 import importlib
 import json
+import re
 import sys
+import time
 from pathlib import Path
 
 import numpy as np
@@ -1039,6 +1041,64 @@ def test_a_sweeps_seeds_do_not_replay_each_others_batches(loop):
       for mine in drawn)
 
 
+def _fake_runs(loop, monkeypatch, value):
+  """`run_once` replaced by a scoreboard with one reading, `value` of the
+    run's ordinal; returns the list of runs made."""
+  made = []
+
+  def run_once(args, passthrough, sweep=None):
+    del args, sweep
+    made.append(list(passthrough))
+    return {
+        "run": f"run-{len(made)}",
+        "dependence": {},
+        "tables": {
+            "trips": {
+                "structure": {
+                    "table.detection_auc": {
+                        "value": value(len(made))
+                    }
+                },
+                "privacy": {},
+                "rules": [],
+                "columns": {},
+            }
+        },
+    }
+
+  monkeypatch.setattr(loop, "run_once", run_once)
+  return made
+
+
+def test_a_sweep_can_be_judged_against_the_baseline_when_it_ends(
+    loop, tmp_path, monkeypatch, capsys):
+  """`sweep --against baseline`: the engine change's sweep, then what moved
+    against the reference of its table and engine, in one command."""
+  monkeypatch.setattr(loop, "RUNS", tmp_path)
+  sweep = [
+      "sweep", "--table", "trips", "--source_dataset", "nyc_taxi", "--seeds",
+      "3"
+  ]
+  # No baseline yet: said before a single launch is paid for.
+  made = _fake_runs(loop, monkeypatch, lambda n: 0.99 + n / 1000)
+  with pytest.raises(SystemExit, match="no baseline for trips/b1_rag"):
+    loop.main([*sweep, "--against", "baseline"])
+  assert not made
+  assert loop.main([*sweep, "--label", "base"]) == 0
+  (base,) = loop.sweeps.names(tmp_path)
+  assert loop.main(["baseline", "set", base]) == 0
+  capsys.readouterr()
+  # The change: the reading drops far below the baseline's spread.
+  _fake_runs(loop, monkeypatch, lambda n: 0.60 + n / 1000)
+  time.sleep(1.1)  # a sweep is named by the second it starts in
+  assert loop.main([*sweep, "--label", "change", "--against", "baseline"]) == 0
+  out = capsys.readouterr().out
+  assert f"A = sweep {base} (3 seeds)" in out
+  # One reading changed; the counts that are 0 on both sides did not.
+  assert re.search(r"1 of \d+ readings moved", out)
+  assert re.search(r"trips · table\.detection_auc .* moved", out)
+
+
 def test_a_sweep_sets_the_seed_itself(loop):
   with pytest.raises(SystemExit, match="sets --seed itself"):
     loop.main(["sweep", "--table", "trips", "--", "--seed=3"])
@@ -1213,7 +1273,9 @@ def test_a_step_notes_its_seconds_and_its_peak_memory(loop, tmp_path, capsys):
                        tmp_path / "launch.log", peaks)
   assert seconds > 0
   assert peaks["launch"] > 0
-  assert (tmp_path / "launch.log").read_text().strip() == "rows landed"
+  # The last line: in a process that has gRPC loaded, the forked child may
+  # write a few lines of its own before it becomes the step.
+  assert (tmp_path / "launch.log").read_text().splitlines()[-1] == "rows landed"
   assert "launch: " in capsys.readouterr().out
 
 
