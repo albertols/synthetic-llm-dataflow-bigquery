@@ -93,6 +93,8 @@ def shims(monkeypatch):
     monkeypatch.setattr(retry, "_timeout", retry._timeout)
   monkeypatch.setattr(bigquery.Client, "load_table_from_json",
                       bigquery.Client.load_table_from_json)
+  monkeypatch.setattr(bigquery_tools.BigQueryWrapper, "_insert_load_job",
+                      bigquery_tools.BigQueryWrapper._insert_load_job)
   return module
 
 
@@ -231,11 +233,201 @@ def test_launcher_refuses_a_runner_the_shims_cannot_reach(flag):
     run_local.build_argv(args, passthrough)
 
 
+@pytest.mark.parametrize("flag", [
+    "--direct_num_workers=4",
+    "--direct_num_workers=0",
+    "--direct_running_mode=multi_threading",
+    "--direct_running_mode=multi_processing",
+])
+def test_launcher_refuses_more_than_one_worker(flag):
+  """Measured: with four threads Beam's in-process runner fails on this
+    pipeline (`Invalid PaneInfoEncoding`) after taking 11 GiB, on both
+    engines; other processes would not see the shims at all. One line
+    before the launch is better than that."""
+  run_local = _load("run_local")
+  args, passthrough = run_local.parse_args(["--table", "customers", "--", flag])
+  with pytest.raises(run_local.RunnerRefusedError, match="one worker"):
+    run_local.build_argv(args, passthrough)
+
+
+def test_launcher_accepts_the_one_worker_it_runs_with():
+  run_local = _load("run_local")
+  flags = ["--direct_num_workers=1", "--direct_running_mode=in_memory"]
+  args, passthrough = run_local.parse_args(
+      ["--table", "customers", "--", *flags])
+  assert run_local.build_argv(args, passthrough)[-2:] == flags
+
+
+def test_lines_are_regrouped_into_parts_that_end_on_a_line(shims):
+  lines = [b"aaaa\n", b"bb\n", b"cccccc\n", b"d"]
+  assert list(shims.load_parts(lines,
+                               6)) == [b"aaaa\nbb\n", b"cccccc\n", b"d\n"]
+  assert list(shims.load_parts(lines, 1_000)) == [b"aaaa\nbb\ncccccc\nd\n"]
+  assert not list(shims.load_parts([], 6))
+
+
+@pytest.fixture
+def beam_loads(shims, monkeypatch):
+  """The shims installed over a bucket held in memory and a Beam load job
+    that only records: `(shims, objects, record)`. `objects` are the staged
+    inputs by path; `record` holds the jobs submitted, what was uploaded for
+    them, and what was deleted and waited for."""
+  objects: dict[str, bytes] = {}
+  record = {"jobs": [], "uploaded": {}, "deleted": [], "waited": []}
+
+  class _Blob:
+    """One object: a staged input when it has data, a part otherwise."""
+
+    def __init__(self, name, data=None):
+      self.name, self._data = name, data
+
+    @property
+    def size(self):
+      return len(self._data)
+
+    def download_to_filename(self, path):
+      Path(path).write_bytes(self._data)
+
+    def upload_from_string(self, data, content_type):
+      assert content_type == "application/json"
+      record["uploaded"][self.name] = data
+
+    def delete(self):
+      record["deleted"].append(self.name)
+
+  class _Bucket:
+    """The staged inputs, and a place for the parts."""
+
+    def get_blob(self, path):
+      return _Blob(path, objects[path]) if path in objects else None
+
+    def blob(self, name):
+      return _Blob(name)
+
+  class _Storage:
+
+    def __init__(self, project=None):
+      del project
+
+    def bucket(self, name):
+      assert name == shims.DEFAULT_BUCKET
+      return _Bucket()
+
+  def submitted(self, project_id, job_id, table_reference, **kwargs):
+    del self, project_id, table_reference
+    record["jobs"].append((job_id, kwargs))
+    return f"reference:{job_id}"
+
+  monkeypatch.setattr(storage, "Client", _Storage)
+  monkeypatch.setattr(bigquery_tools.BigQueryWrapper, "_insert_load_job",
+                      submitted)
+  monkeypatch.setattr(
+      bigquery_tools.BigQueryWrapper,
+      "wait_for_bq_job",
+      lambda self, reference, sleep_duration_sec=5: record["waited"].append(
+          reference))
+  shims.install()
+  return shims, objects, record
+
+
+def _beam_load(uris, source_format="NEWLINE_DELIMITED_JSON"):
+  wrapper = object.__new__(bigquery_tools.BigQueryWrapper)
+  return bigquery_tools.BigQueryWrapper._insert_load_job(
+      wrapper,
+      "sdfb-local",
+      "beam_job",
+      "the-table",
+      source_uris=uris,
+      schema="the-schema",
+      write_disposition="WRITE_TRUNCATE",
+      create_disposition="CREATE_IF_NEEDED",
+      source_format=source_format)
+
+
+def test_a_small_beam_load_job_is_left_as_it_is(beam_loads):
+  _, objects, record = beam_loads
+  objects["tmp/a"] = b'{"n":1}\n{"n":2}\n'
+  uris = ["gs://sdfb-local/tmp/a"]
+  assert _beam_load(uris) == "reference:beam_job"
+  ((job_id, sent),) = record["jobs"]
+  assert job_id == "beam_job" and sent["source_uris"] == uris
+  assert sent["write_disposition"] == "WRITE_TRUNCATE"
+  assert not record["uploaded"] and not record["waited"]
+
+
+def test_a_large_beam_load_job_reaches_the_emulator_in_parts(
+    beam_loads, monkeypatch):
+  """The emulator reads a load job's whole input into memory, and a
+    million landed rows are one 500 MB object. Above the threshold the job
+    is run as parts: every row once and in order, the caller's disposition
+    on the first and appends after, the caller's job id on the last, which
+    is the job Beam waits for. Each part's object is removed after it."""
+  shims, objects, record = beam_loads
+  monkeypatch.setattr(shims, "LOAD_SPLIT_BYTES", 20)
+  monkeypatch.setattr(shims, "LOAD_PART_BYTES", 16)
+  rows = [json.dumps({"n": n}).encode() + b"\n" for n in range(10)]
+  # Two staged objects, the second without a final line end.
+  objects["tmp/a"] = b"".join(rows[:6])
+  objects["tmp/b"] = b"".join(rows[6:]).rstrip(b"\n")
+  reference = _beam_load(["gs://sdfb-local/tmp/a", "gs://sdfb-local/tmp/b"])
+  assert reference == "reference:beam_job"
+  ids = [job_id for job_id, _ in record["jobs"]]
+  assert len(ids) > 2
+  assert ids == [f"beam_job_part{n:04d}" for n in range(len(ids) - 1)
+                ] + ["beam_job"]
+  assert [sent["write_disposition"] for _, sent in record["jobs"]
+         ] == ["WRITE_TRUNCATE"] + ["WRITE_APPEND"] * (
+             len(ids) - 1)
+  payloads = []
+  for _, sent in record["jobs"]:
+    assert sent["schema"] == "the-schema"
+    assert sent["create_disposition"] == "CREATE_IF_NEEDED"
+    assert sent["source_format"] == "NEWLINE_DELIMITED_JSON"
+    (uri,) = sent["source_uris"]
+    name = uri.removeprefix(f"gs://{shims.DEFAULT_BUCKET}/")
+    assert name.startswith(f"{shims.SHIM_LOAD_PREFIX}/")
+    payloads.append(record["uploaded"][name])
+  assert b"".join(payloads) == b"".join(rows)
+  assert all(payload.endswith(b"\n") for payload in payloads)
+  assert sorted(record["deleted"]) == sorted(record["uploaded"])
+  assert record["waited"] == [f"reference:{job_id}" for job_id in ids]
+
+
+@pytest.mark.parametrize("source_format, uris", [
+    ("AVRO", ["gs://sdfb-local/tmp/a"]),
+    ("NEWLINE_DELIMITED_JSON", ["gs://sdfb-local/tmp/missing"]),
+])
+def test_a_load_job_the_shim_cannot_split_is_passed_on(beam_loads, monkeypatch,
+                                                       source_format, uris):
+  """Another format, or an input that is not in the bucket: the emulator
+    gets the job as Beam wrote it and answers for it."""
+  shims, objects, record = beam_loads
+  monkeypatch.setattr(shims, "LOAD_SPLIT_BYTES", 1)
+  objects["tmp/a"] = b'{"n":1}\n{"n":2}\n'
+  assert _beam_load(uris, source_format) == "reference:beam_job"
+  ((_, sent),) = record["jobs"]
+  assert sent["source_uris"] == uris
+  assert not record["uploaded"]
+
+
+def test_installing_twice_splits_a_load_job_once(beam_loads, monkeypatch):
+  shims, objects, record = beam_loads
+  shims.install()
+  monkeypatch.setattr(shims, "LOAD_SPLIT_BYTES", 1)
+  monkeypatch.setattr(shims, "LOAD_PART_BYTES", 1)
+  objects["tmp/a"] = b'{"n":1}\n{"n":2}\n'
+  _beam_load(["gs://sdfb-local/tmp/a"])
+  assert [job_id for job_id, _ in record["jobs"]
+         ] == ["beam_job_part0000", "beam_job"]
+
+
 def test_a_json_load_job_reads_its_rows_from_the_bucket(shims, monkeypatch):
   """The stores outside Beam's sinks load with `load_table_from_json`, an
     uploaded job the emulator never finishes; the shim keeps it a load job,
-    with the caller's schema and disposition, reading from the GCS emulator."""
-  uploaded, loads = {}, []
+    with the caller's schema and disposition, reading from the GCS emulator.
+    The staged object is the job's input only: it is gone once the job is
+    over, also when the job fails."""
+  uploaded, loads, events = {}, [], []
 
   class _Blob:
 
@@ -244,6 +436,20 @@ def test_a_json_load_job_reads_its_rows_from_the_bucket(shims, monkeypatch):
 
     def upload_from_string(self, data, content_type):
       uploaded[self.name] = (data, content_type)
+
+    def delete(self):
+      events.append("deleted")
+
+  class _Job:
+
+    def __init__(self, error=None):
+      self._error = error
+
+    def result(self):
+      events.append("finished")
+      if self._error is not None:
+        raise self._error
+      return self
 
   class _Storage:
 
@@ -255,19 +461,20 @@ def test_a_json_load_job_reads_its_rows_from_the_bucket(shims, monkeypatch):
       return type("_Bucket", (), {"blob": staticmethod(_Blob)})
 
   monkeypatch.setattr(storage, "Client", _Storage)
+  job = _Job()
   monkeypatch.setattr(
       bigquery.Client,
       "load_table_from_uri",
       lambda self, uri, destination, job_config=None: loads.append(
-          (uri, destination, job_config)) or "job")
+          (uri, destination, job_config)) or job)
   shims.install()
   given = bigquery.LoadJobConfig(
       write_disposition=bigquery.WriteDisposition.WRITE_APPEND)
   client = bigquery.Client(project=shims.DEFAULT_PROJECT)
   rows = [{"column": "a", "values": ["x", "y"]}, {"column": "b", "values": []}]
   assert client.load_table_from_json(
-      rows, "sdfb-local.synthetic_rag.freetext_pools",
-      job_config=given) == "job"
+      rows, "sdfb-local.synthetic_rag.freetext_pools", job_config=given) is job
+  assert events == ["finished", "deleted"]
   assert len(loads) == len(uploaded) == 1
   uri, destination, config = loads[0]
   name = next(iter(uploaded))
@@ -281,6 +488,14 @@ def test_a_json_load_job_reads_its_rows_from_the_bucket(shims, monkeypatch):
   assert config.source_format == "NEWLINE_DELIMITED_JSON"
   # The caller's config is left as it was given.
   assert given.source_format is None
+  # A job that fails still leaves nothing staged, and its error is the
+  # caller's to see.
+  job._error = RuntimeError("load failed")
+  events.clear()
+  with pytest.raises(RuntimeError, match="load failed"):
+    client.load_table_from_json(
+        rows, "sdfb-local.synthetic_rag.freetext_pools", job_config=given)
+  assert events == ["finished", "deleted"]
 
 
 def test_seed_provisions_every_schema_a_deployment_does():
@@ -300,7 +515,7 @@ def test_seed_provisions_every_schema_a_deployment_does():
       ("synthetic_rag", "source_table_stats"),
   } <= tables
   for _, _, path in seed.provisioned_tables():
-    assert seed._schema(json.loads(path.read_text(encoding="utf-8")))
+    assert seed.load_safe_schema(json.loads(path.read_text(encoding="utf-8")))
 
 
 def test_seed_schemas_drop_what_the_emulator_rejects():
@@ -332,14 +547,23 @@ def test_seed_schemas_drop_what_the_emulator_rejects():
 
 def test_compose_pins_its_images_and_binds_loopback_only():
   compose = yaml.safe_load((_LOCAL / "compose.yaml").read_text())
-  assert set(compose["services"]) == {"bigquery", "gcs"}
+  # The two a launch uses, and the run history's own (ADR 0047 D13).
+  assert set(compose["services"]) == {"bigquery", "gcs", "history"}
   for service in compose["services"].values():
     tag = service["image"].rsplit(":", 1)[1]
     assert tag[0].isdigit(), service["image"]
     assert all(p.startswith("127.0.0.1:") for p in service["ports"])
   # Without a limit the emulator's heap grows until the VM kills it: two
   # relational launches were enough (measured, 1.9 GiB VM).
-  assert compose["services"]["bigquery"]["environment"]["GOMEMLIMIT"]
+  for name in ("bigquery", "history"):
+    assert compose["services"][name]["environment"]["GOMEMLIMIT"]
+  # The history is the same emulator, pinned to the same release: a row
+  # published to it reads back as the work instance would read it.
+  assert compose["services"]["history"]["image"] == (
+      compose["services"]["bigquery"]["image"])
+  # Staged objects live in a volume a stop removes, not in the VM's memory.
+  assert "-backend=filesystem" in compose["services"]["gcs"]["command"]
+  assert compose["volumes"] == {"gcs-objects": None}
 
 
 @pytest.mark.parametrize("name", [
@@ -357,9 +581,8 @@ def test_local_example_configs_pin_the_environment_not_the_run(name):
   config = resolve({"run_id": "r"}, values).config
   assert config.io.dlq_table.startswith("sdfb-local.")
   assert config.io.create_if_not_exists == "true"
-  # Every store the file names is a table the seed step creates. The RAG
-  # chunks are created and left to a flag: their vectors, read back on every
-  # launch, are more than the emulator can keep.
+  # Every store the file names is a table the seed step creates, and every
+  # table the seed step creates is a store the file names.
   seed = _load("seed_emulators")
   provisioned = {
       f"sdfb-local.{dataset}.{table}"
@@ -368,10 +591,9 @@ def test_local_example_configs_pin_the_environment_not_the_run(name):
   named = {
       config.io.dlq_table, config.io.validation_runs_table,
       config.io.freetext_pools_table, config.io.source_stats_table,
-      config.io.fk_fanout_stats_table
+      config.io.fk_fanout_stats_table, config.io.rag_chunks_table
   }
-  assert config.io.rag_chunks_table == ""
-  assert named == provisioned - {"sdfb-local.synthetic_rag.rag_chunks"}
+  assert named == provisioned
 
 
 def test_only_the_fixture_config_changes_free_text():
@@ -581,4 +803,4 @@ def test_the_stack_script_parses_and_names_its_commands():
                          check=False)
   assert usage.returncode == 2
   assert usage.stderr.strip().endswith(
-      "up|status|logs|seed|reset|down|stop-vm|llm")
+      "up|status|logs|seed|reset|down|history|gui|vm|resize|stop-vm|llm")

@@ -56,7 +56,10 @@ uv run python scripts/local/run_local.py --table customers   # the pipeline, end
 uv run python scripts/local/peek.py runs                     # what landed: tables, rows, runs, keys (fk), objects
 scripts/local/stack.sh seed --scenario trips                 # a skewed, partitioned source table (public NYC taxi trips)
 uv run python scripts/local/loop.py run --table trips --source_dataset nyc_taxi --fresh   # launch, evaluate offline, one scoreboard
-uv run python scripts/local/loop.py compare <RUN_A> <RUN_B>  # an engine change is read as a pair of runs
+uv run python scripts/local/loop.py sweep --table trips --source_dataset nyc_taxi --seeds 5 --fresh   # one run per seed: a mean and a spread per reading
+uv run python scripts/local/loop.py compare <A> <B>          # two runs or sweeps; `moved` only beyond the seed-to-seed spread
+uv run python scripts/local/loop.py history                  # every run kept: code, configuration, score, cost
+scripts/local/stack.sh gui                                   # the GUI on that history, http://127.0.0.1:8787
 ```
 
 Evaluator (standalone, not a workspace member — ADR 0041; always give the explicit test path, a bare `pytest` picks up the root config):
@@ -100,6 +103,7 @@ Import direction is **strict**: `sdfb-beam` depends on `sdfb-core`, never the ot
 - `packages/sdfb-core/src/sdfb_core/launch/` — whole-model launches (selection, per-table source and rows, the batch planner, ADR 0045); `scripts/launch/run_model.py` — the CLI runner.
 - `scripts/local/run_local.py` — the same launcher on the Apple Silicon local stack (emulator shims, `FnApiRunner`, `client_type=vllm_local`; ADR 0047); `packages/sdfb-beam/src/sdfb_beam/handlers/vllm_local_client.py` — its model client; `scripts/local/peek.py` — read-only look at the emulators; `scripts/local/public_data.py` — the public tables.
 - `scripts/local/loop.py` — the local inner loop (launch → export → `sdfb-eval` offline → digest → scoreboard, `runs/local_loop/<RUN>/`; ADR 0047 D12); `scripts/local/row_checks.py` — its within-row rules and partition spread (imports no engine code); `scripts/local/skew_scenarios.py` — skewed, partitioned public sources; `scripts/local/on_emulators.py` — runs a `scripts/e2e/` script against the emulators.
+- `scripts/local/history.py` — the loop's run history (ADR 0047 D13): the ledger `runs/local_history/<RUN>/` is the record, a second emulator serves it, and an evaluation is published only with the generation it scored; `scripts/local/sweeps.py` — seed sweeps, baselines and the noise-aware comparison; `scripts/local/stack.sh gui` — the GUI reading that history (`BQ_EMULATOR_HOST`).
 - `scripts/extract_ddl.py` — runnable entry shim (image build/push live in CI, see [ADR 0008](docs/adr/0008-ci-driven-builds.md)).
 - `packages/sdfb-evaluation/src/sdfb_evaluation/cli/main.py` — `sdfb-eval` (`plan`, `run`, `report`, `compare`, `catalogue`, `schemas`); the metric catalogue is `catalogue/metrics.yaml`.
 - `docker/flex_entry.py` — the flex template's entry: dispatches on `--sdfb_job` to generation or evaluation.
@@ -158,7 +162,7 @@ M1 is complete end to end, laptop and Dataflow. The work since has been relation
 - **What changed in a release, and where to write it** (the `[Unreleased]` block the release Action promotes into the tag's GitHub Release) → [`CHANGELOG.md`](CHANGELOG.md).
 - **What's the current scope and what's deferred** → [`docs/ROADMAP.md`](docs/ROADMAP.md).
 - **Running the pipeline on a Mac with a real LLM and no GCP** (vllm-metal behind the production client, BigQuery/GCS emulators, public relational data, inspecting what landed, the opt-in tests) → [`docs/LOCAL_STACK.md`](docs/LOCAL_STACK.md) · setup: [`MAC_SETUP_FROM_SCRATCH.md`](MAC_SETUP_FROM_SCRATCH.md) §11 · [ADR 0047](docs/adr/0047-local-macos-inference-and-emulators.md) · why vllm-metal: [`docs/designs/2026-12-01-local-llm-server-bakeoff.md`](docs/designs/2026-12-01-local-llm-server-bakeoff.md).
-- **Judging an engine change on a Mac** (generate, evaluate offline, compare two runs; the skew scenarios; what the engines score before any change) → [`docs/LOCAL_STACK.md`](docs/LOCAL_STACK.md) §8 · baseline: [`docs/designs/2026-12-03-local-inner-loop-baseline.md`](docs/designs/2026-12-03-local-inner-loop-baseline.md). Both report prompts have a local stack variant.
+- **Judging an engine change on a Mac** (generate, evaluate offline, compare two runs or two seed sweeps; the run history and the GUI on it; the skew scenarios; what the engines score before any change) → [`docs/LOCAL_STACK.md`](docs/LOCAL_STACK.md) §8 · baseline: [`docs/designs/2026-12-03-local-inner-loop-baseline.md`](docs/designs/2026-12-03-local-inner-loop-baseline.md) · a million rows on the emulators: [`docs/designs/2026-12-03-local-loop-at-scale.md`](docs/designs/2026-12-03-local-loop-at-scale.md). Both report prompts have a local stack variant.
 - **Personal-GCP E2E runs (T4, cost-capped)** → [`public_cloud/deploy/gcp/README.md`](public_cloud/deploy/gcp/README.md).
 - **Syncing a release into the Dataflow Solution Guides** (this repo is the golden source; the DSG copy is generated, never hand-edited) → `/dsg-sync <tag>` · skill [`.claude/skills/dsg-sync/SKILL.md`](.claude/skills/dsg-sync/SKILL.md) · [ADR 0040](docs/adr/0040-dsg-donation-golden-source-sync.md). DSG-only files live in `dsg/`.
 

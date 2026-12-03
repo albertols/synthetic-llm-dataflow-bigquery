@@ -272,3 +272,250 @@ def test_a_malformed_fixture_says_what_is_wrong(directory, tmp_path):
   with pytest.raises(ValueError, match="'age'") as info:
     load_fixture(str(broken))
   assert "about forty" not in str(info.value)  # the column, never the value
+
+
+# --- a fixture that carries its launch (the local loop's history) -----------
+
+_BASE = "loop-20261203T120000Z"
+_VERSION = "0.8.0-feat-local-inner-loop-2a5d511"
+_SNAPSHOT = {
+    "config_version": 1,
+    "values": {
+        "generation": {
+            "engine": "b1_rag",
+            "num_rows": 60,
+            "seed": 7,
+            "similarity": 0.5
+        },
+        "io": {
+            "write_disposition": "overwrite"
+        },
+    },
+}
+
+
+def _launch_rows(directory: Path, digests: dict[str, str]) -> list[dict]:
+  """The rows a relational launch of the fixture's two tables writes."""
+  plain = load_fixture(str(directory))
+  return [{
+      "run_id": f"{_BASE}-{index:02d}-{table.name}",
+      "landing_table": table.landing_table,
+      "reference_table": table.source_table,
+      "reference_digest": digests[table.name],
+      "valid_count": len(table.synthetic_rows),
+      "num_rows_requested": 60,
+      "status": "PASSED",
+      "created_at": f"2026-12-03T12:00:{30 + index}.000000Z",
+      "launched_at": "2026-12-03T12:00:00.000000Z",
+      "engine": "b1_rag",
+      "env": "dev",
+      "seed": "7",
+      "similarity": 0.5,
+      "generator_version": _VERSION,
+      "config_digest": "0123456789ab",
+      "config": json.dumps(_SNAPSHOT),
+      "relationships_uri": "config/relationships/example.yaml",
+      "relationships_digest": "feedfacecafe",
+  } for index, table in enumerate(plain.tables)]
+
+
+def _own_digests(directory: Path) -> dict[str, str]:
+  """What the generator would have recorded: each panel's own digest."""
+  plan = load_fixture(str(directory)).plan(
+      knobs=Knobs(),
+      mode="sampled",
+      trigger="cli",
+      runner="DirectRunner",
+      now=NOW,
+      evaluation_id="eval-x")
+  return {t.name: t.reference_digest for t in plan.tables}
+
+
+def _linked(tmp_path, rows, directory, *, digests=None, launch=None):
+  runs = _launch_rows(directory, digests or _own_digests(directory))
+  extra: dict[str, Any] = {"validation_runs": runs}
+  if launch is not None:
+    extra["launch"] = launch
+  return write_fixture(
+      tmp_path / "linked",
+      rows["source"],
+      rows["synthetic"],
+      tables=NAMES,
+      panel=REFERENCE_N,
+      specs=SPECS,
+      extra=extra)
+
+
+def _plan(directory: Path):
+  return load_fixture(str(directory)).plan(
+      knobs=Knobs(),
+      mode="sampled",
+      trigger="cli",
+      runner="DirectRunner",
+      now=NOW,
+      evaluation_id="eval-20261203T120100Z-0a1b2c3d")
+
+
+def test_a_fixture_without_runs_is_still_a_manual_launch(directory):
+  plan = _plan(directory)
+  seed = plan.registry_seed()
+  assert seed["params_source"] == "manual"
+  assert seed["base_run_id"] is None and seed["generator_version"] is None
+  assert seed["relationship_model"] == "fixture"
+  assert seed["run_ids"] == [f"{plan.evaluation_id}-{name}" for name in NAMES]
+
+
+def test_a_fixture_with_its_runs_is_the_launch_it_scores(
+    tmp_path, rows, directory):
+  """The evaluation names the generation: base run id, each table's own
+  run id, the generator's version, its configuration digest and snapshot,
+  the relationship model, the launch's times."""
+  linked = _linked(
+      tmp_path,
+      rows,
+      directory,
+      launch={
+          "model_name": "example",
+          "model_sha": "feedfacecafe",
+          "started_at": "2026-12-03T12:00:00Z",
+          "finished_at": "2026-12-03T12:00:40Z",
+      })
+  plan = _plan(linked)
+  seed = plan.registry_seed()
+  run_ids = [f"{_BASE}-{i:02d}-{name}" for i, name in enumerate(NAMES)]
+  assert seed["base_run_id"] == _BASE
+  assert seed["run_ids"] == run_ids
+  assert [t["run_id"] for t in seed["tables"]] == run_ids
+  assert seed["params_source"] == "validation_runs"
+  assert seed["generator_version"] == _VERSION
+  assert seed["generator_config_digest"] == "0123456789ab"
+  assert seed["generation_params"] == _SNAPSHOT
+  assert seed["relationship_model"] == "example"
+  assert seed["relationship_model_sha"] == "feedfacecafe"
+  assert seed["generation_started_at"].startswith("2026-12-03T12:00:00")
+  assert seed["generation_finished_at"].startswith("2026-12-03T12:00:40")
+  # No Dataflow job ran: the job fields stay empty, the link is the run ids.
+  assert seed["generation_job_id"] is None
+  # The typed filter columns come from the snapshot, not from the fixture.
+  assert (seed["engine"], seed["seed"],
+          seed["num_rows_requested"]) == ("b1_rag", "7", 60)
+  # Each panel is the reference sample the generator digested.
+  assert all(t["reference_verified"] for t in seed["tables"])
+  # The plan itself is the manual fixture's: same tables, same columns.
+  manual = _plan(directory)
+  assert [t.encoding_plan_digest for t in plan.tables
+         ] == [t.encoding_plan_digest for t in manual.tables]
+
+
+def test_a_panel_that_is_not_the_generators_sample_is_not_verified(
+    tmp_path, rows, directory):
+  digests = dict.fromkeys(NAMES, "0" * 64)
+  plan = _plan(_linked(tmp_path, rows, directory, digests=digests))
+  for table in plan.tables:
+    assert table.panel is not None and not table.panel.verified
+    assert "not the rows the generator sampled" in str(table.panel.reason)
+  assert not any(
+      t["reference_verified"] for t in plan.registry_seed()["tables"])
+
+
+def test_a_malformed_launch_says_what_is_wrong(tmp_path, rows, directory):
+  runs = _launch_rows(directory, _own_digests(directory))
+
+  def load(name: str, extra: dict[str, Any]):
+    return load_fixture(
+        str(
+            write_fixture(
+                tmp_path / name,
+                rows["source"],
+                rows["synthetic"],
+                tables=NAMES,
+                specs=SPECS,
+                extra=extra)))
+
+  with pytest.raises(ValueError, match="validation_runs must be a list"):
+    load("a", {"validation_runs": [{"run_id": "x"}]})
+  with pytest.raises(ValueError, match="it has none"):
+    load("b", {"launch": {"model_name": "example"}})
+  with pytest.raises(ValueError, match="parameters go under params"):
+    load("c", {"validation_runs": runs, "launch": {"params": {}}})
+  # A launch field is checked as a manual launch's is.
+  bad = load("d", {"validation_runs": runs, "launch": {"started_at": "noon"}})
+  with pytest.raises(ValueError, match="started_at"):
+    bad.plan(
+        knobs=Knobs(),
+        mode="sampled",
+        trigger="cli",
+        runner="DirectRunner",
+        now=NOW,
+        evaluation_id="eval-x")
+
+
+def test_a_sampled_fixture_says_how_much_of_each_table_it_holds(
+    tmp_path, rows, directory):
+  """The local loop evaluates a large table on a uniform sample: the plan
+  carries the table's true counts and the rate read, and the row count
+  test compares the true count with what the launch promised."""
+  plain = load_fixture(str(directory))
+  users, orders = plain.tables
+  specs = {
+      "users": {
+          **SPECS["users"], "rows_source": 10 * len(users.source_rows),
+          "rows_synthetic": 4 * len(users.synthetic_rows)
+      },
+      "orders": SPECS["orders"],
+  }
+  sampled = write_fixture(
+      tmp_path / "sampled",
+      rows["source"],
+      rows["synthetic"],
+      tables=NAMES,
+      panel=REFERENCE_N,
+      specs=specs)
+  first, second = _plan(sampled).tables
+  assert first.rows_source == 10 * len(users.source_rows)
+  assert first.rows_synthetic == 4 * len(users.synthetic_rows)
+  assert first.sample_rate_source == pytest.approx(0.1)
+  assert first.sample_rate_synthetic == pytest.approx(0.25)
+  assert first.scope.expected_rows == 4 * len(users.synthetic_rows)
+  entry = first.registry_entry()
+  assert entry["sampled"] is True
+  # A table whose files are whole is as before.
+  assert (second.sample_rate_source, second.sample_rate_synthetic) == (1.0, 1.0)
+  assert second.rows_synthetic == len(orders.synthetic_rows)
+  # The columns are planned from the same rows either way.
+  assert first.encoding_plan_digest == _plan(
+      directory).tables[0].encoding_plan_digest
+
+
+def test_a_tables_count_cannot_be_smaller_than_its_file(tmp_path, rows):
+  specs = {
+      "users": {
+          **SPECS["users"], "rows_source": 1
+      },
+      "orders": SPECS["orders"]
+  }
+  with pytest.raises(ValueError, match="rows_source is the table's row count"):
+    load_fixture(
+        str(
+            write_fixture(
+                tmp_path / "short",
+                rows["source"],
+                rows["synthetic"],
+                tables=NAMES,
+                specs=specs)))
+
+
+def test_a_linked_table_is_measured_against_what_its_launch_promised(
+    tmp_path, rows, directory):
+  runs = _launch_rows(directory, _own_digests(directory))
+  runs[0]["valid_count"] = 2 * runs[0]["valid_count"]
+  linked = write_fixture(
+      tmp_path / "promised",
+      rows["source"],
+      rows["synthetic"],
+      tables=NAMES,
+      panel=REFERENCE_N,
+      specs=SPECS,
+      extra={"validation_runs": runs})
+  first = _plan(linked).tables[0]
+  assert first.scope.expected_rows == 2 * first.rows_synthetic

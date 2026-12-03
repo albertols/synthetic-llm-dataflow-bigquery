@@ -256,7 +256,7 @@ how to keep the model server running between runs are in one place:
 **[`docs/LOCAL_STACK.md`](docs/LOCAL_STACK.md)**. The shortest loop:
 
 ```bash
-scripts/local/stack.sh up        # Colima (if stopped) + both emulators + seed
+scripts/local/stack.sh up        # Colima (if stopped, 4 CPU / 8 GiB) + the emulators + seed
 uv run python scripts/local/run_local.py --table customers          # one table, real model
 uv run python scripts/local/run_local.py --table order_items \
     --source_dataset thelook_ecommerce \
@@ -310,7 +310,7 @@ Why vllm-metal and not vllm-mlx, with the measurements:
 |---|---|---|
 | `no vllm executable on PATH` | server not installed, or a shell opened before the install | `scripts/local/bootstrap_macos.sh`; open a new shell |
 | `docker: unknown shorthand flag: 'f'` | Homebrew ships compose as `docker-compose`, not the `docker compose` plugin | use `scripts/local/stack.sh`, which handles both |
-| Server starts, then the Mac swaps heavily | not enough free unified memory for a 14 GiB checkpoint | close memory-heavy apps; `stack.sh stop-vm` returns the VM's 2 GB |
+| Server starts, then the Mac swaps heavily | not enough free unified memory for a 14 GiB checkpoint | close memory-heavy apps; `stack.sh stop-vm` returns the VM's memory (8 GiB by default, `docs/LOCAL_STACK.md` §10) |
 
 Everything that can go wrong once it is installed: [`docs/LOCAL_STACK.md`](docs/LOCAL_STACK.md) §11.
 

@@ -99,10 +99,12 @@ def write_fixture(directory: Path,
                   *,
                   tables: Sequence[str] = ("users", "orders"),
                   panel: int = 0,
-                  specs: Mapping[str, Mapping[str, Any]] | None = None) -> Path:
+                  specs: Mapping[str, Mapping[str, Any]] | None = None,
+                  extra: Mapping[str, Any] | None = None) -> Path:
   """A `--fixture_dir` directory of `tables`, their rows JSON-typed,
   `panel` reference rows each. `specs` are the tables' manifest entries
-  (default: the acceptance generator's `users` and `orders`)."""
+  (default: the acceptance generator's `users` and `orders`); `extra` adds
+  manifest keys (`validation_runs`, `launch`)."""
   directory.mkdir()
   specs = specs or _FIXTURE_TABLES
   manifest = {
@@ -113,6 +115,7 @@ def write_fixture(directory: Path,
       "tables": [{
           **specs[name], "panel_rows": panel
       } for name in tables],
+      **(extra or {}),
   }
   (directory / "fixture.json").write_text(json.dumps(manifest))
   for name in tables:

@@ -41,7 +41,9 @@ import datetime
 import decimal
 import importlib
 import json
+import re
 import sys
+import time
 from pathlib import Path
 
 import numpy as np
@@ -380,8 +382,8 @@ class _Table:
 
 
 class _Client:
-  """A BigQuery client that answers the loop's four questions from memory
-    and counts how often whole tables are read."""
+  """A BigQuery client that answers the loop's questions from memory and
+    counts how often a table's rows are read."""
 
   def __init__(self, tables):
     self.tables = tables
@@ -391,16 +393,27 @@ class _Client:
     return self.tables[fqn]["table"]
 
   def query(self, sql):
-    fqn = sql.split("`")[1]
+    fqn = sql.split("FROM `", 1)[1].split("`", 1)[0]
     rows = self.tables[fqn]["rows"]
     if "BIT_XOR" in sql:
       return type("J", (), {"result": lambda self: [{
           "n": len(rows),
           "x": 99
       }]})()
+    if "COUNT(*) AS n" in sql and "GROUP BY" not in sql:
+      return type("J", (), {"result": lambda self: [{"n": len(rows)}]})()
+    if "GROUP BY day" in sql:
+      days: dict[str, int] = {}
+      for row in rows:
+        day = row["joined"].date().isoformat()
+        days[day] = days.get(day, 0) + 1
+      counted = [_Row({"day": day, "n": n}) for day, n in days.items()]
+      return type("J", (), {"__iter__": lambda self: iter(counted)})()
     self.whole_reads.append(fqn)
     if "FARM_FINGERPRINT" in sql:
       rows = list(reversed(rows))  # the launch's order, not storage order
+    if " LIMIT " in sql:
+      rows = rows[:int(sql.rsplit(" LIMIT ", 1)[1])]
     result = [_Row(row) for row in rows]
     return type("J", (), {
         "result": lambda self: result,
@@ -697,3 +710,687 @@ def test_a_cell_is_written_as_the_fixture_format_reads_it(loop):
   assert loop.json_cell(b"\x00\x01") == "AAE="
   assert loop.json_cell([decimal.Decimal("1.5"), None]) == ["1.5", None]
   assert loop.json_cell("x") == "x"
+
+
+# --- the launch travels with the evaluation, and both are kept --------------
+
+_LAUNCH = "loop-20261203T120000Z"
+
+
+def _run_rows(tables=("users", "orders")) -> list[dict]:
+  """What a relational launch records in `validation_runs`."""
+  return [{
+      "run_id": f"{_LAUNCH}-{index:02d}-{name}",
+      "landing_table": f"sdfb-local.land.{name}",
+      "valid_count": 3 + index,
+      "launched_at": "2026-12-03T12:00:00+00:00",
+      "created_at": f"2026-12-03T12:00:{20 + index}+00:00",
+      "generator_version": "0.8.0-feat-x-abc1234",
+      "config_digest": "0123456789ab",
+      "relationships_digest": "feedfacecafe",
+  } for index, name in enumerate(tables)]
+
+
+def test_a_launchs_rows_are_asked_for_by_parameter(loop):
+  """The run id is bound, never written into the SQL; a relational
+    launch's per-table rows are its own."""
+  asked = {}
+
+  class _Client:
+
+    def query(self, sql, job_config=None):
+      asked["sql"], asked["params"] = sql, job_config.query_parameters
+      when = datetime.datetime(2026, 12, 3, 12, tzinfo=datetime.UTC)
+      rows = [_Row({"run_id": f"{_LAUNCH}-00-users", "created_at": when})]
+      return type("J", (), {"result": lambda self: rows})()
+
+  rows = loop.launch_rows(_Client(), _LAUNCH)
+  assert _LAUNCH not in asked["sql"]
+  assert "run_id = @run OR STARTS_WITH(run_id, CONCAT(@run, '-'))" in asked[
+      "sql"]
+  (param,) = asked["params"]
+  assert (param.name, param.value) == ("run", _LAUNCH)
+  # Cells as JSON writes them: the ledger and the fixture are files.
+  assert rows == [{
+      "run_id": f"{_LAUNCH}-00-users",
+      "created_at": "2026-12-03T12:00:00+00:00"
+  }]
+
+
+def test_the_tables_a_launch_landed_are_read_off_its_rows(loop):
+  rows = [
+      *_run_rows(), {
+          "run_id": "x",
+          "landing_table": "sdfb-local.other.users"
+      }, {
+          "run_id": "y",
+          "landing_table": "sdfb-local.land.users"
+      }
+  ]
+  assert loop.landed_tables(rows, "land") == ["users", "orders"]
+  assert loop.landed_tables([], "land") == []
+
+
+def test_the_fixture_carries_the_launch_it_is_evaluated_for(
+    loop, emulated, tmp_path, monkeypatch):
+  model = tmp_path / "model.yaml"
+  model.write_text("model: retail\ntables:\n  users:\n    pk: [id]\n")
+  monkeypatch.setattr(loop, "REPO", tmp_path)
+  rows = _run_rows(("users",))
+  loop.export(
+      emulated,
+      tmp_path / "fx",
+      tables=["users"],
+      source_dataset="src",
+      landing_dataset="land",
+      engine="b1_rag",
+      reference_rows=6,
+      relationships="model.yaml",
+      launch=rows)
+  manifest = json.loads((tmp_path / "fx" / "fixture.json").read_text())
+  assert manifest["validation_runs"] == rows
+  assert manifest["launch"] == {
+      "started_at": "2026-12-03T12:00:00+00:00",
+      "finished_at": "2026-12-03T12:00:20+00:00",
+      "model_name": "retail",
+      "model_sha": "feedfacecafe",
+  }
+  # Without a launch (`eval` on rows that were already there) the fixture
+  # is the manual one it always was.
+  plain = _export(loop, emulated, tmp_path / "plain", ["users"])
+  assert plain
+  assert set(json.loads(
+      (tmp_path / "plain" /
+       "fixture.json").read_text())) == {"project", "params", "tables"}
+
+
+def test_a_single_table_launch_names_no_model(loop):
+  fields = loop.launch_fields(_run_rows(("users",)), None)
+  assert set(fields) == {"started_at", "finished_at"}
+  assert loop.launch_fields([], None) == {}
+
+
+def test_a_launcher_flag_is_read_in_either_spelling(loop):
+  assert loop._flag(["--client_type=fake", "--seed=7"], "seed") == "7"
+  assert loop._flag(["--seed", "9", "--x"], "seed") == "9"
+  assert loop._flag(["--seedling=3"], "seed") is None
+  assert loop._flag([], "seed") is None
+
+
+def test_emulator_memory_is_read_in_mebibytes(loop):
+  assert loop.MemoryPeak.parse("1.935GiB / 7.738GiB") == pytest.approx(1981.44)
+  assert loop.MemoryPeak.parse("818MiB / 7.738GiB") == 818
+  assert loop.MemoryPeak.parse("512KiB / 1GiB") == 0.5
+  assert loop.MemoryPeak.parse("") is None
+
+
+def _facts(loop, rows):
+  args, passthrough = loop.parse_args([
+      "run", "--table", "users", "--source_dataset", "src", "--label", "a",
+      "--", "--client_type=fake", "--seed=7"
+  ])
+  header = {
+      "run": "r1",
+      "run_id": _LAUNCH,
+      "engine": "b1_rag",
+      "num_rows": 5000,
+      "source_dataset": "src",
+      "landing_dataset": "land",
+      "reference_rows": 10000,
+      "flags": passthrough,
+      "seconds": {
+          "launch": 2.0,
+          "export": 1.0
+      },
+      "emulator_peak_mib": 900,
+  }
+  board = {
+      "evaluation_id": "eval-1",
+      "status": "SUCCEEDED",
+      "dependence": {
+          "pair.spearman_delta": {
+              "lost": 18,
+              "source_dependent": 18,
+              "invented": 0
+          }
+      },
+      "tables": {
+          "users": {
+              "rows_synthetic": 40
+          }
+      },
+  }
+  report = {"evaluation": {"overall_score": 0.84, "relationship_model": None}}
+  return loop.facts_of(header, args, report, board, rows, None)
+
+
+def test_the_ledger_facts_say_what_ran_and_what_it_cost(loop):
+  facts = _facts(loop, _run_rows())
+  assert facts["generator_version"] == "0.8.0-feat-x-abc1234"
+  assert facts["config_digest"] == "0123456789ab"
+  assert (facts["seed"], facts["table"], facts["label"]) == ("7", "users", "a")
+  # Rows the launch says it landed, over the seconds the launch took.
+  assert facts["rows_landed"] == 7 and facts["rows_per_second"] == 3.5
+  assert facts["headline"] == {
+      "status": "SUCCEEDED",
+      "overall_score": 0.84,
+      "rank_pairs": [18, 18, 0]
+  }
+  assert facts["emulator_peak_mib"] == 900
+  # With no row of the launch, the landed tables' own counts.
+  assert _facts(loop, [])["rows_landed"] == 40
+  assert _facts(loop, [])["generator_version"] is None
+
+
+def _kept(loop, tmp_path, monkeypatch, rows, serve):
+  """`keep` on a run directory, with the ledger in a temporary directory
+    and the history instance stood in for."""
+  history = loop.history
+  monkeypatch.setattr(history, "LEDGER", tmp_path / "ledger")
+  monkeypatch.setattr(history, "client", serve)
+  run_dir = tmp_path / "runs" / "r1"
+  written = run_dir / "evaluation" / "eval-1" / "evaluation_data_history"
+  written.mkdir(parents=True)
+  final = {
+      "evaluation_id":
+          "eval-1",
+      "event":
+          "FINAL",
+      "base_run_id":
+          _LAUNCH,
+      "generator_version":
+          "v",
+      "tables": [{
+          "name": "users",
+          "run_id": f"{_LAUNCH}-00-users",
+          "role": "isolated"
+      }],
+  }
+  (written / "0005-final.jsonl").write_text(json.dumps(final) + "\n")
+  return loop.keep("r1", run_dir, rows, {"run": "r1"})
+
+
+def test_a_run_without_its_launch_stays_in_the_ledger_unpublished(
+    loop, tmp_path, monkeypatch):
+
+  def never():
+    raise AssertionError("an unlinked run must not reach the history")
+
+  line = _kept(loop, tmp_path, monkeypatch, [], never)
+  assert line.startswith("history: kept in the ledger, not published")
+  assert "no validation_runs row" in line
+  assert (tmp_path / "ledger" / "r1" / "run.json").is_file()
+
+
+def test_a_linked_run_is_published(loop, tmp_path, monkeypatch):
+  inserted = []
+
+  class _Served:
+    """A history instance that already has its tables."""
+    project = "sdfb-local"
+
+    def list_datasets(self):
+      return [type("D", (), {"dataset_id": "synthetic_data_quality"})()]
+
+    def list_tables(self, dataset):
+      del dataset
+      return [type("T", (), {"table_id": "evaluation_data_history"})()]
+
+    def query(self, sql, job_config=None):
+      del sql, job_config
+      return type("J", (), {"result": lambda self: []})()
+
+    def insert_rows_json(self, fqn, rows):
+      inserted.append((fqn.rsplit(".", 1)[1], len(rows)))
+      return []
+
+  line = _kept(loop, tmp_path, monkeypatch, _run_rows(("users",)), _Served)
+  assert line.startswith("history: published")
+  assert ("validation_runs", 1) in inserted
+  assert inserted[-1] == ("evaluation_data_history", 1)
+
+
+def test_a_history_that_does_not_answer_costs_the_run_nothing(
+    loop, tmp_path, monkeypatch):
+
+  def down():
+    raise ConnectionRefusedError("no history instance")
+
+  line = _kept(loop, tmp_path, monkeypatch, _run_rows(("users",)), down)
+  assert "the run history does not answer (ConnectionRefusedError)" in line
+  assert "stack.sh up" in line
+  # The entry is in the ledger all the same: `up` will serve it.
+  assert (tmp_path / "ledger" / "r1" / "generation" /
+          "validation_runs.jsonl").is_file()
+
+
+# --- seeds --------------------------------------------------------------------
+
+
+def test_a_sweep_runs_each_seed_and_keeps_their_spread(loop, tmp_path,
+                                                       monkeypatch, capsys):
+  monkeypatch.setattr(loop, "RUNS", tmp_path)
+  seen = []
+
+  def run_once(args, passthrough, sweep=None):
+    seed = int(loop._flag(passthrough, "seed"))
+    seen.append((seed, sweep, args.fresh, list(passthrough)))
+    return {
+        "run": f"run-{seed}",
+        "dependence": {
+            "pair.spearman_delta": {
+                "lost": 18
+            }
+        },
+        "tables": {
+            "trips": {
+                "structure": {
+                    "table.detection_auc": {
+                        # 0.995, 0.996, 0.997: one step per run.
+                        "value": 0.994 + len(seen) / 1000
+                    }
+                },
+                "privacy": {},
+                "rules": [],
+                "columns": {},
+            }
+        },
+    }
+
+  monkeypatch.setattr(loop, "run_once", run_once)
+  assert loop.main([
+      "sweep", "--table", "trips", "--source_dataset", "nyc_taxi", "--seeds",
+      "3", "--first_seed", "5", "--fresh", "--label", "base", "--",
+      "--client_type=fake"
+  ]) == 0
+  assert [seed for seed, *_ in seen] == loop.sweep_seeds(5, 3)
+  (name,) = loop.sweeps.names(tmp_path)
+  assert name.endswith("-trips-b1_rag-base")
+  # Every run of the sweep knows it, starts clean, and keeps the caller's flags.
+  assert all(sweep == name and fresh for _, sweep, fresh, _ in seen)
+  assert seen[0][3] == ["--client_type=fake", "--seed=5"]
+  sweep = loop.sweeps.load(tmp_path, name)
+  assert sweep["seeds"] == loop.sweep_seeds(5, 3)
+  assert sweep["runs"] == [f"run-{seed}" for seed in loop.sweep_seeds(5, 3)]
+  auc = sweep["readings"]["trips · table.detection_auc"]
+  assert auc["n"] == 3 and auc["mean"] == pytest.approx(0.996)
+  assert auc["sd"] == pytest.approx(0.001)
+  assert "3 seeds" in capsys.readouterr().out
+  # The sweep becomes the reference for its table and engine.
+  assert loop.main(["baseline", "set", name]) == 0
+  assert loop.sweeps.baselines(tmp_path) == {"trips/b1_rag": name}
+  assert loop.main(["baseline", "show"]) == 0
+  assert f"trips/b1_rag: {name}" in capsys.readouterr().out
+
+
+def test_a_sweeps_seeds_do_not_replay_each_others_batches(loop):
+  """With an explicit seed the pipeline draws batch `b` from `seed + b`,
+    so seeds 1 and 2 land the same rows but for a batch at each end
+    (measured: 4,976 of 5,000). A sweep's seeds are further apart than a
+    launch of a million rows, sixteen to a batch, has batches."""
+  seeds = loop.sweep_seeds(1, 5)
+  assert seeds[0] == 1 and len(set(seeds)) == 5
+  batches = 1_000_000 // 16
+  drawn = [set(range(seed, seed + batches)) for seed in seeds]
+  assert not any(a & b for i, a in enumerate(drawn) for b in drawn[i + 1:])
+  # A second sweep started elsewhere shares no batch with the first.
+  other = loop.sweep_seeds(500_001, 5)
+  assert not any(
+      set(range(seed, seed + batches)) & mine
+      for seed in other
+      for mine in drawn)
+
+
+def _fake_runs(loop, monkeypatch, value):
+  """`run_once` replaced by a scoreboard with one reading, `value` of the
+    run's ordinal; returns the list of runs made."""
+  made = []
+
+  def run_once(args, passthrough, sweep=None):
+    del args, sweep
+    made.append(list(passthrough))
+    return {
+        "run": f"run-{len(made)}",
+        "dependence": {},
+        "tables": {
+            "trips": {
+                "structure": {
+                    "table.detection_auc": {
+                        "value": value(len(made))
+                    }
+                },
+                "privacy": {},
+                "rules": [],
+                "columns": {},
+            }
+        },
+    }
+
+  monkeypatch.setattr(loop, "run_once", run_once)
+  return made
+
+
+def test_a_sweep_can_be_judged_against_the_baseline_when_it_ends(
+    loop, tmp_path, monkeypatch, capsys):
+  """`sweep --against baseline`: the engine change's sweep, then what moved
+    against the reference of its table and engine, in one command."""
+  monkeypatch.setattr(loop, "RUNS", tmp_path)
+  sweep = [
+      "sweep", "--table", "trips", "--source_dataset", "nyc_taxi", "--seeds",
+      "3"
+  ]
+  # No baseline yet: said before a single launch is paid for.
+  made = _fake_runs(loop, monkeypatch, lambda n: 0.99 + n / 1000)
+  with pytest.raises(SystemExit, match="no baseline for trips/b1_rag"):
+    loop.main([*sweep, "--against", "baseline"])
+  assert not made
+  assert loop.main([*sweep, "--label", "base"]) == 0
+  (base,) = loop.sweeps.names(tmp_path)
+  assert loop.main(["baseline", "set", base]) == 0
+  capsys.readouterr()
+  # The change: the reading drops far below the baseline's spread.
+  _fake_runs(loop, monkeypatch, lambda n: 0.60 + n / 1000)
+  time.sleep(1.1)  # a sweep is named by the second it starts in
+  assert loop.main([*sweep, "--label", "change", "--against", "baseline"]) == 0
+  out = capsys.readouterr().out
+  assert f"A = sweep {base} (3 seeds)" in out
+  # One reading changed; the counts that are 0 on both sides did not.
+  assert re.search(r"1 of \d+ readings moved", out)
+  assert re.search(r"trips · table\.detection_auc .* moved", out)
+
+
+def test_a_sweep_sets_the_seed_itself(loop):
+  with pytest.raises(SystemExit, match="sets --seed itself"):
+    loop.main(["sweep", "--table", "trips", "--", "--seed=3"])
+
+
+def test_a_baseline_must_be_a_sweep_that_exists(loop, tmp_path, monkeypatch):
+  monkeypatch.setattr(loop, "RUNS", tmp_path)
+  with pytest.raises(SystemExit, match="no sweep 'nope'"):
+    loop.main(["baseline", "set", "nope"])
+
+
+def test_compare_judges_against_the_spread_when_one_side_is_a_sweep(
+    loop, board, tmp_path, monkeypatch, capsys):
+  monkeypatch.setattr(loop, "RUNS", tmp_path)
+  flat = loop._flat(board)
+  key = "trips · table.corr_max_delta"
+  flats = [{**flat, key: flat[key] + delta} for delta in (-0.01, 0.0, 0.01)]
+  loop.sweeps.save(
+      tmp_path, {
+          "sweep": "base",
+          "table": "trips",
+          "engine": "b1_rag",
+          "runs": ["a", "b", "c"],
+          "readings": loop.sweeps.summarise(flats),
+      })
+  better = json.loads(json.dumps(board))
+  better["run"] = "r2"
+  better["tables"]["trips"]["structure"]["table.corr_max_delta"]["value"] = 0.19
+  (tmp_path / "r2").mkdir()
+  (tmp_path / "r2" / "scoreboard.json").write_text(json.dumps(better))
+  assert loop.main(["compare", "base", "r2", "--moved"]) == 0
+  out = capsys.readouterr().out
+  assert "A = sweep base (3 seeds)" in out and "B = run r2" in out
+  moved = [line for line in out.splitlines() if line.endswith("moved")]
+  assert len(moved) == 1 and moved[0].startswith(key)
+
+
+def test_two_single_runs_are_compared_without_a_verdict(loop, board, tmp_path,
+                                                        monkeypatch, capsys):
+  monkeypatch.setattr(loop, "RUNS", tmp_path)
+  for name in ("r1", "r2"):
+    (tmp_path / name).mkdir()
+    (tmp_path / name / "scoreboard.json").write_text(
+        json.dumps({
+            **board, "run": name
+        }))
+  assert loop.main(["compare", "r1", "r2"]) == 0
+  out = capsys.readouterr().out
+  assert "| reading | r1 | r2 | change |" in out
+  assert "Neither is a sweep" in out
+
+
+# --- large tables: a sample for the evaluator, the whole by SQL --------------
+
+
+def test_a_small_table_goes_to_the_evaluator_whole(loop):
+  assert loop.sample_size(24_000, 100_000, 10_000) == 24_000
+  # Never fewer than the reference sample and its holdout.
+  assert loop.sample_size(1_000_000, 5_000, 10_000) == 20_000
+  assert loop.sample_size(1_000_000, 100_000, 10_000) == 100_000
+  assert loop.sample_size(1_000_000, 0, 10_000) == 1_000_000
+
+
+def test_a_large_table_is_sampled_and_says_so(loop, emulated, tmp_path):
+  """Above the cap each side is a uniform sample (the first rows by the
+    launch's own row hash), the manifest carries the tables' true counts,
+    and the partition spread is counted over the whole tables."""
+  meta = loop.export(
+      emulated,
+      tmp_path / "fx",
+      tables=["users"],
+      source_dataset="src",
+      landing_dataset="land",
+      engine="b1_rag",
+      reference_rows=1,
+      relationships=None,
+      eval_rows=2)
+  (spec,) = json.loads((tmp_path / "fx" / "fixture.json").read_text())["tables"]
+  assert (spec["rows_source"], spec["rows_synthetic"]) == (5, 3)
+  source = json.loads((tmp_path / "fx" / "users.source.json").read_text())
+  landed = json.loads((tmp_path / "fx" / "users.synthetic.json").read_text())
+  # The first rows in reference order: the panel is still the launch's.
+  assert [row["id"] for row in source] == [4, 3]
+  assert len(landed) == 2
+  users = meta["users"]
+  assert (users["rows_source"], users["rows_synthetic"]) == (5, 3)
+  assert users["rows_evaluated"] == [2, 2]
+  assert users["whole"]["partition"] == {
+      "column": "joined",
+      "days_source": 1,
+      "days_synthetic": 1,
+      "share_tvd": 0.0,
+      "top_day": "2022-03-01",
+      "top_share_source": 1.0,
+      "top_share_synthetic": 1.0,
+  }
+
+
+def test_a_table_under_the_cap_is_exported_as_before(loop, emulated, tmp_path):
+  meta = loop.export(
+      emulated,
+      tmp_path / "fx",
+      tables=["users"],
+      source_dataset="src",
+      landing_dataset="land",
+      engine="b1_rag",
+      reference_rows=6,
+      relationships=None,
+      eval_rows=100)
+  (spec,) = json.loads((tmp_path / "fx" / "fixture.json").read_text())["tables"]
+  assert "rows_source" not in spec and "rows_synthetic" not in spec
+  assert "rows_evaluated" not in meta["users"] and "whole" not in meta["users"]
+
+
+def test_a_relational_launch_is_never_sampled(loop, emulated, tmp_path,
+                                              monkeypatch):
+  """Rows sampled table by table would lose the parents their children
+    point at: every foreign key would look broken."""
+  model = tmp_path / "model.yaml"
+  model.write_text("model: t\ntables:\n  users:\n    pk: [id]\n")
+  monkeypatch.setattr(loop, "REPO", tmp_path)
+  meta = loop.export(
+      emulated,
+      tmp_path / "fx",
+      tables=["users"],
+      source_dataset="src",
+      landing_dataset="land",
+      engine="b1_rag",
+      reference_rows=1,
+      relationships="model.yaml",
+      eval_rows=2)
+  assert "rows_evaluated" not in meta["users"]
+  source = json.loads((tmp_path / "fx" / "users.source.json").read_text())
+  assert len(source) == 5
+
+
+def test_a_sampled_table_says_so_on_the_scoreboard(loop, board):
+  sampled = json.loads(json.dumps(board))
+  trips = sampled["tables"]["trips"]
+  trips["rows_source"], trips["rows_synthetic"] = 1_000_000, 1_000_000
+  trips["rows_evaluated"] = [100_000, 100_000]
+  trips["whole"] = {
+      "partition": {
+          "column": "at",
+          "days_source": 59,
+          "days_synthetic": 59,
+          "share_tvd": 0.041,
+          "top_day": "2022-03-05",
+          "top_share_source": 0.0229,
+          "top_share_synthetic": 0.0251,
+      }
+  }
+  text = loop.render(sampled)
+  assert "1,000,000 source rows, 1,000,000 landed." in text
+  assert "Evaluated on a uniform sample: 100,000 source rows" in text
+  assert "Over the whole tables, by `at`: 59 days landed for 59" in text
+  assert "share distance 0.041" in text
+  assert "Evaluated on a uniform sample" not in loop.render(board)
+
+
+# --- what a step cost in memory ----------------------------------------------
+
+
+def test_peak_memory_is_read_in_the_platforms_unit(loop):
+  assert loop.peak_mib(2 * 1024**3, "darwin") == 2048
+  assert loop.peak_mib(2 * 1024**2, "linux") == 2048
+
+
+def test_a_step_notes_its_seconds_and_its_peak_memory(loop, tmp_path, capsys):
+  peaks: dict[str, int] = {}
+  seconds = loop._step("launch", [sys.executable, "-c", "print('rows landed')"],
+                       tmp_path / "launch.log", peaks)
+  assert seconds > 0
+  assert peaks["launch"] > 0
+  # The last line: in a process that has gRPC loaded, the forked child may
+  # write a few lines of its own before it becomes the step.
+  assert (tmp_path / "launch.log").read_text().splitlines()[-1] == "rows landed"
+  assert "launch: " in capsys.readouterr().out
+
+
+def test_a_step_that_fails_stops_the_loop_with_its_last_lines(
+    loop, tmp_path, capsys):
+  peaks: dict[str, int] = {}
+  with pytest.raises(loop.StepFailedError, match=r"launch failed \(exit 3\)"):
+    loop._step("launch", [
+        sys.executable, "-c", "import sys; print('no such table'); sys.exit(3)"
+    ], tmp_path / "launch.log", peaks)
+  assert "no such table" in capsys.readouterr().err
+  assert not peaks
+
+
+# --- what `--fresh` seeds -----------------------------------------------------
+
+
+@pytest.mark.parametrize("dataset, table, rows, users, seeded", [
+    ("nyc_taxi", "trips", None, None, ["--scenario", "trips"]),
+    ("nyc_taxi", "trips", 250_000, None,
+     ["--scenario", "trips", "--rows", "250000"]),
+    ("thelook_ecommerce", "order_items", None, 0,
+     ["--public", "--users", "0", "--replace"]),
+    ("thelook_ecommerce", "order_items", None, None, None),
+    ("synthetic_source", "customers", None, None, None),
+])
+def test_a_fresh_run_seeds_the_source_it_is_about_to_read(
+    loop, tmp_path, monkeypatch, dataset, table, rows, users, seeded):
+  """A reset brings back the fixtures and the default public subset. A skew
+    scenario is added (at the size asked for), and the public tables are
+    reloaded only when a size is asked of them."""
+  steps = []
+
+  def step(name, argv, log, peaks=None):
+    del log, peaks
+    steps.append((name, list(argv)))
+    return 1.0
+
+  monkeypatch.setattr(loop, "_step", step)
+  seconds = loop.fresh_stack(
+      dataset, table, tmp_path / "reset.log", rows, users=users)
+  assert steps[0] == ("reset", [str(loop.STACK), "reset"])
+  if seeded is None:
+    assert len(steps) == 1 and set(seconds) == {"reset"}
+    return
+  (_, argv) = steps[1]
+  assert argv[1].endswith("seed_emulators.py") and argv[2:] == seeded
+  assert set(seconds) == {"reset", "seed"}
+
+
+def test_the_emulators_peak_starts_again_after_a_reset(loop):
+  """A run that resets the emulator must not count what the run before it
+    left there, nor a sample that was on its way when the reset ended."""
+  memory = loop.MemoryPeak()
+  memory.note(1_600.4, epoch=0)
+  assert memory.peak == 1_600
+  memory.restart()
+  assert memory.peak is None
+  memory.note(1_700.0, epoch=0)  # sampled before the reset, arrived after
+  assert memory.peak is None
+  memory.note(410.2, epoch=1)
+  memory.note(None, epoch=1)
+  memory.note(380.0, epoch=1)
+  assert memory.peak == 410
+
+
+def test_a_fresh_run_says_when_the_emulators_are_new(loop, tmp_path,
+                                                     monkeypatch):
+  order = []
+  monkeypatch.setattr(
+      loop,
+      "_step",
+      lambda name, argv, log, peaks=None: order.append(name) or 1.0)
+  loop.fresh_stack(
+      "nyc_taxi",
+      "trips",
+      tmp_path / "reset.log",
+      after_reset=lambda: order.append("counting from here"))
+  assert order == ["reset", "counting from here", "seed"]
+
+
+def test_each_rule_and_the_largest_partition_are_readings_of_their_own(
+    loop, board):
+  """A sweep keeps a mean and a spread per reading, and `compare` a verdict:
+    a change that mends one rule has to show as that rule's line, not only
+    as the worst of them."""
+  trips = json.loads(json.dumps(board))
+  table = trips["tables"]["trips"]
+  table["rules"] = [{
+      "kind": "ordered",
+      "columns": ["starts", "ends"],
+      "detail": "",
+      "source_support": 0.999,
+      "violations": 0.41,
+  }, {
+      "kind": "null block",
+      "columns": ["a", "b"],
+      "detail": "2 columns",
+      "source_support": 1.0,
+      "violations": 0.0,
+  }]
+  table["partition"] = {
+      "column": "at",
+      "partitions_source": 3,
+      "partitions_synthetic": 3,
+      "top_share_source": 0.4,
+      "top_share_synthetic": 0.03,
+      "share_tvd": 0.7,
+  }
+  table["whole"] = {"partition": {"share_tvd": 0.25}}
+  flat = loop._flat(trips)
+  assert flat["trips · rule broken · ordered: starts, ends"] == 0.41
+  assert flat["trips · rule broken · null block (2 columns): a, b"] == 0.0
+  assert flat["trips · largest partition's share"] == 0.03
+  assert flat["trips · partition share distance"] == 0.7
+  assert flat["trips · partition share distance, whole tables"] == 0.25
+  assert flat["trips · rules broken (of 2)"] == 1
+  assert flat["trips · worst rule violation"] == 0.41

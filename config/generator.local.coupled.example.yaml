@@ -38,15 +38,15 @@ io:
   # Stores a deployment provisions from config/bq_schema/, which the seed
   # step creates too. With them a local launch runs the branches a Dataflow
   # launch runs: the free-text pool branch and its barrier, the source
-  # statistics and the fan-out cache.
+  # statistics, the fan-out cache and the RAG population branch.
   freetext_pools_table: sdfb-local.synthetic_rag.freetext_pools
   source_stats_table: sdfb-local.synthetic_rag.source_table_stats
   fk_fanout_stats_table: sdfb-local.synthetic_data_quality.fk_fanout_stats
-  # The fourth store, the RAG chunks, is created too and left off here: every
-  # launch would write its embedding vectors and read them back, and the
-  # BigQuery emulator keeps each result for good (a 2 GB VM ran out of memory
-  # in one test session). To run the RAG population branch once, pass
-  #   -- --rag_chunks_table=sdfb-local.synthetic_rag.rag_chunks
+  # The RAG chunks: a launch writes its embedding vectors and reads them
+  # back. On the 2 GB VM the stack used to start, that ran a test session
+  # out of memory; `stack.sh` now asks for 8 GB (`stack.sh vm` shows what
+  # the VM has, `stack.sh resize` gives an older one the new size).
+  rag_chunks_table: sdfb-local.synthetic_rag.rag_chunks
   # A landing dataset starts empty; the first run creates each table.
   create_if_not_exists: 'true'
 generation:

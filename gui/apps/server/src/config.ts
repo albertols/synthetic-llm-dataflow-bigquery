@@ -4,6 +4,9 @@
  *   DATA_SOURCE        mock (default) | bigquery
  *   GCP_PROJECT        required in bigquery mode (the runner's ADC project)
  *   BQ_LOCATION        BigQuery location of the datasets (default europe-west3, ADR 0004)
+ *   BQ_EMULATOR_HOST   a BigQuery emulator on this machine instead of BigQuery, e.g.
+ *                      http://127.0.0.1:9051 (the local stack's history, ADR 0047);
+ *                      loopback http only, sent no credentials; bigquery mode only
  *   QUALITY_DATASET    synthetic_data_quality
  *   RAG_DATASET        synthetic_rag
  *   MAX_BYTES_BILLED   bytes cap on every query (default 10 GiB)
@@ -24,6 +27,16 @@ const identifier = z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/, "a BigQuery data
 
 const port = z.coerce.number().int().min(1).max(65_535);
 
+/**
+ * An emulator is on this machine or it is refused: the provider sends it no
+ * credentials, so the address must never be one a real project's data could
+ * be behind.
+ */
+const loopbackEndpoint = z
+  .string()
+  .regex(/^http:\/\/(127\.0\.0\.1|localhost|\[::1\]):\d{1,5}$/, "a loopback http://host:port address")
+  .optional();
+
 export const configSchema = z
   .object({
     DATA_SOURCE: z.enum(["mock", "bigquery"]).default("mock"),
@@ -32,6 +45,7 @@ export const configSchema = z
       .regex(/^[a-z][a-z0-9-]{4,61}[a-z0-9]$/, "a GCP project id")
       .optional(),
     BQ_LOCATION: z.string().min(2).default("europe-west3"),
+    BQ_EMULATOR_HOST: loopbackEndpoint,
     QUALITY_DATASET: identifier.default("synthetic_data_quality"),
     RAG_DATASET: identifier.default("synthetic_rag"),
     MAX_BYTES_BILLED: z.coerce
@@ -64,6 +78,12 @@ export const configSchema = z
         code: "custom",
         path: ["GCP_PROJECT"],
         message: "GCP_PROJECT is required when DATA_SOURCE=bigquery",
+      });
+    if (env.BQ_EMULATOR_HOST && env.DATA_SOURCE !== "bigquery")
+      ctx.addIssue({
+        code: "custom",
+        path: ["BQ_EMULATOR_HOST"],
+        message: "BQ_EMULATOR_HOST needs DATA_SOURCE=bigquery (the mock reads no BigQuery)",
       });
   })
   .transform(({ PORT, GUI_SERVER_PORT, ...rest }) => ({ ...rest, PORT: PORT ?? GUI_SERVER_PORT ?? 8787 }));
