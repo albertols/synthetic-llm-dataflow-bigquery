@@ -17,6 +17,8 @@ flag) evaluates rows held in JSON files, with no call to GCP.
     DIR/fixture.json
       {"project": "demo-project",
        "params": {"engine": "b1_rag"},                  (optional)
+       "validation_runs": [ {row}, ... ],               (optional)
+       "launch": {"model_name": "...", ...},            (optional)
        "tables": [{"name": "orders",
                    "schema": [{"name", "type", "mode"}, ...],
                    "pk": ["order_id"], "identity": [],
@@ -35,9 +37,20 @@ base64, RECORD and JSON as they are, a REPEATED column a list.
 There is no BigQuery to plan with: each table is planned from its rows
 by `context.offline` (the planning SELECT's statistics, exact; the
 planner's own functions on top), its role comes from the planner's
-`table_roles`, and the launch is a manual one — no generation job, the
-fixture's `params`. Nothing is billed, prepared or sampled; the pipeline
+`table_roles`. Nothing is billed, prepared or sampled; the pipeline
 reads the same rows through `InMemorySources`.
+
+**The launch.** Without `validation_runs` the launch is a manual one: no
+generation job, the fixture's `params`, and a run id made up per table.
+With `validation_runs` (the rows the generation wrote for this launch, as
+read from its `validation_runs` table) the launch is the real one, built
+by the code the BigQuery route uses (`context.runs.shaped`,
+`LaunchContext.from_sources`): its base run id, each table's own run id,
+the generator's version, its configuration digest and snapshot, and the
+reference digest each table's panel is verified against. `launch` holds
+what no row records, with the names and the checks of a manual launch
+(`started_at`, `finished_at`, `model_name`, `model_sha`, ...). That is what
+lets an evaluation made offline be traced to the generation it scored.
 
 Design: docs/designs/2026-07-07-evaluation-framework-design.md
 """
@@ -45,6 +58,7 @@ Design: docs/designs/2026-07-07-evaluation-framework-design.md
 from __future__ import annotations
 
 import base64
+import dataclasses
 import hashlib
 import json
 import os
@@ -59,7 +73,7 @@ from sdfb_evaluation.catalogue import load_catalogue
 from sdfb_evaluation.context import offline
 from sdfb_evaluation.context.bq import normalize_fqn
 from sdfb_evaluation.context.budget import predict_shuffle_gb
-from sdfb_evaluation.context.launch import LaunchContext
+from sdfb_evaluation.context.launch import LaunchContext, RunRecord
 from sdfb_evaluation.context.plan import (
     EvaluationPlan,
     Knobs,
@@ -67,6 +81,7 @@ from sdfb_evaluation.context.plan import (
     table_roles,
 )
 from sdfb_evaluation.context.relationships import Edge
+from sdfb_evaluation.context.runs import shaped
 from sdfb_evaluation.types import Side
 from sdfb_evaluation.version import EVALUATOR_VERSION
 
@@ -233,6 +248,52 @@ class Fixture:
   project: str
   params: Mapping[str, Any]
   tables: tuple[FixtureTable, ...]
+  # The launch's `validation_runs` rows, shaped; empty for a manual launch.
+  runs: tuple[Mapping[str, Any], ...] = ()
+  # What no row records (the manual fields of a launch context).
+  launch: Mapping[str, Any] = dataclasses.field(default_factory=dict)
+
+  def _launch(self, tables: Sequence[TablePlan]) -> LaunchContext:
+    """The launch these tables are evaluated for (module docstring)."""
+    note = (f"offline fixture {self.directory}: planned from its rows, "
+            "nothing read from BigQuery")
+    if self.runs:
+      return LaunchContext.from_sources(
+          job=None,
+          launch_config=None,
+          writes=(),
+          manual={
+              **self.launch, "params": dict(self.params)
+          },
+          runs=self.runs,
+          warnings=(note,))
+    return LaunchContext(
+        generation_job_id=None,
+        job_name=None,
+        region=None,
+        started_at=None,
+        finished_at=None,
+        base_run_id=None,
+        run_ids=tuple(str(t.run_id) for t in tables),
+        tables_in_order=tuple(t.landing_table for t in tables),
+        reference_table=None,
+        write_disposition=None,
+        relationships_uri=None,
+        params=dict(self.params),
+        model_sha=None,
+        model_name="fixture",
+        adjusted_model_uri=None,
+        params_source="manual",
+        writes=(),
+        warnings=(note,))
+
+  def _run(self, table: FixtureTable) -> RunRecord | None:
+    """The launch's own row for `table`, when the fixture carries it."""
+    landing = table.landing_table.replace(":", ".")
+    for row in self.runs:
+      if str(row["landing_table"]).replace(":", ".") == landing:
+        return RunRecord.from_row(row)
+    return None
 
   def sources(self) -> InMemorySources:
     """The pipeline's sources: every table's two sides, in memory."""
@@ -244,8 +305,12 @@ class Fixture:
 
   def _table_plan(self, table: FixtureTable, role: str, knobs: Knobs,
                   evaluation_id: str) -> TablePlan:
+    run = self._run(table)
     panel = (
-        offline.panel_of(table.source_rows, table.panel_rows)
+        offline.panel_of(
+            table.source_rows,
+            table.panel_rows,
+            expected_digest=run.reference_digest if run else None)
         if table.panel_rows else None)
     return offline.table_plan(
         table.name,
@@ -261,8 +326,8 @@ class Fixture:
         role=role,
         panel=panel,
         pair_max_columns=knobs.pair_max_columns,
-        run_id=f"{evaluation_id}-{table.name}",
-        model="fixture",
+        run_id=run.run_id if run else f"{evaluation_id}-{table.name}",
+        model=self.launch.get("model_name") if run else "fixture",
         reference_digest=panel.digest if panel is not None else None,
         scope_reason="offline fixture: the landing rows as they are")
 
@@ -288,26 +353,7 @@ class Fixture:
         sort_keys=True,
         separators=(",", ":"))
     key = hashlib.blake2b(payload.encode(), digest_size=16).hexdigest()
-    launch = LaunchContext(
-        generation_job_id=None,
-        job_name=None,
-        region=None,
-        started_at=None,
-        finished_at=None,
-        base_run_id=None,
-        run_ids=tuple(str(t.run_id) for t in tables),
-        tables_in_order=tuple(t.landing_table for t in tables),
-        reference_table=None,
-        write_disposition=None,
-        relationships_uri=None,
-        params=dict(self.params),
-        model_sha=None,
-        model_name="fixture",
-        adjusted_model_uri=None,
-        params_source="manual",
-        writes=(),
-        warnings=(f"offline fixture {self.directory}: planned from its "
-                  "rows, nothing read from BigQuery",))
+    launch = self._launch(tables)
     return EvaluationPlan(
         evaluation_id=evaluation_id,
         evaluation_key=key,
@@ -346,6 +392,19 @@ def load_fixture(directory: str) -> Fixture:
   specs = manifest.get("tables")
   if not isinstance(project, str) or not isinstance(params, Mapping):
     raise ValueError(f"{MANIFEST}: project must be text and params an object")
+  runs = manifest.get("validation_runs") or []
+  if not isinstance(runs, list) or not all(
+      isinstance(row, Mapping) and row.get("run_id") and
+      row.get("landing_table") for row in runs):
+    raise ValueError(f"{MANIFEST}: validation_runs must be a list of rows, "
+                     "each with its run_id and landing_table")
+  launch = manifest.get("launch") or {}
+  if not isinstance(launch, Mapping) or "params" in launch:
+    raise ValueError(f"{MANIFEST}: launch must be an object of launch fields "
+                     "(the parameters go under params, beside it)")
+  if launch and not runs:
+    raise ValueError(f"{MANIFEST}: launch describes the launch whose "
+                     "validation_runs the fixture carries; it has none")
   if not isinstance(specs, list) or not specs:
     raise ValueError(f"{MANIFEST}: tables must be a non-empty list")
   tables = tuple(_table(directory, project, spec) for spec in specs)
@@ -353,4 +412,9 @@ def load_fixture(directory: str) -> Fixture:
   if len(set(names)) != len(names):
     raise ValueError(f"{MANIFEST}: table names repeat ({names})")
   return Fixture(
-      directory=directory, project=project, params=params, tables=tables)
+      directory=directory,
+      project=project,
+      params=params,
+      tables=tables,
+      runs=tuple(shaped(runs)),
+      launch=dict(launch))

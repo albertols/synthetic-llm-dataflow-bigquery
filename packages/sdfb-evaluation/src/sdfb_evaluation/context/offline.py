@@ -172,20 +172,31 @@ def planning_stats(
   }
 
 
-def panel_of(rows: Sequence[Mapping[str, Any]], n: int) -> Panel:
+def panel_of(rows: Sequence[Mapping[str, Any]],
+             n: int,
+             expected_digest: str | None = None) -> Panel:
   """R = the first `n` of `rows`, H the next `n`, E and H_E their first
-  1,024 (D3), verified against R's own digest (module docstring)."""
+  1,024 (D3). Verified against `expected_digest`, the digest the generator
+  recorded for its reference sample, when the fixture carries the launch's
+  `validation_runs` rows; otherwise against R's own digest (module
+  docstring)."""
   r_rows = [dict(row) for row in rows[:n]]
   h_rows = [dict(row) for row in rows[n:2 * n]]
   digest = reference.reference_digest(r_rows)
+  expected = expected_digest or digest
+  verified = digest == expected
   return Panel(
       r_rows=r_rows,
       h_rows=h_rows,
       e_n=min(len(r_rows), EXPOSURE_ROWS),
       he_n=min(len(h_rows), EXPOSURE_ROWS),
       digest=digest,
-      verified=True,
-      expected_digest=digest)
+      verified=verified,
+      expected_digest=expected,
+      reason=None if verified else
+      (f"the fixture's first {len(r_rows)} source rows digest to "
+       f"{digest[:12]}, not to the reference_digest the launch recorded "
+       f"({expected[:12]}): they are not the rows the generator sampled"))
 
 
 def table_plan(name: str,
