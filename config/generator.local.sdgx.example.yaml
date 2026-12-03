@@ -35,6 +35,7 @@ io:
   freetext_pools_table: sdfb-local.synthetic_rag.freetext_pools
   source_stats_table: sdfb-local.synthetic_rag.source_table_stats
   fk_fanout_stats_table: sdfb-local.synthetic_data_quality.fk_fanout_stats
+  rag_chunks_table: sdfb-local.synthetic_rag.rag_chunks
   create_if_not_exists: 'true'
 guardrails:
   env: dev

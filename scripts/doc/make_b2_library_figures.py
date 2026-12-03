@@ -234,39 +234,54 @@ def fig_dependence():
 # In every run below `row.null_pattern_tvd` passes and so do the copying
 # tests the loop prints; `table.pmse_ratio` fails in every one, as it does
 # under `empirical`.
-SDGX: dict[tuple[str, str], loop.Run] = {
+SDGX: dict[tuple[str, str], loop.Cell] = {
     ("sdgx_copula", "trips"):
-        loop.Run("20261203T024950Z-trips-b2_library-sdgx_copula", (3, 18, 0),
-                 (27, 38, 0), 0.697, 0.9992, 0.416, 0.207, 0.0,
-                 (0.0246, 0.0229), 0.0646),
+        loop.Cell("20261203T024950Z-trips-b2_library-sdgx_copula", 1,
+                  (3, 18, 0), (27, 38, 0), loop.R(0.697, 0.0),
+                  loop.R(0.9992, 0.0), loop.R(0.416, 0.0), loop.R(0.207, 0.0),
+                  loop.R(0.0, 0.0), loop.R(0.0246, 0.0), 0.0229,
+                  loop.R(0.0646, 0.0)),
     ("sdgx_copula", "trips_hot_days"):
-        loop.Run("20261203T025051Z-trips_hot_days-b2_library-sdgx_copula",
-                 (2, 18, 0), (28, 42, 0), 0.4553, 0.9995, 0.3858, 0.186, 0.0,
-                 (0.3014, 0.4262), 0.3571),
+        loop.Cell("20261203T025051Z-trips_hot_days-b2_library-sdgx_copula", 1,
+                  (2, 18, 0), (28, 42, 0), loop.R(0.4553, 0.0),
+                  loop.R(0.9995, 0.0), loop.R(0.3858, 0.0), loop.R(0.186, 0.0),
+                  loop.R(0.0, 0.0), loop.R(0.3014, 0.0), 0.4262,
+                  loop.R(0.3571, 0.0)),
     ("sdgx_copula", "trips_heavy_zone"):
-        loop.Run("20261203T025148Z-trips_heavy_zone-b2_library-sdgx_copula",
-                 (7, 17, 0), (24, 35, 0), 0.468, 0.9996, 0.441, 0.2008, 0.0,
-                 (0.025, 0.0225), 0.0685),
+        loop.Cell("20261203T025148Z-trips_heavy_zone-b2_library-sdgx_copula", 1,
+                  (7, 17, 0), (24, 35, 0), loop.R(0.468, 0.0),
+                  loop.R(0.9996, 0.0), loop.R(0.441, 0.0), loop.R(0.2008, 0.0),
+                  loop.R(0.0, 0.0), loop.R(0.025, 0.0), 0.0225,
+                  loop.R(0.0685, 0.0)),
     ("sdgx_copula", "trips_regime"):
-        loop.Run("20261203T025246Z-trips_regime-b2_library-sdgx_copula",
-                 (6, 37, 0), (38, 58, 0), 0.427, 0.9989, 0.452, 0.2068, None,
-                 (0.0234, 0.0208), 0.0697),
+        loop.Cell("20261203T025246Z-trips_regime-b2_library-sdgx_copula", 1,
+                  (6, 37, 0), (38, 58, 0), loop.R(0.427, 0.0),
+                  loop.R(0.9989, 0.0), loop.R(0.452, 0.0), loop.R(0.2068,
+                                                                  0.0), None,
+                  loop.R(0.0234, 0.0), 0.0208, loop.R(0.0697, 0.0)),
     ("sdgx_ctgan", "trips"):
-        loop.Run("20261203T025444Z-trips-b2_library-sdgx_ctgan", (8, 18, 0),
-                 (19, 38, 1), 0.8581, 0.9996, 0.5122, 0.1344, 0.0,
-                 (0.0244, 0.0229), 0.0529),
+        loop.Cell("20261203T025444Z-trips-b2_library-sdgx_ctgan", 1, (8, 18, 0),
+                  (19, 38, 1), loop.R(0.8581, 0.0), loop.R(0.9996, 0.0),
+                  loop.R(0.5122, 0.0), loop.R(0.1344, 0.0), loop.R(0.0, 0.0),
+                  loop.R(0.0244, 0.0), 0.0229, loop.R(0.0529, 0.0)),
     ("sdgx_ctgan", "trips_hot_days"):
-        loop.Run("20261203T025805Z-trips_hot_days-b2_library-sdgx_ctgan",
-                 (6, 18, 12), (18, 42, 7), 0.8437, 0.9993, 0.4902, 0.1368, 0.0,
-                 (0.3296, 0.4262), 0.3307),
+        loop.Cell("20261203T025805Z-trips_hot_days-b2_library-sdgx_ctgan", 1,
+                  (6, 18, 12), (18, 42, 7), loop.R(0.8437, 0.0),
+                  loop.R(0.9993, 0.0), loop.R(0.4902, 0.0), loop.R(0.1368, 0.0),
+                  loop.R(0.0, 0.0), loop.R(0.3296, 0.0), 0.4262,
+                  loop.R(0.3307, 0.0)),
     ("sdgx_ctgan", "trips_heavy_zone"):
-        loop.Run("20261203T030128Z-trips_heavy_zone-b2_library-sdgx_ctgan",
-                 (6, 17, 0), (17, 35, 2), 0.8689, 0.9997, 0.4926, 0.1482, 0.0,
-                 (0.0234, 0.0225), 0.0604),
+        loop.Cell("20261203T030128Z-trips_heavy_zone-b2_library-sdgx_ctgan", 1,
+                  (6, 17, 0), (17, 35, 2), loop.R(0.8689, 0.0),
+                  loop.R(0.9997, 0.0), loop.R(0.4926, 0.0), loop.R(0.1482, 0.0),
+                  loop.R(0.0, 0.0), loop.R(0.0234, 0.0), 0.0225,
+                  loop.R(0.0604, 0.0)),
     ("sdgx_ctgan", "trips_regime"):
-        loop.Run("20261203T030453Z-trips_regime-b2_library-sdgx_ctgan",
-                 (3, 37, 0), (16, 58, 0), 0.6878, 0.9998, 0.5022, 0.0922, None,
-                 (0.0222, 0.0208), 0.0565),
+        loop.Cell("20261203T030453Z-trips_regime-b2_library-sdgx_ctgan", 1,
+                  (3, 37, 0), (16, 58, 0), loop.R(0.6878, 0.0),
+                  loop.R(0.9998, 0.0), loop.R(0.5022, 0.0), loop.R(0.0922,
+                                                                   0.0), None,
+                  loop.R(0.0222, 0.0), 0.0208, loop.R(0.0565, 0.0)),
 }
 # `b2_backend_fitted seconds=` on `trips`: 10,000 reference rows, 17 coupled
 # columns and the NULL pattern. Each of these launches fitted twice (the
@@ -306,7 +321,7 @@ BACKENDS = ("empirical", "sdgx_copula", "sdgx_ctgan")
 COLOR = {"empirical": ORANGE, "sdgx_copula": AQUA, "sdgx_ctgan": PURPLE}
 
 
-def run_of(backend: str, scenario: str) -> loop.Run:
+def run_of(backend: str, scenario: str) -> loop.Cell:
   if backend == "empirical":
     return loop.MEASURED[("b2_library", scenario)]
   return SDGX[(backend, scenario)]
@@ -348,7 +363,7 @@ def fig_backends():
         ax.text(
             lost / of + 0.015,
             y,
-            f"{lost} of {of}",
+            f"{lost:g} of {of}",
             va="center",
             color=INK,
             fontsize=9)
@@ -391,11 +406,12 @@ def fig_moves():
   fig.patch.set_facecolor(SURFACE)
   panels = (
       ("Columns NULL together, broken", "share of landed rows",
-       lambda r: r.null_block, lambda v: f"{v:.1%}", 0.19, 0.0),
-      ("Pickup after its drop-off", "share of landed rows", lambda r: r.ordered,
-       lambda v: f"{v:.1%}", 0.66, loop.SOURCE_ORDERED_BROKEN),
+       lambda r: r.null_block.mean, lambda v: f"{v:.1%}", 0.19, 0.0),
+      ("Pickup after its drop-off", "share of landed rows",
+       lambda r: r.ordered.mean, lambda v: f"{v:.1%}", 0.66,
+       loop.SOURCE_ORDERED_BROKEN),
       ("Detection AUC", "0.5: a classifier cannot tell the sides apart",
-       lambda r: r.auc, lambda v: f"{v:.4f}", 1.3, 0.5),
+       lambda r: r.auc.mean, lambda v: f"{v:.4f}", 1.3, 0.5),
   )
   for ax, (title, sub, value, label, top, target) in zip(
       axes, panels, strict=True):
@@ -448,23 +464,24 @@ def sdgx_table() -> str:
   for position, scenario in enumerate(loop.SCENARIOS):
     for backend in BACKENDS:
       run = run_of(backend, scenario)
-      block = "n/a" if run.null_block is None else f"{run.null_block:.1%}"
+      block = ("n/a"
+               if run.null_block is None else f"{run.null_block.mean:.1%}")
       lines.append(
-          f"| `{scenario}` | `{backend}` | {run.spearman[0]} of "
-          f"{run.spearman[1]} | {run.spearman[2]} | {run.cramers[0]} of "
-          f"{run.cramers[1]} | {run.cramers[2]} | {block} | "
-          f"{run.ordered:.1%} | {run.month:.1%} | "
-          f"{FAILING_CELLS[backend][position]} | {run.auc:.4f} |")
+          f"| `{scenario}` | `{backend}` | {run.spearman[0]:g} of "
+          f"{run.spearman[1]} | {run.spearman[2]:g} | {run.cramers[0]:g} of "
+          f"{run.cramers[1]} | {run.cramers[2]:g} | {block} | "
+          f"{run.ordered.mean:.1%} | {run.month.mean:.1%} | "
+          f"{FAILING_CELLS[backend][position]:g} | {run.auc.mean:.4f} |")
   fits = ", ".join(f"`{backend}` {seconds:.1f} s"
                    for backend, seconds in FIT_SECONDS.items())
-  hot = [run_of(b, "trips_hot_days").top_partition for b in BACKENDS]
-  shares = ", ".join(
-      f"`{b}` {landed:.1%}" for b, (landed,
-                                    _) in zip(BACKENDS, hot, strict=True))
+  hot = [run_of(b, "trips_hot_days") for b in BACKENDS]
+  shares = ", ".join(f"`{b}` {cell.top_partition.mean:.1%}"
+                     for b, cell in zip(BACKENDS, hot, strict=True))
   lines += [
       "",
       f"Fit on `trips` (10,000 reference rows, CPU): {fits}. Largest day "
-      f"of `trips_hot_days`, {hot[0][1]:.1%} of the source's rows: {shares}.",
+      f"of `trips_hot_days`, {hot[0].top_partition_source:.1%} of the "
+      f"source's rows: {shares}.",
       "",
       "| relational launch (three tables, one job) | rank-dependent pairs "
       "lost | invented | `row.null_pattern_tvd` on `orders` (fails from "

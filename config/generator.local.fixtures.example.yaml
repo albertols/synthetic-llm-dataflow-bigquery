@@ -27,11 +27,8 @@ io:
   freetext_pools_table: sdfb-local.synthetic_rag.freetext_pools
   source_stats_table: sdfb-local.synthetic_rag.source_table_stats
   fk_fanout_stats_table: sdfb-local.synthetic_data_quality.fk_fanout_stats
-  # The fourth store, the RAG chunks, is created too and left off here: every
-  # launch would write its embedding vectors and read them back, and the
-  # BigQuery emulator keeps each result for good (a 2 GB VM ran out of memory
-  # in one test session). To run the RAG population branch once, pass
-  #   -- --rag_chunks_table=sdfb-local.synthetic_rag.rag_chunks
+  # The RAG chunks: as in generator.local.example.yaml.
+  rag_chunks_table: sdfb-local.synthetic_rag.rag_chunks
   create_if_not_exists: 'true'
 free_text:
   # Both lines exist so that a run on the `customers` fixture really calls

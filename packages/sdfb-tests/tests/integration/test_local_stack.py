@@ -56,13 +56,20 @@ Design: docs/DESIGN.md §1 Architecture; §3 Serving (ADR 0047).
 
 from __future__ import annotations
 
+import contextlib
 import importlib
 import json
 import logging
+import os
 import re
 import shutil
+import signal
+import socket
 import subprocess
 import sys
+import time
+import urllib.error
+import urllib.request
 import uuid
 from pathlib import Path
 
@@ -414,15 +421,12 @@ def test_the_public_subset_in_the_emulator_is_referentially_closed(
 @pytest.mark.emulator
 def test_a_launch_writes_the_stores_a_deployment_provisions(
     bigquery_client, public_tables):  # pylint: disable=unused-argument
-  """ADR 0047 D10: with the stores named, a relational launch populates the
-    RAG chunks, records its source statistics and caches the fan-out it
-    measured, as a Dataflow launch does. The last two are load jobs the
-    emulator only finishes through the shim. The chunks store is named by
-    flag: the local config leaves it off, for the emulator's memory."""
-  _launch_relational("solution_guides", 60, [
-      "--client_type=fake",
-      f"--rag_chunks_table={PROJECT}.synthetic_rag.rag_chunks"
-  ])
+  """ADR 0047 D10: with the stores named, as the local config names them, a
+    relational launch populates the RAG chunks, records its source
+    statistics and caches the fan-out it measured, as a Dataflow launch
+    does. The last two are load jobs the emulator only finishes through the
+    shim."""
+  _launch_relational("solution_guides", 60, ["--client_type=fake"])
   for table in ("synthetic_rag.rag_chunks", "synthetic_rag.source_table_stats",
                 "synthetic_data_quality.fk_fanout_stats"):
     (count,) = _rows(bigquery_client,
@@ -442,26 +446,42 @@ def test_a_scenario_table_keeps_its_partitioning_and_descriptions(
   assert count["n"] == taxi_trips.num_rows == 3_000
 
 
+@pytest.fixture(scope="session")
+def loop_run(taxi_trips, tmp_path_factory):  # pylint: disable=unused-argument
+  """One run of the inner loop on the 3,000-row scenario: `(run directory,
+    ledger directory, the history module)`.
+
+    The ledger is a temporary directory and the history is served by the
+    emulator this session resets, so a test run is in nobody's history.
+    """
+  if shutil.which("uv") is None:
+    pytest.fail("no `uv` on PATH: the loop runs the standalone evaluator "
+                "with `uv run --project packages/sdfb-evaluation`")
+  out = tmp_path_factory.mktemp("loop")
+  loop, history = _script("loop"), _script("history")
+  work = _script("emulator_shims").DEFAULT_BIGQUERY_HOST
+  with pytest.MonkeyPatch.context() as patch:
+    patch.setattr(loop, "RUNS", out)
+    patch.setattr(loop, "SOURCES", out / "_sources")
+    patch.setattr(history, "LEDGER", out / "_history")
+    patch.setattr(history, "HOST", work)
+    assert loop.main([
+        "run", "--table", "trips", "--source_dataset", "nyc_taxi", "--num_rows",
+        "1000", "--reference_rows", "1500", "--label", "it", "--",
+        "--client_type=fake", "--seed=7"
+    ]) == 0
+    (run,) = [p for p in out.iterdir() if not p.name.startswith("_")]
+    yield run, out / "_history", history
+
+
 @pytest.mark.emulator
-@pytest.mark.usefixtures("taxi_trips")
-def test_the_loop_scores_what_a_launch_landed(tmp_path, monkeypatch):
+def test_the_loop_scores_what_a_launch_landed(loop_run):
   """ADR 0047 D12, end to end: launch, export in reference order, the
     standalone evaluator offline, the digest, the scoreboard. The engine
     draws each column on its own, so the readings are the known defect: the
     evaluator fails the correlation and detection tests, no dependent pair
     survives, and the within-row rules of the source are broken."""
-  if shutil.which("uv") is None:
-    pytest.fail("no `uv` on PATH: the loop runs the standalone evaluator "
-                "with `uv run --project packages/sdfb-evaluation`")
-  loop = _script("loop")
-  monkeypatch.setattr(loop, "RUNS", tmp_path)
-  monkeypatch.setattr(loop, "SOURCES", tmp_path / "_sources")
-  assert loop.main([
-      "run", "--table", "trips", "--source_dataset", "nyc_taxi", "--num_rows",
-      "1000", "--reference_rows", "1500", "--label", "it", "--",
-      "--client_type=fake"
-  ]) == 0
-  (run,) = [p for p in tmp_path.iterdir() if p.name != "_sources"]
+  run, _, _ = loop_run
   board = json.loads((run / "scoreboard.json").read_text(encoding="utf-8"))
   trips = board["tables"]["trips"]
   assert (trips["rows_source"], trips["rows_synthetic"]) == (3_000, 1_000)
@@ -477,6 +497,8 @@ def test_the_loop_scores_what_a_launch_landed(tmp_path, monkeypatch):
   }
   assert rules[("ordered", ("pickup_datetime", "dropoff_datetime"))] > 0.2
   assert trips["partition"]["column"] == "pickup_datetime"
+  # What the run cost, for the ledger.
+  assert board["seconds"]["launch"] > 0 and board["seconds"]["evaluate"] > 0
   # The evidence pack the report prompt reads, both sides.
   for side in ("real", "oss"):
     assert (run / "digest" / side / "evaluation_digest.json").is_file()
@@ -487,6 +509,179 @@ def test_the_loop_scores_what_a_launch_landed(tmp_path, monkeypatch):
       (run / "fixture" / "trips.source.json").read_text(encoding="utf-8"))
   assert [row["pickup_datetime"] for row in exported[:5]
          ] == [row["pickup_datetime"].isoformat() for row in first]
+
+
+@pytest.mark.emulator
+def test_a_loop_runs_evaluation_names_the_generation_it_scored(
+    loop_run, bigquery_client):
+  """ADR 0047 D13: the launch's `validation_runs` rows travel with the
+    evaluation, so its registry row names the run ids, the generator's
+    version and its configuration; both are in the ledger, and in the
+    history the GUI reads."""
+  run, ledger, history = loop_run
+  board = json.loads((run / "scoreboard.json").read_text(encoding="utf-8"))
+  entry = history.entry(run.name, ledger)
+  assert history.unlinked(entry) == []
+  final, (launched,) = entry.final(), entry.generation()
+  assert final["base_run_id"] == launched["run_id"] == board["run_id"]
+  assert final["params_source"] == "validation_runs"
+  assert final["generator_version"] == launched["generator_version"]
+  assert final["generator_config_digest"] == launched["config_digest"]
+  assert final["seed"] == "7"
+  # The evaluator's reference panel is the sample the generator digested.
+  assert [(t["run_id"], t["reference_verified"]) for t in final["tables"]
+         ] == [(launched["run_id"], True)]
+  facts = entry.facts()
+  assert facts["rows_landed"] == 1_000 and facts["rows_per_second"] > 0
+  identifier = final["evaluation_id"]
+  (served,) = _rows(
+      bigquery_client, "SELECT a.evaluation_id, r.run_id, r.generator_version "
+      f"FROM `{QUALITY}.evaluation_latest` AS a "
+      f"JOIN `{QUALITY}.validation_runs` AS r ON r.run_id = a.base_run_id "
+      f"WHERE a.evaluation_id = '{identifier}'")
+  assert served["run_id"] == launched["run_id"]
+  assert served["generator_version"] == launched["generator_version"]
+  # The nested record reads back field by field: the reason rows are
+  # inserted and not loaded (the emulator misreads a loaded record).
+  (table,) = _rows(
+      bigquery_client, "SELECT t.name, t.run_id, t.scope_reason FROM "
+      f"`{QUALITY}.evaluation_latest` AS a, UNNEST(a.tables) AS t "
+      f"WHERE a.evaluation_id = '{identifier}'")
+  assert (table["name"], table["run_id"]) == ("trips", launched["run_id"])
+  assert table["scope_reason"].startswith("offline fixture")
+
+
+def _free_port() -> int:
+  with socket.socket() as sock:
+    sock.bind(("127.0.0.1", 0))
+    return int(sock.getsockname()[1])
+
+
+def _get_json(url: str, timeout: float = 60.0):
+  with urllib.request.urlopen(url, timeout=timeout) as response:
+    return json.loads(response.read().decode("utf-8"))
+
+
+@pytest.fixture
+def gui_api(loop_run):  # pylint: disable=unused-argument
+  """The platform GUI's server reading the emulator the loop published to,
+    as `stack.sh gui` starts it: its base URL. Skipped where the GUI was
+    never installed (it has its own toolchain and its own checks)."""
+  gui = _REPO / "gui"
+  if shutil.which("npm") is None or not (gui / "node_modules").is_dir():
+    pytest.skip("the GUI is not installed on this machine: "
+                "`scripts/local/stack.sh gui` installs and starts it")
+  port = _free_port()
+  base = f"http://127.0.0.1:{port}"
+  env = {
+      **os.environ,
+      "DATA_SOURCE": "bigquery",
+      "GCP_PROJECT": PROJECT,
+      "BQ_EMULATOR_HOST": _script("emulator_shims").DEFAULT_BIGQUERY_HOST,
+      "PORT": str(port),
+      "LOG_LEVEL": "error",
+  }
+  # Its own process group: `npm start` runs the server as a grandchild.
+  with subprocess.Popen(["npm", "start", "--silent"],
+                        cwd=gui,
+                        env=env,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.STDOUT,
+                        start_new_session=True) as server:
+    try:
+      deadline = time.monotonic() + 60
+      while True:
+        try:
+          _get_json(f"{base}/api/health", timeout=2)
+          break
+        except (urllib.error.URLError, OSError):
+          if server.poll() is not None or time.monotonic() > deadline:
+            output = server.stdout.read().decode() if server.stdout else ""
+            pytest.fail(f"the GUI server did not start:\n{output[-2000:]}")
+          time.sleep(0.5)
+      yield base
+    finally:
+      with contextlib.suppress(ProcessLookupError):
+        os.killpg(server.pid, signal.SIGTERM)
+      server.wait(timeout=20)
+
+
+@pytest.mark.emulator
+def test_the_gui_serves_a_published_run_with_its_generation(loop_run, gui_api):
+  """ADR 0047 D13: the GUI's own queries, sent to an emulator through
+    `BQ_EMULATOR_HOST`, list the loop's run as an evaluation, join it to the
+    generation it scored and compare two evaluations of it. Every answer
+    passes the server's contract validation, or the route would answer
+    500."""
+  run, ledger, history = loop_run
+  entry = history.entry(run.name, ledger)
+  final, (launched,) = entry.final(), entry.generation()
+  identifier = final["evaluation_id"]
+  assert _get_json(f"{gui_api}/api/health")["mode"] == "bigquery"
+  listed = _get_json(f"{gui_api}/api/evaluations")
+  (item,) = [
+      row for row in listed["items"] if row["evaluation_id"] == identifier
+  ]
+  assert item["base_run_id"] == launched["run_id"]
+  assert item["params_source"] == "validation_runs"
+  assert item["generator_version"] == launched["generator_version"]
+  assert item["generator_config_digest"] == launched["config_digest"]
+  one = _get_json(f"{gui_api}/api/evaluations/{identifier}")
+  assert identifier in json.dumps(one)
+  # The run view's generation record: the launch's own row and its snapshot.
+  record = _get_json(f"{gui_api}/api/evaluations/{identifier}/record")
+  assert [row["run_id"] for row in record["runs"]] == [launched["run_id"]]
+  assert record["snapshot_run_id"] == launched["run_id"]
+  assert record["snapshot"]["values"]
+  assert record["version_mismatch"] is False
+  # The list's filters, and one metric over time.
+  facets = _get_json(f"{gui_api}/api/facets")
+  assert launched["generator_version"] in json.dumps(facets)
+  trend = _get_json(
+      f"{gui_api}/api/trend?metric_id=table.detection_auc&table=trips")
+  assert identifier in json.dumps(trend)
+  # Compare needs two: the same landed rows evaluated again, which is a
+  # second evaluation of the same generation.
+  assert _script("loop").main([
+      "eval", "--table", "trips", "--source_dataset", "nyc_taxi", "--num_rows",
+      "1000", "--reference_rows", "1500", "--run_id", launched["run_id"],
+      "--label", "again"
+  ]) == 0
+  again = [
+      found.final()["evaluation_id"]
+      for found in history.entries(ledger)
+      if found.run != run.name
+  ]
+  assert len(again) == 1 and again[0] != identifier
+  compared = _get_json(f"{gui_api}/api/compare?ids={identifier},{again[0]}")
+  assert {row["evaluation_id"] for row in compared["evaluations"]
+         } == {identifier, again[0]}
+  assert compared["missing"] == []
+  assert compared["metrics"] and compared["params"]
+  # Two evaluations of one generation differ in no generation parameter.
+  assert {row["base_run_id"] for row in compared["evaluations"]
+         } == {launched["run_id"]}
+
+
+@pytest.mark.emulator
+def test_the_history_is_rebuilt_from_the_ledger_alone(loop_run,
+                                                      bigquery_client):
+  """Publishing twice adds nothing, and an emptied history comes back from
+    the files: the ledger is the record, the emulator a serving copy."""
+  run, ledger, history = loop_run
+  kept = history.entries(ledger)
+  served = history.client()
+  assert sum(history.publish(history.entry(run.name, ledger),
+                             served).values()) == 0
+  assert history.rebuild(served, ledger) == (len(kept), [])
+  (count,) = _rows(bigquery_client,
+                   f"SELECT COUNT(*) AS n FROM `{QUALITY}.evaluation_latest`")
+  assert count["n"] == len(kept) >= 1
+  (metrics,) = _rows(
+      bigquery_client,
+      f"SELECT COUNT(*) AS n FROM `{QUALITY}.evaluation_metrics`")
+  assert metrics["n"] == sum(
+      len(found.evaluation("evaluation_metrics")) for found in kept) > 0
 
 
 # ---------------------------------------------------------------------------

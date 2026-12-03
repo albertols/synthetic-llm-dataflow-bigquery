@@ -16,7 +16,10 @@
 
     uv run python scripts/local/loop.py run --table trips \\
         --source_dataset nyc_taxi --num_rows 5000 --label baseline
-    uv run python scripts/local/loop.py compare <RUN_A> <RUN_B>
+    uv run python scripts/local/loop.py sweep --table trips \\
+        --source_dataset nyc_taxi --seeds 5 --fresh
+    uv run python scripts/local/loop.py compare <RUN_OR_SWEEP> <RUN_OR_SWEEP>
+    uv run python scripts/local/loop.py history
 
 `run` does, for one table (or one relational launch), what a Dataflow run and
 its evaluation do in the cloud, on this machine and in about two minutes:
@@ -40,6 +43,20 @@ Everything lands under `runs/local_loop/<RUN>/` (gitignored):
 
 `eval` is `run` without step 1, for rows that are already landed. `show`
 prints a scoreboard again and `compare` puts two side by side.
+
+**History.** A run also keeps what its launch wrote (its `validation_runs`
+rows, which the emulator loses at the next reset) and hands them to the
+evaluator, so the evaluation names the generation it scored: the run ids,
+the generator's version, its configuration. Both go to the ledger under
+`runs/local_history/<RUN>/` and from there to the run history the GUI reads
+(`history.py`, `stack.sh gui`). `history` lists the ledger: what ran, on
+which code and configuration, what it scored and what it cost.
+
+**Seeds.** One run is one seed, and two seeds do not score the same. `sweep`
+repeats a run over several seeds and keeps a mean and a spread per reading
+(`sweeps.py`); `compare` then calls a difference `moved` only when it
+exceeds that spread, and `baseline set` names the sweep later runs are
+measured against (`run --against baseline`).
 
 The BigQuery emulator keeps the result of every query it ever ran, and a
 whole table read back is its largest. So the source side of an export is
@@ -69,17 +86,22 @@ import datetime
 import decimal
 import json
 import os
+import re
+import resource
 import shutil
 import subprocess
 import sys
+import threading
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 import emulator_shims
+import history
 import row_checks
 import seed_emulators
+import sweeps
 
 REPO = Path(__file__).resolve().parents[2]
 RUNS = REPO / "runs" / "local_loop"
@@ -89,6 +111,21 @@ EVALUATOR = REPO / "packages" / "sdfb-evaluation"
 DIGEST = REPO / "scripts" / "e2e" / "evaluation_digest.py"
 DIGEST_DIR = "digest"
 DEFAULT_REFERENCE_ROWS = 10_000
+# The most rows of a table handed to the evaluator, per side. A larger table
+# is evaluated on a uniform sample of that size and counted whole by SQL.
+DEFAULT_EVAL_ROWS = 100_000
+DEFAULT_SEEDS = 5
+# How far apart a sweep's seeds are. With an explicit seed the pipeline draws
+# batch `b` from `seed + b` (`GenerateBatchDoFn._batch_seeds`), so two seeds
+# closer than a launch has batches replay each other: `--seed 2` lands the
+# rows of `--seed 1`, all but one batch at each end. Measured: 4,976 of
+# 5,000 rows the same. Spaced by more than any launch here has batches, the
+# seeds share none.
+SEED_STRIDE = 1_000_003
+# The container whose memory a run's peak is read from, and how often.
+EMULATOR_CONTAINER = "sdfb-local-bigquery-1"
+MEMORY_POLL_S = 2.0
+_MEMORY_UNITS = {"KiB": 1 / 1024, "MiB": 1.0, "GiB": 1024.0}
 # Above this a reading is printed as a count, not to four decimals.
 _LARGE = 100
 # How many failing columns a scoreboard line names before it says "…".
@@ -169,19 +206,41 @@ def content_key(client: Any, fqn: str) -> tuple[int, str]:
 
 
 def read_source(client: Any, fqn: str, rows: int) -> list[dict[str, Any]]:
-  """Every source row, in the order a launch ranks them for its sample."""
+  """The first `rows` source rows in the order a launch ranks them for its
+    sample.
+
+    That order is a hash of each row, so any prefix of it is a uniform
+    sample of the table: the first rows are the launch's reference sample,
+    the next as many its holdout, and whatever follows a sample of the
+    rest. One query serves all three.
+    """
   from sdfb_beam.io.bq_sources import load_reference_rows  # pylint: disable=import-outside-toplevel
   return load_reference_rows(table=fqn, limit=rows, client=client)
 
 
-def export_source(client: Any, fqn: str, names: Sequence[str],
-                  path: Path) -> int:
-  """Write `fqn`'s rows to `path` in reference order; returns how many.
+def sample_size(total: int, eval_rows: int, reference_rows: int) -> int:
+  """How many rows of a `total`-row source go to the evaluator: all of
+    them up to `eval_rows`, and never fewer than the reference sample and
+    its holdout. `eval_rows` 0 means all of them."""
+  if eval_rows <= 0:
+    return total
+  return min(total, max(eval_rows, 2 * reference_rows))
 
-    Read from the emulator once per table content (module docstring), then
-    linked from `SOURCES`.
+
+def export_source(client: Any,
+                  fqn: str,
+                  names: Sequence[str],
+                  path: Path,
+                  eval_rows: int = 0,
+                  reference_rows: int = 0) -> tuple[int, int]:
+  """Write `fqn`'s rows to `path` in reference order; returns (rows in the
+    table, rows written).
+
+    Read from the emulator once per table content and sample size (module
+    docstring), then linked from `SOURCES`.
     """
-  rows, checksum = content_key(client, fqn)
+  total, checksum = content_key(client, fqn)
+  rows = sample_size(total, eval_rows, reference_rows)
   cached = SOURCES / f"{fqn.split('.', 1)[1]}.{rows}.{checksum}.json"
   if not cached.is_file():
     SOURCES.mkdir(parents=True, exist_ok=True)
@@ -192,13 +251,64 @@ def export_source(client: Any, fqn: str, names: Sequence[str],
     os.link(cached, path)
   except OSError:
     shutil.copyfile(cached, path)
-  return rows
+  return total, rows
 
 
-def read_landed(client: Any, fqn: str) -> list[dict[str, Any]]:
-  """Every landed row. A query, not `list_rows`: the emulator's row listing
-    answers with the rows of another dataset's table of the same name."""
-  return [dict(row.items()) for row in client.query(f"SELECT * FROM `{fqn}`")]
+def read_landed(client: Any,
+                fqn: str,
+                eval_rows: int = 0) -> tuple[int, list[dict[str, Any]]]:
+  """(rows landed, the rows for the evaluator): every landed row, or a
+    uniform sample of `eval_rows` of them when there are more.
+
+    Queries, not `list_rows`: the emulator's row listing answers with the
+    rows of another dataset's table of the same name. The sample is the
+    first rows by a hash of each row, the rule the source side uses.
+    """
+  (count,) = client.query(f"SELECT COUNT(*) AS n FROM `{fqn}`").result()
+  total = int(count["n"])
+  sql = f"SELECT * FROM `{fqn}`"
+  if 0 < eval_rows < total:
+    sql = (f"SELECT * FROM `{fqn}` AS syn ORDER BY "
+           f"FARM_FINGERPRINT(TO_JSON_STRING(syn)) LIMIT {int(eval_rows)}")
+  return total, [dict(row.items()) for row in client.query(sql)]
+
+
+def partition_shares(client: Any, fqn: str, column: str) -> dict[str, int]:
+  """Rows per day of `column` over the whole table, counted by the
+    emulator: exact, whatever the evaluator was handed."""
+  rows = client.query(
+      f"SELECT CAST(DATE(`{column}`) AS STRING) AS day, COUNT(*) AS n "
+      f"FROM `{fqn}` WHERE `{column}` IS NOT NULL GROUP BY day")
+  return {str(row["day"]): int(row["n"]) for row in rows}
+
+
+def whole_table(client: Any, source_fqn: str, landing_fqn: str,
+                column: str | None) -> dict[str, Any]:
+  """What is true of both whole tables when the evaluator saw a sample:
+    how the rows spread over the partition days, both sides."""
+  if not column:
+    return {}
+  source = partition_shares(client, source_fqn, column)
+  landed = partition_shares(client, landing_fqn, column)
+  total_source, total_landed = sum(source.values()), sum(landed.values())
+  if not total_source or not total_landed:
+    return {}
+  top = max(source, key=lambda day: source[day])
+  distance = sum(
+      abs(
+          source.get(day, 0) / total_source - landed.get(day, 0) / total_landed)
+      for day in set(source) | set(landed)) / 2
+  return {
+      "partition": {
+          "column": column,
+          "days_source": len(source),
+          "days_synthetic": len(landed),
+          "share_tvd": round(distance, 6),
+          "top_day": top,
+          "top_share_source": round(source[top] / total_source, 6),
+          "top_share_synthetic": round(landed.get(top, 0) / total_landed, 6),
+      }
+  }
 
 
 def _write_rows(path: Path, names: Sequence[str],
@@ -211,24 +321,66 @@ def _write_rows(path: Path, names: Sequence[str],
       encoding="utf-8")
 
 
-def landed_tables(client: Any, landing_dataset: str, run_id: str) -> list[str]:
-  """The tables run `run_id` landed in `landing_dataset`, oldest first.
+def launch_rows(client: Any, run_id: str) -> list[dict[str, Any]]:
+  """The `validation_runs` rows launch `run_id` wrote, oldest first, as JSON
+    cells.
 
-    A relational launch records one `validation_runs` row per table, under
-    run ids that extend the launch's.
+    A relational launch records one row per table, under run ids that extend
+    the launch's. The emulator loses these rows at its next reset, and they
+    are the only record of which code and configuration generated what the
+    evaluation scores: the loop hands them to the evaluator and keeps them
+    in the ledger (`history.py`).
     """
+  from google.cloud import bigquery  # pylint: disable=import-outside-toplevel
   project = emulator_shims.DEFAULT_PROJECT
-  rows = client.query(
-      "SELECT landing_table, MIN(created_at) AS first_at FROM "
+  job = client.query(
+      "SELECT * FROM "
       f"`{project}.{seed_emulators.QUALITY_DATASET}.validation_runs` "
-      f"WHERE STARTS_WITH(run_id, '{run_id}') GROUP BY landing_table "
-      "ORDER BY first_at")
-  prefix = f"{project}.{landing_dataset}."
-  return [
+      "WHERE run_id = @run OR STARTS_WITH(run_id, CONCAT(@run, '-')) "
+      "ORDER BY created_at",
+      job_config=bigquery.QueryJobConfig(query_parameters=[
+          bigquery.ScalarQueryParameter("run", "STRING", run_id)
+      ]))
+  return [{
+      column: json_cell(value) for column, value in row.items()
+  } for row in job.result()]
+
+
+def landed_tables(rows: Sequence[Mapping[str, Any]],
+                  landing_dataset: str) -> list[str]:
+  """The tables a launch landed in `landing_dataset`, in the order it
+    recorded them (`launch_rows`)."""
+  prefix = f"{emulator_shims.DEFAULT_PROJECT}.{landing_dataset}."
+  names = [
       str(row["landing_table"])[len(prefix):]
       for row in rows
-      if str(row["landing_table"]).startswith(prefix)
+      if str(row.get("landing_table") or "").startswith(prefix)
   ]
+  return list(dict.fromkeys(names))
+
+
+def launch_fields(rows: Sequence[Mapping[str, Any]],
+                  relationships: str | None) -> dict[str, str]:
+  """What no `validation_runs` row records about the launch, for the
+    evaluator's fixture: when it ran, and which relationship model it
+    applied."""
+  times = sorted(
+      str(row[column])
+      for row in rows
+      for column in ("launched_at", "created_at")
+      if row.get(column))
+  fields = {"started_at": times[0], "finished_at": times[-1]} if times else {}
+  if relationships:
+    from sdfb_core.contracts.relationships import parse_relationship_model  # pylint: disable=import-outside-toplevel
+    text = (REPO / relationships).read_text(encoding="utf-8")
+    fields["model_name"] = parse_relationship_model(
+        text, source=relationships).model
+    digest = next((row["relationships_digest"]
+                   for row in rows
+                   if row.get("relationships_digest")), None)
+    if digest:
+      fields["model_sha"] = str(digest)
+  return fields
 
 
 def _model_tables(path: str | None) -> dict[str, Any]:
@@ -239,17 +391,35 @@ def _model_tables(path: str | None) -> dict[str, Any]:
   return dict(parse_relationship_model(text, source=path).tables)
 
 
-def export(client: Any, out: Path, *, tables: Sequence[str],
-           source_dataset: str, landing_dataset: str, engine: str,
-           reference_rows: int, relationships: str | None) -> dict[str, Any]:
+def export(
+    client: Any,
+    out: Path,
+    *,
+    tables: Sequence[str],
+    source_dataset: str,
+    landing_dataset: str,
+    engine: str,
+    reference_rows: int,
+    relationships: str | None,
+    launch: Sequence[Mapping[str, Any]] = (),
+    eval_rows: int = 0,
+) -> dict[str, Any]:
   """Write the evaluator fixture for `tables` under `out`.
 
-    Returns what the scoreboard needs besides the evaluation: per table, its
-    schema, its partition column and where its rows are.
+    `launch` are the launch's own `validation_runs` rows (`launch_rows`):
+    with them the evaluation names the generation it scores. A table with
+    more than `eval_rows` rows goes to the evaluator as a uniform sample of
+    that size, with its true row count beside it (0: always whole). The
+    tables of a relational launch are never sampled: rows sampled table by
+    table would lose the parents their children point at. Returns what the
+    scoreboard needs besides the evaluation: per table, its schema, its
+    partition column, its row counts and where its rows are.
     """
   out.mkdir(parents=True, exist_ok=True)
   project = emulator_shims.DEFAULT_PROJECT
   model = _model_tables(relationships)
+  if relationships:
+    eval_rows = 0
   specs, meta = [], {}
   for name in tables:
     source_fqn = f"{project}.{source_dataset}.{name}"
@@ -257,16 +427,26 @@ def export(client: Any, out: Path, *, tables: Sequence[str],
     source_table = client.get_table(source_fqn)
     fields = _fields(source_table)
     names = [field["name"] for field in fields]
-    source_rows = export_source(client, source_fqn, names,
-                                out / f"{name}.source.json")
-    landed = read_landed(client, landing_fqn)
+    source_rows, source_kept = export_source(
+        client,
+        source_fqn,
+        names,
+        out / f"{name}.source.json",
+        eval_rows=eval_rows,
+        reference_rows=reference_rows)
+    landed_rows, landed = read_landed(client, landing_fqn, eval_rows)
     _write_rows(out / f"{name}.synthetic.json", names, landed)
+    sampled = source_kept < source_rows or len(landed) < landed_rows
     relations = model.get(name)
     specs.append({
-        "name": name,
-        "schema": fields,
-        "pk": list(relations.pk) if relations else [],
-        "identity": list(relations.identity) if relations else [],
+        "name":
+            name,
+        "schema":
+            fields,
+        "pk":
+            list(relations.pk) if relations else [],
+        "identity":
+            list(relations.identity) if relations else [],
         "edges": [{
             "cols": list(edge.cols),
             "ref": edge.ref,
@@ -275,22 +455,45 @@ def export(client: Any, out: Path, *, tables: Sequence[str],
         }
                   for edge in (relations.fk if relations else ())
                   if edge.ref in tables],
-        "panel_rows": min(reference_rows, source_rows),
-        "landing_table": landing_fqn,
-        "source_table": source_fqn,
+        "panel_rows":
+            min(reference_rows, source_rows),
+        "landing_table":
+            landing_fqn,
+        "source_table":
+            source_fqn,
+        # The tables' true counts, when the files hold a sample of them.
+        **({
+            "rows_source": source_rows,
+            "rows_synthetic": landed_rows
+        } if sampled else {}),
     })
+    column = _partition_column(source_table)
     meta[name] = {
         "fields": fields,
-        "partition_column": _partition_column(source_table),
+        "partition_column": column,
         "rows_source": source_rows,
-        "rows_synthetic": len(landed),
+        "rows_synthetic": landed_rows,
     }
+    note = ""
+    if sampled:
+      meta[name]["rows_evaluated"] = [source_kept, len(landed)]
+      meta[name]["whole"] = whole_table(client, source_fqn, landing_fqn, column)
+      note = f" (evaluated on {source_kept:,} and {len(landed):,})"
     print(f"exported {name}: {source_rows:,} source rows, "
-          f"{len(landed):,} landed rows")
+          f"{landed_rows:,} landed rows{note}")
   # Parents first, as the evaluator's manifest asks.
   order = {name: index for index, name in enumerate(tables)}
   specs.sort(key=lambda spec: (len(spec["edges"]), order[spec["name"]]))
-  manifest = {"project": project, "params": {"engine": engine}, "tables": specs}
+  manifest: dict[str, Any] = {
+      "project": project,
+      "params": {
+          "engine": engine
+      },
+      "tables": specs
+  }
+  if launch:
+    manifest["validation_runs"] = [dict(row) for row in launch]
+    manifest["launch"] = launch_fields(launch, relationships)
   (out / "fixture.json").write_text(
       json.dumps(manifest, indent=1), encoding="utf-8")
   return meta
@@ -318,32 +521,129 @@ def typed_rows(path: Path, fields: Sequence[Mapping[str, str]]) -> list[dict]:
 # --------------------------------------------------------------------------
 # the steps that are other programs
 # --------------------------------------------------------------------------
-def _step(name: str, argv: Sequence[str], log: Path) -> None:
-  """Run one step with its output in `log`; stop the loop if it fails."""
+def peak_mib(max_rss: int, platform: str = sys.platform) -> int:
+  """`ru_maxrss` in MiB: macOS reports bytes, Linux kibibytes."""
+  return round(max_rss / (1024 * 1024 if platform == "darwin" else 1024))
+
+
+def _step(name: str,
+          argv: Sequence[str],
+          log: Path,
+          peaks: dict[str, int] | None = None) -> float:
+  """Run one step with its output in `log`; stop the loop if it fails.
+    Returns the seconds it took, and notes in `peaks` the most memory any
+    one of the step's processes held, in MiB."""
   started = time.monotonic()
-  with log.open("w", encoding="utf-8") as handle:
-    done = subprocess.run(
-        argv, cwd=REPO, stdout=handle, stderr=subprocess.STDOUT, check=False)
+  with log.open(
+      "w", encoding="utf-8") as handle, subprocess.Popen(
+          argv, cwd=REPO, stdout=handle, stderr=subprocess.STDOUT) as process:
+    # `wait4` and not `wait`: it returns this child's own resource usage.
+    _, status, usage = os.wait4(process.pid, 0)
+    process.returncode = os.waitstatus_to_exitcode(status)
   seconds = time.monotonic() - started
-  if done.returncode:
+  if process.returncode:
     tail = log.read_text(encoding="utf-8", errors="replace").splitlines()[-15:]
     print("\n".join(tail), file=sys.stderr)
-    raise StepFailedError(f"{name} failed (exit {done.returncode}): "
+    raise StepFailedError(f"{name} failed (exit {process.returncode}): "
                           f"{_shown(log)}")
+  if peaks is not None:
+    peaks[name] = peak_mib(usage.ru_maxrss)
   print(f"{name}: {seconds:.0f} s")
+  return seconds
 
 
-def fresh_stack(source_dataset: str, table: str, log: Path) -> None:
-  """Reset the emulators and seed them again, with `table` when it is a
-    skew scenario (the fixtures and the public tables come back on their
-    own)."""
-  _step("reset", [str(STACK), "reset"], log)
+def fresh_stack(
+    source_dataset: str,
+    table: str,
+    log: Path,
+    source_rows: int | None = None,
+    peaks: dict[str, int] | None = None,
+    users: int | None = None,
+    after_reset: Callable[[], None] | None = None) -> dict[str, float]:
+  """Reset the emulators and seed them again. The fixtures and the default
+    subset of the public tables come back on their own; this adds `table`
+    when it is a skew scenario (at `source_rows` rows when given), or
+    reloads the public tables at `users` users when that is asked of them
+    (0: every row). The run history is not reset. `after_reset` is called
+    once the emulators are new. Returns each step's seconds."""
+  seconds = {"reset": _step("reset", [str(STACK), "reset"], log, peaks)}
+  if after_reset is not None:
+    after_reset()
+  seed = [sys.executable, str(REPO / "scripts" / "local" / "seed_emulators.py")]
   if source_dataset == seed_emulators.skew_scenarios.SOURCE_DATASET:
-    _step("seed", [
-        sys.executable,
-        str(REPO / "scripts" / "local" / "seed_emulators.py"), "--scenario",
-        table
-    ], log.with_name("seed.log"))
+    size = ["--rows", str(source_rows)] if source_rows else []
+    seed += ["--scenario", table, *size]
+  elif (source_dataset == seed_emulators.PUBLIC_SOURCE_DATASET and
+        users is not None):
+    seed += ["--public", "--users", str(users), "--replace"]
+  else:
+    return seconds
+  seconds["seed"] = _step("seed", seed, log.with_name("seed.log"), peaks)
+  return seconds
+
+
+class MemoryPeak:
+  """The BigQuery emulator's peak memory while a block runs, in MiB.
+
+    `docker stats` is sampled every two seconds on a thread; `peak` is None
+    when Docker never answered (another runtime, or no container by that
+    name). `restart` forgets what was seen so far: a run that resets the
+    emulator first must not count what the previous run left in it.
+    """
+
+  def __init__(self, container: str = EMULATOR_CONTAINER) -> None:
+    self._container = container
+    self._stop = threading.Event()
+    self._thread = threading.Thread(target=self._watch, daemon=True)
+    self._lock = threading.Lock()
+    self._epoch = 0
+    self.peak: int | None = None
+
+  def restart(self) -> None:
+    """Start the peak again; a sample already on its way is dropped."""
+    with self._lock:
+      self._epoch += 1
+      self.peak = None
+
+  def note(self, used: float | None, epoch: int) -> None:
+    """Count one sample taken during `epoch`."""
+    with self._lock:
+      if used is not None and epoch == self._epoch:
+        self.peak = max(self.peak or 0, round(used))
+
+  @staticmethod
+  def parse(usage: str) -> float | None:
+    """`1.935GiB / 7.738GiB` -> 1981.4 (MiB); None for anything else."""
+    match = re.match(r"\s*([0-9.]+)\s*(KiB|MiB|GiB)", usage)
+    if match is None:
+      return None
+    return float(match.group(1)) * _MEMORY_UNITS[match.group(2)]
+
+  def _watch(self) -> None:
+    while not self._stop.is_set():
+      epoch = self._epoch
+      try:
+        done = subprocess.run([
+            "docker", "stats", "--no-stream", "--format", "{{.MemUsage}}",
+            self._container
+        ],
+                              capture_output=True,
+                              text=True,
+                              timeout=15,
+                              check=False)
+        used = self.parse(done.stdout)
+      except (OSError, subprocess.SubprocessError):
+        used = None
+      self.note(used, epoch)
+      self._stop.wait(MEMORY_POLL_S)
+
+  def __enter__(self) -> MemoryPeak:
+    self._thread.start()
+    return self
+
+  def __exit__(self, *exc: object) -> None:
+    self._stop.set()
+    self._thread.join(timeout=20)
 
 
 def launch_argv(args: argparse.Namespace, run_id: str,
@@ -365,15 +665,20 @@ def launch_argv(args: argparse.Namespace, run_id: str,
   ]
 
 
-def evaluate(run_dir: Path) -> dict[str, Any]:
-  """Steps 3 and 4: the evaluator on the fixture, its report, the digest."""
+def evaluate(
+    run_dir: Path,
+    peaks: dict[str, int] | None = None
+) -> tuple[dict[str, Any], dict[str, float]]:
+  """Steps 3 and 4: the evaluator on the fixture, its report, the digest.
+    Returns the report and the seconds of each step; `peaks` as in `_step`."""
   evaluation = run_dir / "evaluation"
   tool = ["uv", "run", "--project", str(EVALUATOR), "sdfb-eval"]
-  _step("evaluate", [
+  seconds = {}
+  seconds["evaluate"] = _step("evaluate", [
       *tool, "run", "--fixture_dir",
       str(run_dir / "fixture"), "--sink", "local_json", "--output_local",
       str(evaluation)
-  ], run_dir / "evaluate.log")
+  ], run_dir / "evaluate.log", peaks)
   (written,) = [path for path in evaluation.iterdir() if path.is_dir()]
   report = run_dir / "report.json"
   with report.open("w", encoding="utf-8") as handle:
@@ -387,13 +692,13 @@ def evaluate(run_dir: Path) -> dict[str, Any]:
         check=False)
   if done.returncode:
     raise StepFailedError(f"report failed: {done.stderr[-500:]}")
-  _step("digest", [
+  seconds["digest"] = _step("digest", [
       sys.executable,
       str(DIGEST), "digest", "--report-json",
       str(report), "--out-root",
       str(run_dir), "--report-id", DIGEST_DIR
   ], run_dir / "digest.log")
-  return json.loads(report.read_text(encoding="utf-8"))
+  return json.loads(report.read_text(encoding="utf-8")), seconds
 
 
 # --------------------------------------------------------------------------
@@ -440,6 +745,11 @@ def _table_board(name: str, metrics: Sequence[Mapping[str, Any]],
   board: dict[str, Any] = {
       "rows_source": meta["rows_source"],
       "rows_synthetic": meta["rows_synthetic"],
+      # Present when the evaluator saw a sample: how many rows of each side,
+      # and what was counted over the whole tables instead.
+      **{
+          key: meta[key] for key in ("rows_evaluated", "whole") if key in meta
+      },
       "structure": {
           m: single[m] for m, _ in STRUCTURE if m in single
       },
@@ -523,9 +833,26 @@ def render(board: Mapping[str, Any]) -> str:
   for name, table in board["tables"].items():
     lines += [
         f"## {name}", "", f"{table['rows_source']:,} source rows, "
-        f"{table['rows_synthetic']:,} landed.", "",
-        "| reading | value | baseline | status |", "|---|---:|---:|---|"
+        f"{table['rows_synthetic']:,} landed.", ""
     ]
+    if "rows_evaluated" in table:
+      kept_source, kept_landed = table["rows_evaluated"]
+      lines += [
+          f"Evaluated on a uniform sample: {kept_source:,} source rows and "
+          f"{kept_landed:,} landed rows. The readings below are of the "
+          "sample.", ""
+      ]
+      whole = (table.get("whole") or {}).get("partition")
+      if whole:
+        lines += [
+            f"Over the whole tables, by `{whole['column']}`: "
+            f"{whole['days_synthetic']} days landed for "
+            f"{whole['days_source']} in the source; the source's largest day "
+            f"holds {whole['top_share_synthetic']:.1%} of the landed rows "
+            f"(source {whole['top_share_source']:.1%}); share distance "
+            f"{whole['share_tvd']:.3f}.", ""
+        ]
+    lines += ["| reading | value | baseline | status |", "|---|---:|---:|---|"]
     labels = dict(STRUCTURE + PRIVACY)
     for group in ("structure", "privacy"):
       for metric, reading in table[group].items():
@@ -577,6 +904,17 @@ def _flat(board: Mapping[str, Any]) -> dict[str, Any]:
     if "partition" in table:
       flat[f"{name} · partition share distance"] = table["partition"][
           "share_tvd"]
+      flat[f"{name} · largest partition's share"] = table["partition"][
+          "top_share_synthetic"]
+    whole = (table.get("whole") or {}).get("partition")
+    if whole:
+      flat[f"{name} · partition share distance, whole tables"] = whole[
+          "share_tvd"]
+    # Each rule on its own line: an engine change is usually about one.
+    for rule in table["rules"]:
+      detail = f" ({rule['detail']})" if rule["detail"] else ""
+      flat[f"{name} · rule broken · {rule['kind']}{detail}: "
+           f"{', '.join(rule['columns'])}"] = rule["violations"]
     broken = [r["violations"] for r in table["rules"] if r["violations"]]
     flat[f"{name} · rules broken (of {len(table['rules'])})"] = len(broken)
     flat[f"{name} · worst rule violation"] = max(broken, default=0.0)
@@ -623,38 +961,141 @@ def _board(run: str) -> dict[str, Any]:
   return json.loads((_run_dir(run) / "scoreboard.json").read_text("utf-8"))
 
 
-def cmd_run(args: argparse.Namespace, passthrough: Sequence[str]) -> int:
-  """`run` and `eval`: steps 1 to 5 (or 2 to 5)."""
+def _flag(passthrough: Sequence[str], name: str) -> str | None:
+  """The value of launcher flag `--name` among the flags after `--`."""
+  for index, item in enumerate(passthrough):
+    if item == f"--{name}" and index + 1 < len(passthrough):
+      return passthrough[index + 1]
+    if item.startswith(f"--{name}="):
+      return item.split("=", 1)[1]
+  return None
+
+
+def facts_of(header: Mapping[str, Any], args: argparse.Namespace,
+             report: Mapping[str, Any], board: Mapping[str, Any],
+             rows: Sequence[Mapping[str,
+                                    Any]], sweep: str | None) -> dict[str, Any]:
+  """What the ledger keeps of a run besides its rows (`history.py`): the
+    request, the code and configuration that answered it, what it cost and
+    its headline readings."""
+  seconds = header["seconds"]
+  landed = sum(int(row.get("valid_count") or 0) for row in rows) or sum(
+      table["rows_synthetic"] for table in board["tables"].values())
+  launch = seconds.get("launch")
+  first: Mapping[str, Any] = rows[0] if rows else {}
+  evaluation = report.get("evaluation") or {}
+  rank = (board.get("dependence") or {}).get("pair.spearman_delta")
+  return {
+      **{
+          key: header[key]
+          for key in ("run", "run_id", "engine", "num_rows", "source_dataset",
+                      "landing_dataset", "reference_rows", "flags", "seconds",
+                      "emulator_peak_mib")
+      },
+      "process_peak_mib": header.get("process_peak_mib"),
+      "table": args.table,
+      "label": args.label,
+      "config": args.config,
+      "relationships": args.relationships,
+      "sweep": sweep,
+      "seed": _flag(header["flags"], "seed"),
+      "evaluation_id": board.get("evaluation_id"),
+      "generator_version": first.get("generator_version"),
+      "config_digest": first.get("config_digest"),
+      "relationship_model": evaluation.get("relationship_model"),
+      "rows_landed": landed,
+      "rows_per_second": round(landed / launch, 1) if launch else None,
+      "headline": {
+          "status":
+              board.get("status"),
+          "overall_score":
+              evaluation.get("overall_score"),
+          "rank_pairs": [
+              rank["lost"], rank["source_dependent"], rank["invented"]
+          ] if rank else None,
+      },
+  }
+
+
+def keep(run: str, run_dir: Path, rows: Sequence[Mapping[str, Any]],
+         facts: Mapping[str, Any]) -> str:
+  """Write the run's ledger entry and publish it to the run history; one
+    line saying what happened. A run whose evaluation cannot be traced to
+    its generation stays in the ledger, unpublished."""
+  from google.api_core import exceptions  # pylint: disable=import-outside-toplevel
+  written = [
+      path for path in (run_dir / "evaluation").iterdir() if path.is_dir()
+  ]
+  entry = history.record(
+      run,
+      validation_runs=[dict(row) for row in rows],
+      evaluation=written[0],
+      facts=dict(facts))
+  reasons = history.unlinked(entry)
+  if reasons:
+    return "history: kept in the ledger, not published: " + "; ".join(reasons)
+  try:
+    served = history.client()
+    if history.is_empty(served):
+      history.ensure_tables(served)
+    history.publish(entry, served)
+  except (exceptions.GoogleAPIError, OSError) as error:
+    return ("history: kept in the ledger; the run history does not answer "
+            f"({type(error).__name__}). `scripts/local/stack.sh up` serves it")
+  return "history: published (`scripts/local/stack.sh gui` shows it)"
+
+
+def run_once(args: argparse.Namespace,
+             passthrough: Sequence[str],
+             sweep: str | None = None) -> dict[str, Any]:
+  """`run` and `eval`: steps 1 to 5 (or 2 to 5), then the ledger. Returns
+    the run's scoreboard."""
   stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
   label = f"-{args.label}" if args.label else ""
   run = f"{stamp}-{args.table}-{args.engine}{label}"
   run_dir = RUNS / run
   run_dir.mkdir(parents=True)
   run_id = args.run_id or f"loop-{stamp}"
-  if args.command == "run":
-    if args.fresh:
-      fresh_stack(args.source_dataset, args.table, run_dir / "reset.log")
-    _step("launch", launch_argv(args, run_id, passthrough),
-          run_dir / "launch.log")
-  emulator_shims.install()
-  emulator_shims.require_running()
-  from google.cloud import bigquery  # pylint: disable=import-outside-toplevel
-  client = bigquery.Client()
-  tables = [args.table]
-  if args.relationships and args.command == "run":
-    tables = landed_tables(client, args.landing_dataset, run_id) or tables
-  started = time.monotonic()
-  meta = export(
-      client,
-      run_dir / "fixture",
-      tables=tables,
-      source_dataset=args.source_dataset,
-      landing_dataset=args.landing_dataset,
-      engine=args.engine,
-      reference_rows=args.reference_rows,
-      relationships=args.relationships)
-  print(f"export: {time.monotonic() - started:.0f} s")
-  report = evaluate(run_dir)
+  seconds: dict[str, float] = {}
+  peaks: dict[str, int] = {}
+  with MemoryPeak() as memory:
+    if args.command != "eval":
+      if args.fresh:
+        seconds.update(
+            fresh_stack(args.source_dataset, args.table, run_dir / "reset.log",
+                        args.source_rows, peaks, args.users, memory.restart))
+      seconds["launch"] = _step("launch", launch_argv(args, run_id,
+                                                      passthrough),
+                                run_dir / "launch.log", peaks)
+    emulator_shims.install()
+    emulator_shims.require_running()
+    from google.cloud import bigquery  # pylint: disable=import-outside-toplevel
+    client = bigquery.Client()
+    # Without a launch of its own, `eval` finds one only when told its id.
+    rows = (
+        launch_rows(client, run_id)
+        if args.command != "eval" or args.run_id else [])
+    tables = [args.table]
+    if args.relationships and args.command != "eval":
+      tables = landed_tables(rows, args.landing_dataset) or tables
+    started = time.monotonic()
+    meta = export(
+        client,
+        run_dir / "fixture",
+        tables=tables,
+        source_dataset=args.source_dataset,
+        landing_dataset=args.landing_dataset,
+        engine=args.engine,
+        reference_rows=args.reference_rows,
+        relationships=args.relationships,
+        launch=rows,
+        eval_rows=args.eval_rows)
+    seconds["export"] = time.monotonic() - started
+    print(f"export: {seconds['export']:.0f} s")
+    report, evaluated = evaluate(run_dir, peaks)
+    seconds.update(evaluated)
+  # This process holds the exported rows; its own high-water mark.
+  peaks["export"] = peak_mib(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
   header = {
       "run": run,
       "run_id": run_id,
@@ -664,6 +1105,12 @@ def cmd_run(args: argparse.Namespace, passthrough: Sequence[str]) -> int:
       "landing_dataset": args.landing_dataset,
       "reference_rows": args.reference_rows,
       "flags": list(passthrough),
+      "seconds": {
+          step: round(value, 1) for step, value in seconds.items()
+      },
+      "emulator_peak_mib": memory.peak,
+      # The most memory one process of each step held on this Mac.
+      "process_peak_mib": peaks,
   }
   board = scoreboard(run_dir, report, meta, header)
   (run_dir / "scoreboard.json").write_text(
@@ -673,9 +1120,161 @@ def cmd_run(args: argparse.Namespace, passthrough: Sequence[str]) -> int:
   print()
   print(text)
   print(f"written to {_shown(run_dir)}")
+  if not args.no_history:
+    print(
+        keep(run, run_dir, rows,
+             facts_of(header, args, report, board, rows, sweep)))
   if note := seed_emulators.tired(client):
     print(note, file=sys.stderr)
+  return board
+
+
+def readings_of(name: str) -> tuple[str, dict[str, dict[str, Any]]]:
+  """(what `name` is, its readings): a sweep's statistics, or one run's
+    numbers with no spread."""
+  sweep = sweeps.load(RUNS, name)
+  if sweep is not None:
+    return f"sweep {name} ({len(sweep['runs'])} seeds)", sweep["readings"]
+  return f"run {name}", sweeps.single(_flat(_board(name)))
+
+
+def cmd_compare(a: str, b: str, moved_only: bool = False) -> int:
+  """Two runs, two sweeps, or one of each, with the seed-to-seed spread in
+    hand where a sweep gives one."""
+  (label_a, left), (label_b, right) = readings_of(a), readings_of(b)
+  print(
+      sweeps.render_compare(
+          sweeps.compare(left, right), label_a, label_b, moved_only=moved_only))
   return 0
+
+
+def against(args: argparse.Namespace) -> str | None:
+  """What `--against` names: a run, a sweep, or with `baseline` the
+    baseline of this table and engine. None when it was not given."""
+  name = getattr(args, "against", None)
+  if name != "baseline":
+    return name
+  key = sweeps.baseline_key(args.table, args.engine)
+  name = sweeps.baselines(RUNS).get(key, "")
+  if not name:
+    raise SystemExit(f"no baseline for {key}: `loop.py baseline set "
+                     "<SWEEP>` names one")
+  return name
+
+
+def cmd_run(args: argparse.Namespace, passthrough: Sequence[str]) -> int:
+  reference = against(args)  # before the launch: a wrong name costs nothing
+  board = run_once(args, passthrough)
+  if reference:
+    print()
+    cmd_compare(reference, board["run"], moved_only=True)
+  return 0
+
+
+def sweep_seeds(first: int, count: int) -> list[int]:
+  """The seeds of a sweep: `count` of them from `first`, far enough apart
+    that no two launches draw a batch from the same seed (`SEED_STRIDE`)."""
+  return [first + index * SEED_STRIDE for index in range(count)]
+
+
+def cmd_sweep(args: argparse.Namespace, passthrough: Sequence[str]) -> int:
+  """The same launch over several seeds: one run each, then their mean and
+    spread per reading."""
+  if _flag(passthrough, "seed") is not None:
+    raise SystemExit("a sweep sets --seed itself: drop it from the flags "
+                     "after `--` (--first_seed chooses where it starts)")
+  reference = against(args)
+  stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+  label = f"-{args.label}" if args.label else ""
+  name = f"{stamp}-{args.table}-{args.engine}{label}"
+  seeds = sweep_seeds(args.first_seed, args.seeds)
+  boards = []
+  for seed in seeds:
+    print(f"== sweep {name}: seed {seed} ({len(boards) + 1} of {len(seeds)})")
+    boards.append(run_once(args, [*passthrough, f"--seed={seed}"], sweep=name))
+  sweep = {
+      "sweep": name,
+      "table": args.table,
+      "engine": args.engine,
+      "num_rows": args.num_rows,
+      "source_dataset": args.source_dataset,
+      "config": args.config,
+      "relationships": args.relationships,
+      "flags": list(passthrough),
+      "seeds": seeds,
+      "runs": [board["run"] for board in boards],
+      "readings": sweeps.summarise([_flat(board) for board in boards]),
+  }
+  path = sweeps.save(RUNS, sweep)
+  print()
+  print(f"sweep {name}: {len(seeds)} seeds")
+  width = max(len(reading) for reading in sweep["readings"])
+  for reading, cell in sweep["readings"].items():
+    spread = "-" if cell["sd"] is None else f"{cell['sd']:.4g}"
+    print(f"{reading.ljust(width)}  mean {cell['mean']:<10.4g} sd {spread}")
+  print(f"written to {_shown(path)}")
+  if reference:
+    print()
+    cmd_compare(reference, name, moved_only=True)
+  return 0
+
+
+def cmd_baseline(args: argparse.Namespace) -> int:
+  if args.action == "set":
+    sweep = sweeps.load(RUNS, args.sweep or "")
+    if sweep is None:
+      raise SystemExit(f"no sweep {args.sweep!r}; sweeps: "
+                       f"{', '.join(sweeps.names(RUNS)) or 'none yet'}")
+    print(f"baseline of {sweeps.set_baseline(RUNS, sweep)}: {sweep['sweep']}")
+    return 0
+  current = sweeps.baselines(RUNS)
+  print("\n".join(f"{key}: {name}" for key, name in sorted(current.items())) or
+        "no baseline yet: `loop.py sweep`, then `loop.py baseline set <SWEEP>`")
+  return 0
+
+
+def cmd_history(args: argparse.Namespace) -> int:
+  found = history.matching(history.entries(), args.table, args.engine,
+                           args.version)[-args.last:]
+  print(history.listing(found) if found else "no runs in the ledger yet")
+  return 0
+
+
+def _launch_arguments(sub: argparse.ArgumentParser) -> None:
+  """The arguments `run`, `eval` and `sweep` share."""
+  sub.add_argument("--table", required=True)
+  sub.add_argument("--source_dataset", default=seed_emulators.SOURCE_DATASET)
+  sub.add_argument(
+      "--landing_dataset",
+      help="default: the landing dataset of --source_dataset")
+  sub.add_argument(
+      "--engine", default="b1_rag", choices=["b1_rag", "b2_library"])
+  sub.add_argument("--num_rows", type=int, default=5_000)
+  sub.add_argument(
+      "--relationships",
+      help="a relationship model: the whole component is generated and "
+      "every table it lands is evaluated")
+  sub.add_argument("--config", help="generator config file for the launch")
+  sub.add_argument(
+      "--reference_rows",
+      type=int,
+      default=DEFAULT_REFERENCE_ROWS,
+      help="the launch's --reference_rows_limit, and the evaluator's "
+      "reference panel (default: %(default)s)")
+  sub.add_argument(
+      "--eval_rows",
+      type=int,
+      default=DEFAULT_EVAL_ROWS,
+      help="a table with more rows is evaluated on a uniform sample of this "
+      "many per side, and counted whole by SQL (0: always whole; default: "
+      "%(default)s). A relational launch is always evaluated whole")
+  sub.add_argument(
+      "--label", help="a word for the run's folder name, e.g. baseline")
+  sub.add_argument("--run_id", help="the launch's run id (default: loop-…)")
+  sub.add_argument(
+      "--no_history",
+      action="store_true",
+      help="leave the run out of the ledger and the run history")
 
 
 def parse_args(argv: list[str]) -> tuple[argparse.Namespace, list[str]]:
@@ -687,66 +1286,116 @@ def parse_args(argv: list[str]) -> tuple[argparse.Namespace, list[str]]:
   parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
   commands = parser.add_subparsers(dest="command", required=True)
   for name, text in (("run", "generate, then evaluate"),
-                     ("eval", "evaluate what is already landed")):
+                     ("eval", "evaluate what is already landed"),
+                     ("sweep", "the same run over several seeds")):
     sub = commands.add_parser(name, help=text)
-    sub.add_argument("--table", required=True)
-    sub.add_argument("--source_dataset", default=seed_emulators.SOURCE_DATASET)
+    _launch_arguments(sub)
+    if name == "eval":
+      continue
     sub.add_argument(
-        "--landing_dataset",
-        help="default: the landing dataset of --source_dataset")
+        "--fresh",
+        action="store_true",
+        help="reset the emulators and reseed the source first: every "
+        "landed table is discarded, and the emulator starts with no "
+        "query result held (the run history is kept)")
     sub.add_argument(
-        "--engine", default="b1_rag", choices=["b1_rag", "b2_library"])
-    sub.add_argument("--num_rows", type=int, default=5_000)
-    sub.add_argument(
-        "--relationships",
-        help="a relationship model: the whole component is generated and "
-        "every table it lands is evaluated")
-    sub.add_argument("--config", help="generator config file for the launch")
-    sub.add_argument(
-        "--reference_rows",
+        "--source_rows",
         type=int,
-        default=DEFAULT_REFERENCE_ROWS,
-        help="the launch's --reference_rows_limit, and the evaluator's "
-        "reference panel (default: %(default)s)")
+        help="with --fresh, seed the skew scenario at this many rows instead "
+        "of its own count (up to every trip in the public files)")
     sub.add_argument(
-        "--label", help="a word for the run's folder name, e.g. baseline")
-    sub.add_argument("--run_id", help="the launch's run id (default: loop-…)")
-    if name == "run":
+        "--users",
+        type=int,
+        help="with --fresh on thelook_ecommerce, reload the public tables at "
+        "this many users instead of the default subset (0: every row)")
+    sub.add_argument(
+        "--against",
+        help="when it is done, compare it with the sweep or run of that "
+        "name; `baseline` is the baseline of its table and engine")
+    if name == "sweep":
       sub.add_argument(
-          "--fresh",
-          action="store_true",
-          help="reset the emulators and reseed the source first: every "
-          "landed table is discarded, and the emulator starts with no "
-          "query result held")
+          "--seeds",
+          type=int,
+          default=DEFAULT_SEEDS,
+          help="how many (default: %(default)s)")
+      sub.add_argument(
+          "--first_seed",
+          type=int,
+          default=1,
+          help="the first seed; the rest follow it "
+          f"{SEED_STRIDE:,} apart, so that no two replay each other's "
+          "batches (default: %(default)s)")
   show = commands.add_parser("show", help="print a run's scoreboard again")
   show.add_argument("run", nargs="?", help="default: the latest run")
-  compare = commands.add_parser("compare", help="two scoreboards, with deltas")
+  compare = commands.add_parser(
+      "compare",
+      help="two runs or sweeps: what moved by more than the seed spread")
   compare.add_argument("run_a")
   compare.add_argument("run_b")
+  compare.add_argument(
+      "--moved", action="store_true", help="only the readings that moved")
   commands.add_parser("list", help="the runs that have a scoreboard")
+  baseline = commands.add_parser(
+      "baseline", help="the sweep later runs are measured against")
+  baseline.add_argument("action", choices=["set", "show"])
+  baseline.add_argument("sweep", nargs="?")
+  past = commands.add_parser(
+      "history", help="the ledger: what ran, on which code, what it scored")
+  past.add_argument("--table")
+  past.add_argument("--engine")
+  past.add_argument(
+      "--version",
+      help="only the runs whose generator_version contains this: a branch "
+      "name, a commit")
+  past.add_argument("--last", type=int, default=30)
   args = parser.parse_args(argv)
-  if args.command in ("run", "eval") and args.landing_dataset is None:
+  if args.command in ("run", "eval", "sweep") and args.landing_dataset is None:
     args.landing_dataset = seed_emulators.LANDING_FOR.get(
         args.source_dataset, seed_emulators.LANDING_DATASET)
   return args, passthrough
 
 
+def cmd_list(args: argparse.Namespace) -> int:
+  del args
+  names = [*_runs(), *(f"{name} (sweep)" for name in sweeps.names(RUNS))]
+  print("\n".join(names) or "no runs yet")
+  return 0
+
+
+def cmd_show(args: argparse.Namespace) -> int:
+  runs = _runs()
+  if not args.run and not runs:
+    raise SystemExit("no runs yet")
+  print(render(_board(args.run or runs[-1])))
+  return 0
+
+
+def cmd_compare_named(args: argparse.Namespace) -> int:
+  a, b = args.run_a, args.run_b
+  if sweeps.load(RUNS, a) is not None or sweeps.load(RUNS, b) is not None:
+    return cmd_compare(a, b, moved_only=args.moved)
+  # Two single runs: the plain table, and what it cannot say.
+  print(render_compare(_board(a), _board(b)))
+  print()
+  print("Neither is a sweep, so no difference above is judged against the "
+        "seed-to-seed spread: `loop.py sweep` gives one.")
+  return 0
+
+
 def main(argv: list[str] | None = None) -> int:
   """Run one command of the loop."""
   args, passthrough = parse_args(sys.argv[1:] if argv is None else argv)
-  if args.command in ("run", "eval"):
-    return cmd_run(args, passthrough)
-  if args.command == "list":
-    print("\n".join(_runs()) or "no runs yet")
-    return 0
-  if args.command == "show":
-    runs = _runs()
-    if not args.run and not runs:
-      raise SystemExit("no runs yet")
-    print(render(_board(args.run or runs[-1])))
-    return 0
-  print(render_compare(_board(args.run_a), _board(args.run_b)))
-  return 0
+  launching = {"run": cmd_run, "eval": cmd_run, "sweep": cmd_sweep}
+  if args.command in launching:
+    return launching[args.command](args, passthrough)
+  return {
+      "baseline": cmd_baseline,
+      "history": cmd_history,
+      "list": cmd_list,
+      "show": cmd_show,
+      "compare": cmd_compare_named,
+  }[args.command](
+      args)
 
 
 if __name__ == "__main__":

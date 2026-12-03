@@ -61,6 +61,7 @@ import {
   QUERIES,
   type Datasets,
   type NamedQuery,
+  type ParamType,
   type QueryName,
   type SortKey,
 } from "../queries/registry";
@@ -178,6 +179,62 @@ const dlqRows = z.array(
   }),
 );
 
+/**
+ * The client's options. With `BQ_EMULATOR_HOST` the client talks to a BigQuery
+ * emulator on this machine: its endpoint, and an auth client that adds no
+ * credentials (the library fetches a token for every other endpoint, and an
+ * emulator has no one to ask). Everything after the client is the same: the
+ * read-only check, the dry run, the bytes cap and the contract validation.
+ */
+export async function bigQueryOptions(config: ServerConfig): Promise<Record<string, unknown>> {
+  const options = { projectId: config.GCP_PROJECT, location: config.BQ_LOCATION };
+  if (!config.BQ_EMULATOR_HOST) return options;
+  const { PassThroughClient } = await import("google-auth-library");
+  return { ...options, apiEndpoint: config.BQ_EMULATOR_HOST, authClient: new PassThroughClient() };
+}
+
+const SCALAR_TYPES = new Set(["STRING", "INT64", "FLOAT64", "BOOL"]);
+
+function literal(value: unknown, type: string, name: string): string {
+  if (!SCALAR_TYPES.has(type)) throw new Error(`parameter "${name}": no literal form for type ${type}`);
+  if (value === null || value === undefined) return `CAST(NULL AS ${type})`;
+  if (type === "STRING") {
+    if (typeof value !== "string") throw new Error(`parameter "${name}" is not text`);
+    // A JSON string is a GoogleSQL string literal: both quote with ", escape
+    // " and \ with a backslash, and write control characters as \n or \uXXXX.
+    return JSON.stringify(value);
+  }
+  if (type === "BOOL") {
+    if (typeof value !== "boolean") throw new Error(`parameter "${name}" is not a boolean`);
+    return value ? "TRUE" : "FALSE";
+  }
+  const number = typeof value === "string" ? Number(value) : value;
+  if (typeof number !== "number" || !Number.isFinite(number) || (type === "INT64" && !Number.isInteger(number)))
+    throw new Error(`parameter "${name}" is not ${type === "INT64" ? "an integer" : "a number"}`);
+  return String(number);
+}
+
+/**
+ * The SQL with every `@parameter` written out as a typed literal, for an
+ * emulator (`BQ_EMULATOR_HOST`) only. The BigQuery emulator of the local stack
+ * does not implement typed query parameters: a NULL one loses its type, an
+ * array one is always read as ARRAY<STRING>, and a number must arrive as text.
+ * So `CAST(NULL AS STRING)`, `ARRAY<INT64>[5000]` and a JSON-escaped string
+ * take their place. A value never reaches the SQL unencoded: text goes through
+ * `JSON.stringify`, a number must be a finite number, and the name must be one
+ * the query declares. Against BigQuery itself parameters stay parameters.
+ */
+export function inlineParams(sql: string, params: Params, types: Record<string, ParamType>): string {
+  return sql.replace(/@([A-Za-z_][A-Za-z0-9_]*)/g, (_match, name: string) => {
+    const type = types[name];
+    if (type === undefined) throw new Error(`the SQL names @${name}, which the query does not declare`);
+    const value = params[name];
+    if (!Array.isArray(type)) return literal(value, type, name);
+    const items = Array.isArray(value) ? value : [];
+    return `ARRAY<${type[0]}>[${items.map((item) => literal(item, type[0], name)).join(", ")}]`;
+  });
+}
+
 export class BigQueryProvider implements DataProvider {
   readonly mode = "bigquery" as const;
   readonly project: string;
@@ -190,7 +247,7 @@ export class BigQueryProvider implements DataProvider {
     private readonly config: ServerConfig,
     private readonly clientFactory: () => Promise<BigQueryClient> = async () => {
       const { BigQuery } = await import("@google-cloud/bigquery");
-      const client: BigQueryClient = new BigQuery({ projectId: config.GCP_PROJECT, location: config.BQ_LOCATION });
+      const client: BigQueryClient = new BigQuery(await bigQueryOptions(config));
       return client;
     },
   ) {
@@ -240,9 +297,9 @@ export class BigQueryProvider implements DataProvider {
     else {
       const client = await this.client();
       const base = {
-        query: sql,
-        params: bound,
-        types: query.types,
+        ...(this.config.BQ_EMULATOR_HOST
+          ? { query: inlineParams(sql, bound, query.types) }
+          : { query: sql, params: bound, types: query.types }),
         location: this.location,
         useLegacySql: false,
         maximumBytesBilled: String(this.config.MAX_BYTES_BILLED),

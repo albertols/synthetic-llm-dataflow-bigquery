@@ -12,15 +12,17 @@
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
 
-# The local stack's two emulators (ADR 0047). Development only: nothing here
-# is part of a deployment, and both services listen on loopback.
+# The local stack's emulators (ADR 0047). Development only: nothing here is
+# part of a deployment, and every service listens on loopback.
 #
 #   scripts/local/stack.sh up      # start, wait until healthy, seed
 #   scripts/local/stack.sh down    # stop and discard every table and object
 #
-# Both keep their state in memory, so `down` is a clean slate. Versions are
-# pinned: an emulator's SQL dialect and job responses change between releases,
-# and the pipeline's load jobs depend on both.
+# The BigQuery emulator keeps its tables in memory and the GCS emulator its
+# objects in a volume that `down --volumes` removes (what `stack.sh down` and
+# `reset` run), so a stop is still a clean slate. Versions are pinned: an
+# emulator's SQL dialect and job responses change between releases, and the
+# pipeline's load jobs depend on both.
 name: sdfb-local
 
 services:
@@ -29,13 +31,18 @@ services:
     # `-external-url` is the address a client on the HOST is told to continue
     # a resumable upload at; the BigQuery emulator reaches the same server as
     # `gcs:4443` over the compose network.
+    # Objects on the VM's disk, not in its memory: a table staged for a load
+    # job is hundreds of megabytes once a source has a million rows.
     command:
       - -scheme=http
       - -port=4443
-      - -backend=memory
+      - -backend=filesystem
+      - -filesystem-root=/storage
       - -external-url=http://127.0.0.1:4443
     ports:
       - "127.0.0.1:4443:4443"
+    volumes:
+      - gcs-objects:/storage
 
   bigquery:
     image: ghcr.io/goccy/bigquery-emulator:0.8.1
@@ -50,9 +57,29 @@ services:
       # measured in a 2 GB VM, the third relational launch was OOM-killed.
       # With a limit it collects and a dozen fit. It still keeps every query's
       # result, so memory and response times grow until `stack.sh reset`.
-      GOMEMLIMIT: 1024MiB
+      # `stack.sh` sets the limit to a share of the VM it finds; the default
+      # here is for a 2 GB VM started by hand.
+      GOMEMLIMIT: ${SDFB_LOCAL_GOMEMLIMIT:-1024MiB}
     ports:
       - "127.0.0.1:9050:9050"   # REST
       - "127.0.0.1:9060:9060"   # gRPC (Storage Read / Write API)
     depends_on:
       - gcs
+
+  # The run history (scripts/local/history.py, ADR 0047 D13): a second
+  # BigQuery emulator, for the tables the GUI reads. `stack.sh reset` and a
+  # loop run's `--fresh` restart the two services above and leave this one
+  # alone. It is a serving copy of the ledger under runs/local_history/, so
+  # stopping it loses nothing: `stack.sh up` fills it again.
+  history:
+    image: ghcr.io/goccy/bigquery-emulator:0.8.1
+    command:
+      - --project=sdfb-local
+      - --log-level=error
+    environment:
+      GOMEMLIMIT: ${SDFB_LOCAL_HISTORY_GOMEMLIMIT:-512MiB}
+    ports:
+      - "127.0.0.1:9051:9050"   # REST
+
+volumes:
+  gcs-objects:

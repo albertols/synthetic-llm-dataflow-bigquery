@@ -32,9 +32,12 @@ This is a thin wrapper, not a second launcher. It installs the emulator shims
 tables, and calls the SAME `sdfb_beam.cli.run_pipeline.main` a Flex template
 launch calls. What differs from Dataflow is named here and nowhere else:
 
-  runner       `FnApiRunner`, Beam's in-process runner. `DirectRunner` hands
-               the pipeline to Prism, whose workers would not see the shims
-               (and ADR 0041 records why Prism is avoided for batch runs).
+  runner       `FnApiRunner`, Beam's in-process runner, with one worker.
+               `DirectRunner` hands the pipeline to Prism, whose workers
+               would not see the shims (and ADR 0041 records why Prism is
+               avoided for batch runs); `--direct_num_workers` above 1 and
+               the other `--direct_running_mode`s are refused for the same
+               reason, or because the runner fails with them.
   model        `client_type=vllm_local`: the production client over a local
                server, serving `--model` (a repo-relative directory).
   BigQuery     the emulator; `gs://sdfb-local/tmp` is the GCS emulator.
@@ -77,6 +80,10 @@ FIXTURE_CONFIG = "config/generator.local.fixtures.example.yaml"
 # recorded with the run and must not carry a home directory.
 DEFAULT_MODEL = serve_llm.DEFAULT_MODEL
 LOCAL_RUNNER = "FnApiRunner"
+# The in-process runner as it runs this pipeline: one worker. More processes
+# would not see the emulator shims, and more threads fail inside Beam
+# (`Invalid PaneInfoEncoding`, measured with four, on both engines).
+ONE_WORKER = {"--direct_running_mode": "in_memory", "--direct_num_workers": "1"}
 
 
 class RunnerRefusedError(SystemExit):
@@ -90,6 +97,13 @@ def build_argv(args: argparse.Namespace, passthrough: list[str]) -> list[str]:
       raise RunnerRefusedError(
           f"{flag}: the local stack runs in this process ({LOCAL_RUNNER}); "
           "the emulator shims do not reach another runner's workers")
+    name, _, value = flag.partition("=")
+    if name in ONE_WORKER and value != ONE_WORKER[name]:
+      raise RunnerRefusedError(
+          f"{flag}: a local launch is one worker in this process. Other "
+          "processes would not see the emulator shims, and Beam's in-process "
+          "runner fails on this pipeline with more than one thread "
+          "(`Invalid PaneInfoEncoding`; docs/LOCAL_STACK.md §10)")
   project = emulator_shims.DEFAULT_PROJECT
   relationships = args.relationships or ""
   argv = [

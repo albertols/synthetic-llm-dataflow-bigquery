@@ -21,21 +21,27 @@ Writes, under docs/designs/assets/, one figure per claim:
 
   local-loop-baseline-dependence.png
       On every skew scenario both engines lose every column pair the source
-      ties together.
+      ties together, on every seed.
   local-loop-baseline-rules.png
-      About half of the landed trips end before they start, whichever engine
-      and whichever scenario.
+      About half of the landed trips end before they start, whichever engine,
+      scenario and seed.
   local-loop-baseline-partitions.png
       Where one day holds four source rows in ten, b1_rag lands three in a
       hundred there; b2_library lands three in ten.
 
-`--table` prints the same numbers as the markdown table the design document
-carries, so that table is generated too, not typed.
+  local-loop-compare-level.png   (concept: no measured number)
+      Asked of thirty readings at 95 % each, unchanged code is usually
+      accused of a change; asked of the comparison as a whole, one time in
+      twenty.
 
-Every number is in `MEASURED`, read off the scoreboards of the baseline runs
-named there (`scripts/local/loop.py`, `runs/local_loop/<RUN>/scoreboard.json`,
-local and gitignored). A later run is a one-place edit: replace its entry and
-run this script again.
+`--table` prints the same numbers as the markdown tables the design document
+carries, so those are generated too, not typed.
+
+Every number is in `MEASURED`, read off the baseline sweeps named there
+(`scripts/local/loop.py sweep`, `runs/local_loop/_sweeps/<SWEEP>/sweep.json`
+and its runs' scoreboards, local and gitignored): a mean and a sample
+standard deviation over five seeds per cell. A later sweep is a one-place
+edit: replace its entry and run this script again.
 
 Palette matches the design-doc asset set: BLUE = the source, ORANGE = a
 defect. The OKLab separation check runs on every regeneration.
@@ -51,6 +57,11 @@ import sys
 from pathlib import Path
 from typing import NamedTuple
 
+# The loop's own comparison (`scripts/local/sweeps.py`): the margins printed
+# by `--table` are computed by the code that judges a change, not restated.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "local"))
+import sweeps
+
 import matplotlib
 
 matplotlib.use("Agg")
@@ -64,68 +75,91 @@ CVD_FLOOR = 15.0
 SRGB_CUTOFF = 0.04045
 
 
-class Run(NamedTuple):
-  """One baseline run's scoreboard, as read."""
-  run: str
-  # `pair.spearman_delta`: (lost, dependent in the source, invented).
-  spearman: tuple[int, int, int]
-  # `pair.cramers_v_delta`, the same three counts.
-  cramers: tuple[int, int, int]
-  corr_max: float  # table.corr_max_delta
-  auc: float  # table.detection_auc
+class R(NamedTuple):
+  """A reading over a sweep's seeds: mean and sample standard deviation."""
+  mean: float
+  sd: float
+
+
+class Cell(NamedTuple):
+  """One baseline sweep: an engine on a scenario, over its seeds."""
+  sweep: str
+  seeds: int
+  # `pair.spearman_delta`: (mean lost, dependent in the source, mean
+  # invented). The source is the same on every seed, so the middle one is
+  # a count.
+  spearman: tuple[float, int, float]
+  # `pair.cramers_v_delta`, the same three.
+  cramers: tuple[float, int, float]
+  corr_max: R  # table.corr_max_delta
+  auc: R  # table.detection_auc
   # Share of landed rows that break a rule the source obeys; None when the
   # scenario's source has no such rule.
-  ordered: float  # pickup_datetime <= dropoff_datetime
-  month: float  # data_file_month is the month of pickup_datetime
-  null_block: float | None  # the four columns NULL together
-  # Largest day partition's share of the rows: (landed, source).
-  top_partition: tuple[float, float]
-  partition_tvd: float  # distance between the two spreads over days
+  ordered: R  # pickup_datetime <= dropoff_datetime
+  month: R  # data_file_month is the month of pickup_datetime
+  null_block: R | None  # the four columns NULL together
+  top_partition: R  # the largest day partition's share of the landed rows
+  top_partition_source: float  # the largest day partition's, of the source
+  partition_tvd: R  # distance between the two spreads over days
 
 
 # --- MEASURED (the only place these numbers are typed) -----------------------
-# Twelve baseline runs of 2026-12-03 on an Apple M6 / 32 GB, generator 0.8.0
-# at master 39da165 plus the local-loop branch (no engine change):
-#   loop.py run --table <scenario> --source_dataset nyc_taxi --num_rows 5000 \
-#       --label baseline --fresh -- --client_type=fake
-# 24,000 source rows per scenario, 5,000 landed, reference sample 10,000.
-# For b1_rag the fake client is exact: at the product's defaults these tables
-# need no LLM call (`llm_route_unused`). One run per cell, the launch's own
-# seed.
+# Eight baseline sweeps of 2026-12-03 on an Apple M6 / 32 GB, generator 0.8.0
+# on branch feat/local-inner-loop at 1e57366 (a clean tree; no engine
+# change):
+#   loop.py sweep --table <scenario> --source_dataset nyc_taxi \
+#       --engine <engine> --num_rows 5000 --seeds 5 --label baseline \
+#       --fresh -- --client_type=fake
+# 24,000 source rows per scenario, 5,000 landed per run, reference sample
+# 10,000; seeds 1, 1000004, 2000007, 3000010, 4000013 (no batch of draws in
+# common). Each `R` is the sweep's mean and sample standard deviation of a
+# reading in `sweep.json`; the pair counts are means over the five
+# scoreboards. For b1_rag the fake client is exact: at the product's defaults
+# these tables need no LLM call (`llm_route_unused`).
 # `b2_library` sampled with its empirical backend (`b2_backend_fallback`):
 # sdgx is not fitted (docs/designs/2026-11-16-b2-library-backend-assessment.md).
-MEASURED: dict[tuple[str, str], Run] = {
+MEASURED: dict[tuple[str, str], Cell] = {
     ("b1_rag", "trips"):
-        Run("20261203T003122Z-trips-b1_rag-baseline", (18, 18, 0), (38, 38, 0),
-            0.9986, 0.9993, 0.5066, 0.4986, 0.1238, (0.0342, 0.0229), 0.2480),
-    ("b1_rag", "trips_hot_days"):
-        Run("20261203T003214Z-trips_hot_days-b1_rag-baseline", (18, 18, 0),
-            (41, 42, 0), 0.9866, 0.9996, 0.5080, 0.4280, 0.1262,
-            (0.0312, 0.4262), 0.7223),
-    ("b1_rag", "trips_heavy_zone"):
-        Run("20261203T003311Z-trips_heavy_zone-b1_rag-baseline", (17, 17, 0),
-            (34, 35, 0), 0.9769, 0.9998, 0.4986, 0.5056, 0.0968,
-            (0.0336, 0.0225), 0.2409),
-    ("b1_rag", "trips_regime"):
-        Run("20261203T003409Z-trips_regime-b1_rag-baseline", (37, 37, 0),
-            (57, 58, 0), 1.0038, 0.9997, 0.4952, 0.4972, None, (0.0342, 0.0208),
-            0.2360),
+        Cell("20261203T164132Z-trips-b1_rag-baseline", 5,
+             (18, 18, 0), (38, 38, 0), R(1.0039, 0.0166), R(0.9995, 0.0004),
+             R(0.4979, 0.0026), R(0.5003, 0.0078), R(0.1293, 0.0050),
+             R(0.0343, 0.0022), 0.0229, R(0.2482, 0.0084)),
     ("b2_library", "trips"):
-        Run("20261203T003559Z-trips-b2_library-baseline", (18, 18, 0),
-            (38, 38, 0), 1.0113, 0.9991, 0.4970, 0.4964, 0.1394,
-            (0.0232, 0.0229), 0.0624),
-    ("b2_library", "trips_hot_days"):
-        Run("20261203T003651Z-trips_hot_days-b2_library-baseline", (18, 18, 0),
-            (41, 42, 0), 0.9987, 0.9996, 0.5008, 0.3822, 0.1382,
-            (0.3080, 0.4262), 0.3522),
+        Cell("20261203T170158Z-trips-b2_library-baseline", 5, (18, 18, 0),
+             (37.8, 38, 0), R(1.0049, 0.0197), R(0.9995, 0.0002),
+             R(0.4989, 0.0085), R(0.4950, 0.0062), R(0.1344, 0.0045),
+             R(0.0232, 0.0010), 0.0229, R(0.0558, 0.0070)),
+    ("b1_rag", "trips_heavy_zone"):
+        Cell("20261203T165220Z-trips_heavy_zone-b1_rag-baseline", 5,
+             (17, 17, 0), (34.8, 35, 0), R(0.9933, 0.0020), R(0.9997, 0.0003),
+             R(0.4983, 0.0072), R(0.5089, 0.0093), R(0.1012, 0.0038),
+             R(0.0337, 0.0006), 0.0225, R(0.2453, 0.0047)),
     ("b2_library", "trips_heavy_zone"):
-        Run("20261203T003744Z-trips_heavy_zone-b2_library-baseline",
-            (17, 17, 0), (35, 35, 0), 0.9961, 0.9994, 0.4934, 0.4884, 0.1032,
-            (0.0226, 0.0225), 0.0631),
+        Cell("20261203T171140Z-trips_heavy_zone-b2_library-baseline", 5,
+             (17, 17, 0), (34.4, 35, 0), R(1.0049, 0.0197), R(0.9996, 0.0003),
+             R(0.4990, 0.0085), R(0.4952, 0.0065), R(0.1052, 0.0035),
+             R(0.0231, 0.0011), 0.0225, R(0.0575, 0.0047)),
+    ("b1_rag", "trips_hot_days"):
+        Cell("20261203T164649Z-trips_hot_days-b1_rag-baseline", 5,
+             (17.8, 18, 0), (40.2, 42, 0), R(0.9924, 0.0035), R(0.9997, 0.0001),
+             R(0.4931, 0.0060), R(0.4198, 0.0067), R(0.1328, 0.0040),
+             R(0.0326, 0.0023), 0.4262, R(0.7207, 0.0010)),
+    ("b2_library", "trips_hot_days"):
+        Cell("20261203T170645Z-trips_hot_days-b2_library-baseline", 5,
+             (17.8, 18, 0), (39.6, 42, 0), R(1.0058, 0.0141), R(0.9995, 0.0001),
+             R(0.4968, 0.0085), R(0.3796, 0.0111), R(0.1378, 0.0046),
+             R(0.3085, 0.0086), 0.4262, R(0.3406, 0.0084)),
+    ("b1_rag", "trips_regime"):
+        Cell("20261203T165708Z-trips_regime-b1_rag-baseline", 5, (37, 37, 0),
+             (57.2, 58, 0), R(0.9965, 0.0131), R(0.9998, 0.0002),
+             R(0.4984, 0.0024), R(0.4984, 0.0040), None, R(0.0344,
+                                                           0.0008), 0.0208,
+             R(0.2407, 0.0040)),
     ("b2_library", "trips_regime"):
-        Run("20261203T003838Z-trips_regime-b2_library-baseline", (37, 37, 0),
-            (57, 58, 0), 0.9929, 0.9999, 0.4916, 0.5000, None, (0.0210, 0.0208),
-            0.0518),
+        Cell("20261203T171635Z-trips_regime-b2_library-baseline",
+             5, (36.8, 37, 0), (56.6, 58, 0), R(1.0059, 0.0224),
+             R(0.9995, 0.0004), R(0.4988, 0.0084), R(0.4978, 0.0026), None,
+             R(0.0217, 0.0009), 0.0208, R(0.0613, 0.0038)),
 }
 # The source's own exception rate for the ordered pair (`trips`, the rule's
 # support in the scoreboard: 99.9 % of the source rows obey it). The other
@@ -135,6 +169,28 @@ SOURCE_ORDERED_BROKEN = 0.001
 # It is not in the figures: on fourteen rows a correlation is noise. The
 # design document states this one fact from here.
 TINY_SOURCE_ROWS, TINY_LANDED = 14, 5_000
+# Two sweeps of the same code on seeds that share no batch (`trips`,
+# `b1_rag`: the baseline sweep above against
+# 20261203T172130Z-trips-b1_rag-again, `--first_seed 500001`): how many
+# readings `loop.py compare` called moved, of how many it judged.
+SAME_CODE_MOVED, SAME_CODE_JUDGED = 0, 26
+# How many readings one scoreboard of one table holds: what the comparison's
+# 5 % is shared over when the margins of `--table` are computed.
+READINGS_PER_SCOREBOARD = SAME_CODE_JUDGED
+
+# --- CONCEPT (no measured number; exact arithmetic, nothing random) ----------
+# Why `scripts/local/sweeps.py::compare` holds a comparison to 95 % as a
+# whole and not reading by reading. The curves are the chance that at least
+# one of m independent readings is called moved between two sweeps of the
+# same code:
+#   each reading at level a          1 - (1 - a)^m
+#   the level shared out, a / m      1 - (1 - a / m)^m   (at most a: Bonferroni)
+# CONCEPT_LEVEL is the loop's (`sweeps.LEVEL`); CONCEPT_READINGS spans one
+# reading to twice a scoreboard; CONCEPT_SCOREBOARD is about what one
+# scoreboard of a single table holds, where the figure is annotated.
+CONCEPT_LEVEL = 0.95
+CONCEPT_READINGS = range(1, 61)
+CONCEPT_SCOREBOARD = 30
 
 ENGINES = ("b1_rag", "b2_library")
 SCENARIOS = ("trips", "trips_hot_days", "trips_heavy_zone", "trips_regime")
@@ -185,7 +241,7 @@ def fig_dependence():
       ax.text(
           lost / dependent + 0.015,
           row,
-          f"{lost} of {dependent} lost, {invented} invented",
+          f"{lost:g} of {dependent} lost, {invented:g} invented",
           va="center",
           color=INK,
           fontsize=10)
@@ -195,7 +251,9 @@ def fig_dependence():
     ax.set_xticks([0, 0.5, 1.0])
     ax.set_xticklabels(["0%", "50%", "100%"])
     ax.set_xlabel(
-        "rank correlation (pair.spearman_delta)", color=MUTED, fontsize=9.5)
+        "rank correlation (pair.spearman_delta) · mean of the seeds",
+        color=MUTED,
+        fontsize=9.5)
   # The panels share the axis: inverting it once puts `trips` on top in both.
   axes[0].invert_yaxis()
   fig.tight_layout(w_pad=2.0)
@@ -219,19 +277,30 @@ def fig_rules():
     _title(ax, engine, "share of landed rows that break a rule the source "
            "obeys")
     for row, (field, _, source) in enumerate(_RULES):
-      values = [
+      cells = [
           getattr(MEASURED[(engine, scenario)], field) for scenario in SCENARIOS
       ]
-      values = [v for v in values if v is not None]
+      cells = [cell for cell in cells if cell is not None]
+      values = [cell.mean for cell in cells]
       mean = sum(values) / len(values)
       ax.barh(row, mean, height=0.5, color=ORANGE, alpha=0.55, zorder=2)
+      # The seeds' spread, one standard deviation each way: where it shows
+      # at all it is narrower than the dot.
+      ax.errorbar(
+          values, [row] * len(values),
+          xerr=[cell.sd for cell in cells],
+          fmt="none",
+          ecolor=INK,
+          elinewidth=1.4,
+          capsize=3.5,
+          zorder=4)
       ax.scatter(
           values, [row] * len(values),
           s=42,
           color=ORANGE,
           edgecolors=SURFACE,
           linewidths=1.4,
-          zorder=4)
+          zorder=5)
       ax.plot([source, source], [row - 0.34, row + 0.34],
               color=BLUE,
               linewidth=2.6,
@@ -251,16 +320,18 @@ def fig_rules():
                        fontsize=10.5)
     _percent(ax, 0.66)
   axes[0].invert_yaxis()
-  axes[0].text(
-      0,
-      -0.2,
-      "bar: mean of the scenarios   ·   dot: one scenario   ·   blue line: "
-      "the source's own share",
-      transform=axes[0].transAxes,
+  fig.tight_layout(w_pad=2.0)
+  # A note for the figure, not a label of the first panel: placed after the
+  # layout, so that the panels are not squeezed to make room for it.
+  fig.subplots_adjust(bottom=0.2)
+  fig.text(
+      axes[0].get_position().x0,
+      0.05, "bar: mean of the scenarios   ·   dot: one scenario, mean of five "
+      "seeds, with their spread (±1 sd)   ·   blue line: the source's own "
+      "share",
       color=MUTED,
       fontsize=9.5,
-      va="top")
-  fig.tight_layout(w_pad=2.0)
+      va="center")
   fig.savefig(ASSETS / "local-loop-baseline-rules.png", dpi=170)
   plt.close(fig)
 
@@ -273,17 +344,25 @@ def fig_partitions():
   _style(left)
   _title(left, "trips_hot_days: the largest day partition",
          "its share of the rows, in the source and in what each engine landed")
-  source = MEASURED[("b1_rag", "trips_hot_days")].top_partition[1]
-  bars = [("source", source, BLUE)] + [
-      (engine, MEASURED[(engine, "trips_hot_days")].top_partition[0], ORANGE)
+  source = MEASURED[("b1_rag", "trips_hot_days")].top_partition_source
+  bars = [("source", R(source, 0.0), BLUE)] + [
+      (engine, MEASURED[(engine, "trips_hot_days")].top_partition, ORANGE)
       for engine in ENGINES
   ]
   for row, (_, value, color) in enumerate(bars):
-    left.barh(row, value, height=0.52, color=color, zorder=3)
+    left.barh(row, value.mean, height=0.52, color=color, zorder=3)
+    if value.sd:
+      left.errorbar([value.mean], [row],
+                    xerr=[value.sd],
+                    fmt="none",
+                    ecolor=INK,
+                    elinewidth=1.4,
+                    capsize=3.5,
+                    zorder=4)
     left.text(
-        value + 0.008,
+        value.mean + value.sd + 0.008,
         row,
-        f"{value:.0%}",
+        f"{value.mean:.0%}",
         va="center",
         color=INK,
         fontsize=10.5,
@@ -296,20 +375,34 @@ def fig_partitions():
   _percent(left, 0.5)
 
   _style(right)
-  _title(right, "Spread of the rows over the day partitions",
-         "distance from the source's spread; 0 is the same spread")
+  _title(
+      right, "Spread of the rows over the day partitions",
+      "distance from the source's spread; 0 is the same · five seeds, "
+      "±1 sd")
   rows, labels = [], []
   for scenario in SCENARIOS:
     for engine in ENGINES:
       rows.append(MEASURED[(engine, scenario)].partition_tvd)
       labels.append(f"{scenario} · {engine}")
   positions = [i + (i // len(ENGINES)) * 0.6 for i in range(len(rows))]
-  right.barh(positions, rows, height=0.62, color=ORANGE, zorder=3)
+  right.barh(
+      positions, [value.mean for value in rows],
+      height=0.62,
+      color=ORANGE,
+      zorder=3)
+  right.errorbar([value.mean for value in rows],
+                 positions,
+                 xerr=[value.sd for value in rows],
+                 fmt="none",
+                 ecolor=INK,
+                 elinewidth=1.4,
+                 capsize=3,
+                 zorder=4)
   for position, value in zip(positions, rows, strict=True):
     right.text(
-        value + 0.012,
+        value.mean + value.sd + 0.012,
         position,
-        f"{value:.2f}",
+        f"{value.mean:.2f}",
         va="center",
         color=INK,
         fontsize=10)
@@ -322,7 +415,74 @@ def fig_partitions():
   plt.close(fig)
 
 
-def markdown_table() -> str:
+def fig_compare_level():
+  """Two curves over the number of readings, annotated at one scoreboard."""
+  alpha = 1 - CONCEPT_LEVEL
+  readings = list(CONCEPT_READINGS)
+  each = [1 - (1 - alpha)**m for m in readings]
+  whole = [1 - (1 - alpha / m)**m for m in readings]
+  fig, ax = plt.subplots(figsize=(10.4, 4.6))
+  fig.patch.set_facecolor(SURFACE)
+  _style(ax)
+  ax.grid(axis="y", color=GRID, linewidth=0.8, alpha=0.9)
+  ax.grid(axis="x", visible=False)
+  _title(
+      ax, "Two sweeps of the same code: how often is something called moved?",
+      "chance that at least one reading clears its margin, by how many "
+      "readings are compared")
+  ax.plot(readings, each, color=ORANGE, linewidth=2, zorder=3)
+  ax.plot(readings, whole, color=BLUE, linewidth=2, zorder=3)
+  at = CONCEPT_SCOREBOARD
+  for series, color in ((each, ORANGE), (whole, BLUE)):
+    ax.scatter([at], [series[at - 1]],
+               s=70,
+               color=color,
+               edgecolors=SURFACE,
+               linewidths=2,
+               zorder=5)
+  ax.axvline(at, color=GRID, linewidth=1.2, zorder=1)
+  ax.text(
+      at + 1.2,
+      each[at - 1] - 0.07,
+      f"{CONCEPT_LEVEL:.0%} for each reading\n{each[at - 1]:.0%} at {at} "
+      "readings",
+      color=INK,
+      fontsize=10.5,
+      va="top")
+  ax.text(
+      at + 1.2,
+      whole[at - 1] + 0.035,
+      f"{CONCEPT_LEVEL:.0%} for the comparison as a whole (what `compare` "
+      f"does)\n{whole[at - 1]:.0%} at any number of readings",
+      color=INK,
+      fontsize=10.5,
+      va="bottom")
+  ax.text(
+      at - 0.8,
+      0.985,
+      "one scoreboard",
+      color=MUTED,
+      fontsize=9.5,
+      ha="right",
+      va="top")
+  ax.set_xlim(0, readings[-1] + 1)
+  ax.set_ylim(0, 1.0)
+  ax.set_yticks([0, 0.25, 0.5, 0.75, 1.0])
+  ax.set_yticklabels(["0%", "25%", "50%", "75%", "100%"])
+  ax.set_xlabel("readings compared", color=MUTED, fontsize=9.5)
+  fig.tight_layout()
+  fig.savefig(ASSETS / "local-loop-compare-level.png", dpi=170)
+  plt.close(fig)
+
+
+def _spread(value: R, digits: int, percent: bool = False) -> str:
+  """`mean ± sd` in a table cell."""
+  if percent:
+    return f"{value.mean:.{digits}%} ± {value.sd * 100:.{digits}f}"
+  return f"{value.mean:.{digits}f} ± {value.sd:.{digits}f}"
+
+
+def baseline_table() -> str:
   """The baseline as the table the design document carries."""
   lines = [
       "| scenario | engine | rank-dependent pairs lost | association pairs "
@@ -333,15 +493,62 @@ def markdown_table() -> str:
   for scenario in SCENARIOS:
     for engine in ENGINES:
       m = MEASURED[(engine, scenario)]
-      block = "n/a" if m.null_block is None else f"{m.null_block:.1%}"
-      lines.append(
-          f"| `{scenario}` | `{engine}` | {m.spearman[0]} of {m.spearman[1]} "
-          f"| {m.cramers[0]} of {m.cramers[1]} | {m.corr_max:.3f} "
-          f"| {m.auc:.4f} | {m.ordered:.1%} | {block} "
-          f"| {m.top_partition[0]:.1%} / {m.top_partition[1]:.1%} |")
+      block = "n/a" if m.null_block is None else _spread(m.null_block, 1, True)
+      lines.append(f"| `{scenario}` | `{engine}` | {m.spearman[0]:g} of "
+                   f"{m.spearman[1]} | {m.cramers[0]:g} of {m.cramers[1]} "
+                   f"| {_spread(m.corr_max, 3)} | {_spread(m.auc, 4)} "
+                   f"| {_spread(m.ordered, 1, True)} | {block} "
+                   f"| {_spread(m.top_partition, 1, True)} / "
+                   f"{m.top_partition_source:.1%} |")
   lines.append("")
   lines.append(f"`trips_tiny`: {TINY_SOURCE_ROWS} source rows, "
                f"{TINY_LANDED:,} rows landed by each engine.")
+  return "\n".join(lines)
+
+
+_NOISE = (
+    ("`table.corr_max_delta`", "corr_max", 3, False),
+    ("`table.detection_auc`", "auc", 4, False),
+    ("pickup after drop-off", "ordered", 1, True),
+    ("file month is not the pickup's", "month", 1, True),
+    ("NULL block broken", "null_block", 1, True),
+    ("largest partition's share", "top_partition", 1, True),
+    ("partition share distance", "partition_tvd", 3, False),
+)
+
+
+def noise_table() -> str:
+  """Per reading: the widest seed-to-seed spread of the eight cells, and
+    what a change must exceed for `compare` to call it moved, for two
+    sweeps of five seeds and for one run against the baseline."""
+  seeds = next(iter(MEASURED.values())).seeds
+  alpha = (1 - sweeps.LEVEL) / READINGS_PER_SCOREBOARD
+  lines = [
+      "| reading | widest spread of a cell (1 sd) | two sweeps of "
+      f"{seeds} must differ by | one run against the baseline by |",
+      "|---|---:|---:|---:|"
+  ]
+  for label, field, digits, percent in _NOISE:
+    cells = [getattr(cell, field) for cell in MEASURED.values()]
+    sd = max(cell.sd for cell in cells if cell is not None)
+    side = {"n": seeds, "sd": sd, "mean": 0.0}
+    alone = {"n": 1, "sd": None, "mean": 0.0}
+    margins = [
+        sweeps.margin(side, side, alpha),
+        sweeps.margin(side, alone, alpha)
+    ]
+    shown = [sd, *margins]
+    text = [
+        f"{value * 100:.{digits}f} points" if percent else f"{value:.{digits}f}"
+        for value in shown
+    ]
+    lines.append(f"| {label} | {text[0]} | {text[1]} | {text[2]} |")
+  lines.append("")
+  lines.append(
+      f"The level is {sweeps.LEVEL:.0%} for a comparison of "
+      f"{READINGS_PER_SCOREBOARD} readings, one scoreboard of one table. Two "
+      "sweeps of the same code on seeds that share no batch: "
+      f"{SAME_CODE_MOVED} of {SAME_CODE_JUDGED} readings moved.")
   return "\n".join(lines)
 
 
@@ -373,15 +580,19 @@ def _check_palette():
 
 def main() -> None:
   if "--table" in sys.argv[1:]:
-    print(markdown_table())
+    print(baseline_table())
+    print()
+    print(noise_table())
     return
   ASSETS.mkdir(parents=True, exist_ok=True)
   _check_palette()
   fig_dependence()
   fig_rules()
   fig_partitions()
-  for name in ("dependence", "rules", "partitions"):
-    print(f"wrote {ASSETS / f'local-loop-baseline-{name}.png'}")
+  fig_compare_level()
+  for name in ("baseline-dependence", "baseline-rules", "baseline-partitions",
+               "compare-level"):
+    print(f"wrote {ASSETS / f'local-loop-{name}.png'}")
 
 
 if __name__ == "__main__":
