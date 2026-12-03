@@ -72,7 +72,7 @@ VM_DISK_GB="${SDFB_LOCAL_VM_DISK_GB:-60}"
 # use before it works to stay under it (compose.yaml, GOMEMLIMIT): the one a
 # launch uses, and the run history's.
 EMULATOR_MEMORY_PERCENT=60
-HISTORY_MEMORY_PERCENT=15
+HISTORY_MEMORY_PERCENT=20
 
 # Homebrew's docker-compose is a standalone binary; Docker Desktop and
 # OrbStack ship it as the `docker compose` plugin. Either works.

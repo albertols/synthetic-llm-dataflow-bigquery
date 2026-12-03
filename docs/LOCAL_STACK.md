@@ -412,7 +412,7 @@ flowchart LR
 
 - **The launch travels with the evaluation.** The loop reads the launch's `validation_runs` rows and hands them to the evaluator in its fixture. The evaluation's registry row then carries the launch's `base_run_id`, each table's own `run_id`, the `generator_version` (which names the branch and commit), the configuration digest and snapshot, and the relationship model; each table's reference panel is verified against the digest the launch recorded.
 - **The ledger is the record.** `runs/local_history/<RUN>/` holds the launch's rows, the evaluator's files as written, and `run.json`: what BigQuery does not record (seconds per step, rows per second, the emulator's peak memory, the flags).
-- **The run history is a serving copy.** A second BigQuery emulator holds `validation_runs` and the four `evaluation_*` tables. `stack.sh reset` and `--fresh` do not touch it, and `stack.sh up` fills it from the ledger when it starts empty (the newest 300 entries; `stack.sh history rebuild --last N` for another window).
+- **The run history is a serving copy.** A second BigQuery emulator holds `validation_runs` and the four `evaluation_*` tables. `stack.sh reset` and `--fresh` do not touch it, and `stack.sh up` fills it from the ledger when it starts empty: the newest 100 entries, each of which costs the emulator about 12 MiB of memory. The ledger keeps every run and `loop.py history` reads all of them; `stack.sh history rebuild --last N` serves another window to the GUI, more with a larger VM (§10).
 - **An evaluation is published only with the generation it scored.** An entry whose evaluation does not name its launch's runs stays in the ledger and is refused, with the reason (`stack.sh history check <RUN>`). `loop.py eval` on rows that were already landed is such a run unless it is given `--run_id`.
 
 ```bash
@@ -513,7 +513,7 @@ The emulator tests **reset the stack first**, so a session always starts from fr
 | Variable | Default | What it sizes |
 |---|---:|---|
 | `SDFB_LOCAL_VM_CPUS` | 4 | the VM's CPUs |
-| `SDFB_LOCAL_VM_MEMORY_GB` | 8 | its memory. The BigQuery emulator's Go heap is asked to stay under 60 % of it, the run history's under 15 % |
+| `SDFB_LOCAL_VM_MEMORY_GB` | 8 | its memory. The BigQuery emulator's Go heap is asked to stay under 60 % of it, the run history's under 20 % |
 | `SDFB_LOCAL_VM_DISK_GB` | 60 | its disk (images, and the GCS emulator's objects). A disk can be grown, not shrunk |
 
 ```bash

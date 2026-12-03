@@ -82,8 +82,12 @@ EXTERNAL = "external"
 # Rows per insert request.
 INSERT_ROWS = 500
 # How many ledger entries the history serves unless told otherwise, newest
-# first: about 1,500 rows each, in an emulator that keeps tables in memory.
-DEFAULT_SERVED = 300
+# first. An entry is about 1,500 rows in an emulator that keeps its tables
+# in memory, and measured it costs about 12 MiB there (53 entries held
+# 613 MiB with the collector pushed as hard as it goes). A hundred fit the
+# share of an 8 GiB VM the stack gives the history; the ledger keeps all of
+# them, and `rebuild --last N` serves more on a larger VM.
+DEFAULT_SERVED = 100
 
 
 class UnlinkedError(ValueError):
