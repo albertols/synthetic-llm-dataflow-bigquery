@@ -38,6 +38,7 @@ Design: docs/DESIGN.md §1 Architecture (ADR 0047).
 from __future__ import annotations
 
 import importlib
+import json
 import os
 import subprocess
 import sys
@@ -50,6 +51,7 @@ from apache_beam.io.gcp import bigquery_tools, gce_metadata_util
 from apache_beam.io.gcp.internal.clients.bigquery import bigquery_v2_client
 from apitools.base.py import base_api
 from google.auth.credentials import AnonymousCredentials
+from google.cloud import bigquery, storage
 from google.cloud.bigquery import retry as bq_retry
 from sdfb_beam.cli import run_pipeline as launcher
 from sdfb_beam.handlers.vllm_local_client import SERVER_BIN_ENV
@@ -89,6 +91,8 @@ def shims(monkeypatch):
   for name in _RETRIES:
     retry = getattr(bq_retry, name)
     monkeypatch.setattr(retry, "_timeout", retry._timeout)
+  monkeypatch.setattr(bigquery.Client, "load_table_from_json",
+                      bigquery.Client.load_table_from_json)
   return module
 
 
@@ -227,6 +231,78 @@ def test_launcher_refuses_a_runner_the_shims_cannot_reach(flag):
     run_local.build_argv(args, passthrough)
 
 
+def test_a_json_load_job_reads_its_rows_from_the_bucket(shims, monkeypatch):
+  """The stores outside Beam's sinks load with `load_table_from_json`, an
+    uploaded job the emulator never finishes; the shim keeps it a load job,
+    with the caller's schema and disposition, reading from the GCS emulator."""
+  uploaded, loads = {}, []
+
+  class _Blob:
+
+    def __init__(self, name):
+      self.name = name
+
+    def upload_from_string(self, data, content_type):
+      uploaded[self.name] = (data, content_type)
+
+  class _Storage:
+
+    def __init__(self, project=None):
+      del project
+
+    def bucket(self, name):
+      assert name == shims.DEFAULT_BUCKET
+      return type("_Bucket", (), {"blob": staticmethod(_Blob)})
+
+  monkeypatch.setattr(storage, "Client", _Storage)
+  monkeypatch.setattr(
+      bigquery.Client,
+      "load_table_from_uri",
+      lambda self, uri, destination, job_config=None: loads.append(
+          (uri, destination, job_config)) or "job")
+  shims.install()
+  given = bigquery.LoadJobConfig(
+      write_disposition=bigquery.WriteDisposition.WRITE_APPEND)
+  client = bigquery.Client(project=shims.DEFAULT_PROJECT)
+  rows = [{"column": "a", "values": ["x", "y"]}, {"column": "b", "values": []}]
+  assert client.load_table_from_json(
+      rows, "sdfb-local.synthetic_rag.freetext_pools",
+      job_config=given) == "job"
+  assert len(loads) == len(uploaded) == 1
+  uri, destination, config = loads[0]
+  name = next(iter(uploaded))
+  assert uri == f"gs://{shims.DEFAULT_BUCKET}/{name}"
+  assert name.startswith(f"{shims.SHIM_LOAD_PREFIX}/")
+  assert destination == "sdfb-local.synthetic_rag.freetext_pools"
+  data, content_type = uploaded[name]
+  assert content_type == "application/json"
+  assert [json.loads(line) for line in data.splitlines()] == rows
+  assert config.write_disposition == "WRITE_APPEND"
+  assert config.source_format == "NEWLINE_DELIMITED_JSON"
+  # The caller's config is left as it was given.
+  assert given.source_format is None
+
+
+def test_seed_provisions_every_schema_a_deployment_does():
+  """`config/bq_schema/<dataset>/<table>.schema.json` is the layout a
+    deployment provisions from; the emulator gets each of them."""
+  seed = _load("seed_emulators")
+  tables = {(dataset, name) for dataset, name, _ in seed.provisioned_tables()}
+  on_disk = {(path.parent.name, path.name.removesuffix(".schema.json"))
+             for path in (_REPO / "config" / "bq_schema").glob("*/*.json")}
+  assert tables == on_disk
+  assert {
+      ("synthetic_data_quality", "dlq"),
+      ("synthetic_data_quality", "validation_runs"),
+      ("synthetic_data_quality", "fk_fanout_stats"),
+      ("synthetic_rag", "freetext_pools"),
+      ("synthetic_rag", "rag_chunks"),
+      ("synthetic_rag", "source_table_stats"),
+  } <= tables
+  for _, _, path in seed.provisioned_tables():
+    assert seed._schema(json.loads(path.read_text(encoding="utf-8")))
+
+
 def test_seed_schemas_drop_what_the_emulator_rejects():
   seed = _load("seed_emulators")
   field = {
@@ -280,6 +356,21 @@ def test_local_example_configs_pin_the_environment_not_the_run(name):
   config = resolve({"run_id": "r"}, values).config
   assert config.io.dlq_table.startswith("sdfb-local.")
   assert config.io.create_if_not_exists == "true"
+  # Every store the file names is a table the seed step creates. The RAG
+  # chunks are created and left to a flag: their vectors, read back on every
+  # launch, are more than the emulator can keep.
+  seed = _load("seed_emulators")
+  provisioned = {
+      f"sdfb-local.{dataset}.{table}"
+      for dataset, table, _ in seed.provisioned_tables()
+  }
+  named = {
+      config.io.dlq_table, config.io.validation_runs_table,
+      config.io.freetext_pools_table, config.io.source_stats_table,
+      config.io.fk_fanout_stats_table
+  }
+  assert config.io.rag_chunks_table == ""
+  assert named == provisioned - {"sdfb-local.synthetic_rag.rag_chunks"}
 
 
 def test_only_the_fixture_config_changes_free_text():

@@ -49,6 +49,10 @@ from urllib.parse import urlsplit
 DEFAULT_BIGQUERY_HOST = "http://127.0.0.1:9050"
 DEFAULT_GCS_HOST = "http://127.0.0.1:4443"
 DEFAULT_PROJECT = "sdfb-local"
+# The GCS emulator's one bucket: the launcher's temp location, the seed
+# files, and the rows of the load jobs `_load_json_through_gcs` reroutes.
+DEFAULT_BUCKET = "sdfb-local"
+SHIM_LOAD_PREFIX = "shim-loads"
 
 # How long a BigQuery call may be retried against the emulator.
 RETRY_DEADLINE_S = 5.0
@@ -119,6 +123,7 @@ def install(
   gce_metadata_util.fetch_dataflow_job_id = lambda: ""
 
   _cap_bigquery_retries(RETRY_DEADLINE_S)
+  _load_json_through_gcs(DEFAULT_BUCKET)
 
 
 def require_running(project: str = DEFAULT_PROJECT) -> None:
@@ -168,3 +173,37 @@ def _cap_bigquery_retries(seconds: float) -> None:
     default = getattr(bq_retry, name, None)
     if default is not None:
       default._timeout = seconds  # pylint: disable=protected-access
+
+
+def _load_json_through_gcs(bucket: str) -> None:
+  """Make `Client.load_table_from_json` a load job the emulator finishes.
+
+    The emulator's reply to an UPLOADED load job carries no state, which the
+    client reads as "not started" and re-submits; a load job that reads
+    `gs://` from the GCS emulator completes normally. The stores that append
+    outside Beam's sinks (free-text pools, source statistics, fan-out
+    statistics) all load with `load_table_from_json`, so here the rows go to
+    the bucket as newline-delimited JSON and the same job config loads them
+    from there. It stays a load job, with its schema and write disposition,
+    not a streamed insert.
+    """
+  import json
+  import uuid
+
+  from google.cloud import bigquery, storage
+
+  def load_table_from_json(self, json_rows, destination, **kwargs):
+    given = kwargs.get("job_config")
+    # A copy: the caller's config is not this shim's to change.
+    job_config = bigquery.LoadJobConfig.from_api_repr(
+        given.to_api_repr()) if given is not None else bigquery.LoadJobConfig()
+    job_config.source_format = bigquery.SourceFormat.NEWLINE_DELIMITED_JSON
+    blob = storage.Client(project=self.project).bucket(bucket).blob(
+        f"{SHIM_LOAD_PREFIX}/{uuid.uuid4().hex}.jsonl")
+    lines = (json.dumps(row, separators=(",", ":")) for row in json_rows)
+    blob.upload_from_string(
+        "\n".join(lines) + "\n", content_type="application/json")
+    return self.load_table_from_uri(
+        f"gs://{bucket}/{blob.name}", destination, job_config=job_config)
+
+  bigquery.Client.load_table_from_json = load_table_from_json

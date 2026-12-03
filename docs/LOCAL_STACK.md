@@ -39,12 +39,13 @@ flowchart LR
 | GCS emulator | `http://127.0.0.1:4443` | bucket `sdfb-local`; in memory |
 | Model server | `http://127.0.0.1:8000/v1` | started by a launch, or by you (§6) |
 | Weights | `models/qwen-2.5-7b-instruct/v1` | downloaded once, gitignored |
-| Public tables | `data/thelook_ecommerce/` | downloaded once, gitignored |
+| Public tables | `data/thelook_ecommerce/`, `data/nyc_taxi/` | downloaded once, gitignored |
+| Loop runs | `runs/local_loop/<RUN>/` | one folder per `loop.py run` (§8), gitignored |
 
 ## 2. From a fresh clone
 
 ```bash
-scripts/local/bootstrap_macos.sh --weights --data   # once: tools, 14 GiB of weights, 47 MB of data
+scripts/local/bootstrap_macos.sh --weights --data   # once: tools, 14 GiB of weights, 65 MB of data
 scripts/local/stack.sh up                           # emulators + seed
 uv run python scripts/local/run_local.py --table customers          # one table, real LLM
 uv run python scripts/local/run_local.py --table order_items \
@@ -55,6 +56,13 @@ uv run python scripts/local/peek.py fk config/relationships/gcp_public_fk_exampl
 
 The last command prints one line per key of what landed; every `violations` cell should be `0`.
 
+To judge what a launch landed, not only whether it landed, use the loop (§8):
+
+```bash
+scripts/local/stack.sh seed --scenario trips        # a skewed, partitioned source table (§4)
+uv run python scripts/local/loop.py run --table trips --source_dataset nyc_taxi --label baseline
+```
+
 ## 3. Start, stop, reset
 
 | Command | What it does |
@@ -62,7 +70,7 @@ The last command prints one line per key of what landed; every `violations` cell
 | `scripts/local/stack.sh up` | starts Colima if needed, starts both emulators, seeds them |
 | `scripts/local/stack.sh status` | containers, whether each endpoint answers, memory |
 | `scripts/local/stack.sh logs [bigquery\|gcs]` | follows the emulators' logs: every query the pipeline sends |
-| `scripts/local/stack.sh seed [--public] [--users N] [--replace]` | seeds again (§4) |
+| `scripts/local/stack.sh seed [--public] [--users N] [--scenario NAME\|all] [--replace]` | seeds again (§4) |
 | `scripts/local/stack.sh reset` | `down` then `up`: a clean slate, reseeded |
 | `scripts/local/stack.sh down` | stops the emulators; every table and object is gone |
 | `scripts/local/stack.sh stop-vm` | `down`, then stops the Colima VM |
@@ -70,14 +78,16 @@ The last command prints one line per key of what landed; every `violations` cell
 
 ## 4. Data
 
-Two sets of source tables are seeded. Neither is ever committed: the fixtures are test files already in the repo, and the public tables are downloaded to `data/` (gitignored).
+Three sets of source tables can be seeded. None is ever committed: the fixtures are test files already in the repo, and the public tables are downloaded to `data/` (gitignored).
 
 | Dataset | Tables | From |
 |---|---|---|
 | `synthetic_source` | `customers` (10 rows), `orders` (5 rows) | the test fixtures in `packages/sdfb-tests/fixtures/` |
 | `thelook_ecommerce` | `users`, `orders`, `order_items`, `products`, `inventory_items`, `distribution_centers` | Google's public `thelook_ecommerce` export |
 | `thelook_synthetic` | `products` | the same catalog, where a launch that does not generate products reads their keys |
-| `synthetic_data_quality` | `dlq`, `validation_runs` | the schemas a deployment provisions (`config/bq_schema/`) |
+| `nyc_taxi` | `trips`, `trips_hot_days`, `trips_heavy_zone`, `trips_regime`, `trips_tiny` | skew scenarios over Google's public NYC taxi export, on request (`--scenario`) |
+| `synthetic_data_quality` | `dlq`, `validation_runs`, `fk_fanout_stats` | the schemas a deployment provisions (`config/bq_schema/`) |
+| `synthetic_rag` | `freetext_pools`, `rag_chunks`, `source_table_stats` | the same: the stores a launch reads and writes |
 
 **The public tables.** The Dataflow Solution Guides deployment generates from snapshots of `bigquery-public-data.thelook_ecommerce`, which needs a GCP project to query. The same tables are published as Parquet in a bucket that needs no account, the one Google's [Analytics Lakehouse solution](https://github.com/GoogleCloudPlatform/terraform-google-analytics-lakehouse) copies from (its `public_data_bucket`, default `data-analytics-demos`; the bucket carries an Apache-2.0 `LICENSE`). `scripts/local/public_data.py` downloads six of them once and refuses a file whose size or MD5 is not the pinned one, so every clone seeds from the same bytes.
 
@@ -89,9 +99,47 @@ uv run python scripts/local/public_data.py check --users 2000  # row counts and 
 scripts/local/stack.sh seed --public --users 5000 --replace   # a bigger subset, replacing the loaded one
 ```
 
-`up` seeds the public tables whenever they are in `data/`; `--users` defaults to 2,000 (about 15,000 rows). Keep it there unless you need more: the BigQuery emulator holds everything in a 2 GB VM (§9).
+`up` seeds the public tables whenever they are in `data/`; `--users` defaults to 2,000 (about 15,000 rows). Keep it there unless you need more: the BigQuery emulator holds everything in a 2 GB VM (§10).
 
 Differences from the BigQuery public tables: `users` has no `user_geom` column (the Solution Guides deployment sets it to NULL anyway), and the export is dated 2025-03-25.
+
+**The stores.** Every table under `config/bq_schema/` is created, and the local config files name three of the four stores, so a local launch runs the branches a Dataflow launch runs: the free-text pool branch and its barrier, the source statistics and the fan-out cache. They are written with a load job the emulator cannot finish as uploaded; the shims send its rows through the GCS emulator instead ([ADR 0047](adr/0047-local-macos-inference-and-emulators.md) D10). The fourth store, the RAG chunks, is left to a flag, because its embedding vectors are more than the emulator can keep launch after launch:
+
+```bash
+uv run python scripts/local/run_local.py --table users --source_dataset thelook_ecommerce --pk_cols id \
+    -- --rag_chunks_table=sdfb-local.synthetic_rag.rag_chunks      # the RAG population branch, once
+```
+
+### Skew scenarios: one wide table, skewed on purpose
+
+`thelook_ecommerce` has keys and relationships. It has little of what makes a wide warehouse table hard to imitate, so a second public table supplies that: two months of `bigquery-public-data.new_york_taxi_trips.tlc_yellow_trips_2022`, published as Parquet in the same public bucket. Inside one row it holds:
+
+| Shape | In the taxi table |
+|---|---|
+| one fact stored twice | `pickup_datetime` and `data_file_month` |
+| an ordered pair | `pickup_datetime` is not after `dropoff_datetime` |
+| a sum of parts, nearly | `total_amount` is the other amounts added up, plus a surcharge the table has no column for |
+| columns NULL together | `passenger_count`, `rate_code`, `store_and_fwd_flag`, `airport_fee`, on the rows whose `payment_type` is 0 |
+| a closed code list | `pickup_location_id`: a few hundred codes in a STRING column |
+| a value given another | `tip_amount` is zero on every cash trip |
+
+A **scenario** is a seeded choice of those rows, never an invented one. Each is a table of `nyc_taxi`, partitioned by day on `pickup_datetime`, with described columns:
+
+| Scenario | What is skewed |
+|---|---|
+| `trips` | nothing added: an even sample, the data's own skew |
+| `trips_hot_days` | rows per day fall as a Zipf law: one day holds four rows in ten, eight days hold a single row |
+| `trips_heavy_zone` | one pickup zone holds 40 % of the rows, and dozens of zones appear once |
+| `trips_regime` | the first half of the calendar is cash and short trips, the second card and long trips: the partition tells every other column |
+| `trips_tiny` | fourteen rows |
+
+```bash
+uv run python scripts/local/skew_scenarios.py fetch     # the one-off download, 18 MB
+uv run python scripts/local/skew_scenarios.py check     # each scenario's size and skew, no emulator
+scripts/local/stack.sh seed --scenario all              # or --scenario trips_hot_days
+```
+
+`up` does not seed the scenarios: 24,000 rows each is a lot for the emulator to hold next to everything else. Seed the one you are working on; `loop.py run --fresh` does it for you.
 
 ## 5. Running the pipeline
 
@@ -259,21 +307,82 @@ curl -s "$GCS/b/sdfb-local/o/seed%2Fthelook_ecommerce%2Fusers.jsonl?alt=media" |
 
 With the Cloud SDK installed, `bq --api http://127.0.0.1:9050 --project_id sdfb-local query "SELECT 1"` also works according to the emulator's README; nothing here needs it and it was not tried on this setup.
 
-## 8. Tests
+## 8. The inner loop: generate, evaluate, compare
+
+`scripts/local/loop.py` is the loop a change to an engine is judged in. One command launches, reads back what landed, runs the standalone evaluator on it offline, builds the digest the evaluation prompt reads, and prints one scoreboard.
+
+```mermaid
+flowchart LR
+  classDef beam  fill:#eb6834,color:#fff,stroke:#b44f26
+  classDef cpu   fill:#1baf7a,color:#fff,stroke:#127a55
+  classDef store fill:#2a78d6,color:#fff,stroke:#1d5599
+  L["🔀 run_local.py<br/>launch"]:::beam --> B[("🗄️ emulator<br/>source, landed")]:::store
+  B --> X["⚙️ export<br/>reference order"]:::cpu
+  X --> E["🔀 sdfb-eval<br/>offline"]:::beam
+  E --> D["⚙️ digest"]:::cpu
+  D --> S[("📄 scoreboard")]:::store
+  X --> R["⚙️ row checks"]:::cpu
+  R --> S
+```
+
+```bash
+uv run python scripts/local/loop.py run --table trips --source_dataset nyc_taxi \
+    --num_rows 5000 --label baseline --fresh                 # reset, seed, launch, evaluate
+uv run python scripts/local/loop.py run --table trips --source_dataset nyc_taxi \
+    --num_rows 5000 --label after --engine b2_library        # the same question of the other engine
+uv run python scripts/local/loop.py run --table order_items --source_dataset thelook_ecommerce \
+    --relationships config/relationships/gcp_public_fk_example.yaml --num_rows 400   # every table it lands
+uv run python scripts/local/loop.py list
+uv run python scripts/local/loop.py compare <RUN_A> <RUN_B>  # two scoreboards, line by line
+uv run python scripts/local/loop.py show [<RUN>]             # one again (default: the latest)
+uv run python scripts/local/loop.py eval --table trips --source_dataset nyc_taxi   # what is already landed
+```
+
+Flags after `--` go to the launcher, as with `run_local.py`: `-- --client_type=fake`, `-- --seed=7`, `-- --freetext_expansion=off`.
+
+Each run leaves a folder, `runs/local_loop/<RUN>/` (gitignored):
+
+| File | What it is |
+|---|---|
+| `launch.log` | the launch's whole output, `SDFB_MILESTONE` lines included |
+| `fixture/` | the source and the landed rows as the evaluator's offline format; the source in the launch's reference order |
+| `evaluation/`, `report.json` | the evaluator's rows (`sdfb-eval run`, `sdfb-eval report --format json`) |
+| `digest/real/`, `digest/oss/` | `scripts/e2e/evaluation_digest.py`'s evidence pack, the second one aliased |
+| `scoreboard.json`, `scoreboard.md` | what `run` printed |
+
+**Reading the scoreboard.** It grades nothing; every status is the evaluator's.
+
+| Block | Reads | A healthy run |
+|---|---|---|
+| Dependence between columns | of the column pairs that depend on each other in the source, how many the landed rows lost, and how many it invented | lost and invented near 0 |
+| the readings of a table | `table.corr_max_delta`, `table.detection_auc`, `row.null_pattern_tvd`, the copying tests, each with the evaluator's baseline | `pass`, close to the baseline |
+| Partitions | how the rows spread over the days of the partition column, both sides | share distance near 0, the largest partition as large as the source's |
+| Rules | within-row rules the source obeys (an ordered pair, columns NULL together, a value that fixes another, a calendar part of a timestamp), and the share of landed rows that break each | 0, or the source's own exception rate |
+| Column metrics | the `column.*` and `field.*` metrics that fail, with their columns | none |
+
+The partition and rule blocks are the loop's own (`scripts/local/row_checks.py`): counts the evaluator's catalogue does not hold. A rule is listed only when columns paired at random would not obey it too.
+
+**Long series of runs.** The emulator keeps every query result (§10). The loop reads the source side of an export once per table content and keeps it in `runs/local_loop/_sources/`; `--fresh` resets the stack and reseeds the source before the launch, which costs a few seconds and is the way to run a dozen in a row. A run prints the emulator's own note when results have piled up.
+
+**What it cannot say.** Cost and throughput, and anything about a table larger than the emulator holds. The reference sample is the same 10,000 rows a deployment takes, here out of 24,000: readings limited by the sample look better than they will on a warehouse table.
+
+Both report prompts have a local variant that starts from a loop run: [`end_to_end_evaluation_report_generation`](../.github/prompts/end_to_end_evaluation_report_generation.prompt.md) and [`end_to_end_validation_report_generation`](../.github/prompts/end_to_end_validation_report_generation.prompt.md). The validation scripts under `scripts/e2e/` build their own clients; `scripts/local/on_emulators.py <script> <its arguments>` runs one against the emulators.
+
+## 9. Tests
 
 ```bash
 uv run pytest -m "not gpu and not gcp" -q          # the default suite: no stack needed
-uv run pytest -m emulator -q                        # emulators, fake client, the three relational models
+uv run pytest -m emulator -q                        # emulators, fake client: relational models, stores, one loop run
 uv run pytest -m local_llm -q                       # the real server
 uv run pytest -m "local_llm or emulator" -q         # everything
 uv run pytest -m emulator -q -k relational          # one group
 ```
 
-The two markers are opt-in: a test carrying one is skipped unless `-m` names it; a test carrying both needs both named, which is what `local_llm or emulator` is for. Having opted in, a missing prerequisite fails with the command to run. The relational tests need the public tables (`bootstrap_macos.sh --data`). With `stack.sh llm` running, the `local_llm` tests reuse that server.
+The two markers are opt-in: a test carrying one is skipped unless `-m` names it; a test carrying both needs both named, which is what `local_llm or emulator` is for. Having opted in, a missing prerequisite fails with the command to run. The relational tests need the public tables, and the scenario and loop tests the taxi files (`bootstrap_macos.sh --data` fetches both); the loop test also runs the standalone evaluator, with `uv run --project packages/sdfb-evaluation`. With `stack.sh llm` running, the `local_llm` tests reuse that server.
 
 The emulator tests **reset the stack first**, so a session always starts from fresh emulators: whatever had landed in them is discarded.
 
-## 9. Colima, Docker and the emulators' limits
+## 10. Colima, Docker and the emulators' limits
 
 | Command | For |
 |---|---|
@@ -287,7 +396,7 @@ The emulator tests **reset the stack first**, so a session always starts from fr
 | `docker inspect sdfb-local-bigquery-1 --format '{{.State.Status}} oom={{.State.OOMKilled}}'` | why a container stopped |
 | `docker system df` / `docker system prune` | disk used by images, and reclaiming it |
 
-**The emulator is disposable.** The BigQuery emulator keeps every table and the result of every query until it is restarted. It slows down as they pile up and, left long enough, runs out of memory and stops (§11 has the numbers). The remedy is cheap: `scripts/local/stack.sh reset` starts it clean and reseeds in seconds. What had landed is gone; a rerun brings it back.
+**The emulator is disposable.** The BigQuery emulator keeps every table and the result of every query until it is restarted. It slows down as they pile up and, left long enough, runs out of memory and stops (§12 has the numbers). The remedy is cheap: `scripts/local/stack.sh reset` starts it clean and reseeds in seconds. What had landed is gone; a rerun brings it back.
 
 - `run_local.py` and `peek.py tables` print a note once enough query results have piled up.
 - A stopped emulator is reported in one line (`the BigQuery emulator does not answer …`), and `stack.sh status` says whether it was killed for memory.
@@ -307,7 +416,7 @@ The emulator tests **reset the stack first**, so a session always starts from fr
 
 A green local run is strong evidence for prompts, schemas, engines, sinks and relational keys. It says nothing about BigQuery's own SQL edge cases, quotas or performance.
 
-## 10. Troubleshooting
+## 11. Troubleshooting
 
 | Symptom | Cause and fix |
 |---|---|
@@ -316,13 +425,14 @@ A green local run is strong evidence for prompts, schemas, engines, sinks and re
 | a run "passes" suspiciously fast and no request reached the server | the run needed no LLM (§5), or `-- --client_type=fake` was passed |
 | `vllm_reuse` when you expected a fresh server | something is already serving that model name on port 8000: `lsof -nP -iTCP:8000 -sTCP:LISTEN` |
 | `Address already in use` from `stack.sh llm` | the same: another server holds the port |
-| `no weights at models/…` / `no public tables in data/…` | `scripts/local/bootstrap_macos.sh --weights` / `--data` |
-| `…is N bytes with MD5 …; the pinned snapshot is…` | the public export was replaced upstream: check the new files with `public_data.py check`, then update `SNAPSHOT` in `scripts/local/public_data.py` |
+| `no weights at models/…` / `no public tables in data/…` / `no complete NYC taxi copy…` | `scripts/local/bootstrap_macos.sh --weights` / `--data` |
+| a loop run stops with `the BigQuery emulator does not answer` halfway | it ran out of memory reading tables back: rerun with `--fresh` (§8) |
+| `…is N bytes with MD5 …; the pinned snapshot is…` | the public export was replaced upstream: check the new files (`public_data.py check`, `skew_scenarios.py check`), then update the file's entry in `SNAPSHOT`, in `scripts/local/public_data.py` or `skew_scenarios.py` |
 | the Mac is short of memory | `scripts/local/stack.sh stop-vm`, and stop the model server (it holds about 16 GiB) |
 
 Clean up everything the stack put on the machine: `scripts/local/stack.sh stop-vm`, `colima delete`, `rm -rf data/ models/`, `brew uninstall vllm-metal colima docker docker-compose`.
 
-## 11. Measured, and where this comes from
+## 12. Measured, and where this comes from
 
 Wall-clock times on the machine this was built on (Apple M6, 32 GB, 2026-12-02), all with 2,000 seeded users. They tell you what to expect from the loop, not what a Dataflow job costs.
 
@@ -338,7 +448,10 @@ Wall-clock times on the machine this was built on (Apple M6, 32 GB, 2026-12-02),
 | Solution Guides model, 200 users, real client, defaults (no LLM call needed) | 38 s |
 | the same with `--freetext_expansion=off`, 40 users / 200 users | 3 min / 6 min |
 | Solution Guides model, fake client, launched over and over with no reset | 13 s for the first, 39 s for the 7th, 77 s for the 13th; the emulator ran out of memory during the 14th |
-| `pytest -m emulator` (reset included) | 86 s |
+| `pytest -m emulator` (reset included; three relational models, the stores, one loop run) | 3 min 29 s |
+| `loop.py run --fresh`, a skew scenario, 5,000 rows, fake client: reset 5 s, seed 3 s, launch 13 s, export 2 to 6 s, evaluate 28 s | 55 s |
+| `loop.py run --fresh`, Solution Guides model, 400 users, three tables evaluated | 50 s |
+| `seed_emulators.py --scenario all` (five tables, 96,014 rows) | 40 s |
 
 | Source | Used for |
 |---|---|

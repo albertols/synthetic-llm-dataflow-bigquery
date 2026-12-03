@@ -1,7 +1,7 @@
 # ADR 0047 — A local Apple Silicon stack: the production client over vllm-metal, BigQuery and GCS emulators
 
-**Status:** ACCEPTED on an Apple M6 / 32 GB (2026-12-01; extended 2026-12-02 with D7–D9) — the opt-in suite (`pytest -m "local_llm or emulator"`, 13 tests: one real-model launch per engine, one relational launch per public-data model, one relational launch written by the model) is green on branch `vllm-local-macos`; see Acceptance.
-**Evidence:** the server bake-off, [`docs/designs/2026-12-01-local-llm-server-bakeoff.md`](../designs/2026-12-01-local-llm-server-bakeoff.md) (raw results `runs/local_bakeoff/*.json`), the emulator checks recorded under Context, and the timings in [`docs/LOCAL_STACK.md`](../LOCAL_STACK.md) §11.
+**Status:** ACCEPTED on an Apple M6 / 32 GB (2026-12-01; extended 2026-12-02 with D7–D9 and 2026-12-03 with D10–D12) — the opt-in suite (`pytest -m "local_llm or emulator"`, 13 tests: one real-model launch per engine, one relational launch per public-data model, one relational launch written by the model) is green on branch `vllm-local-macos`; see Acceptance.
+**Evidence:** the server bake-off, [`docs/designs/2026-12-01-local-llm-server-bakeoff.md`](../designs/2026-12-01-local-llm-server-bakeoff.md) (raw results `runs/local_bakeoff/*.json`), the emulator checks recorded under Context, and the timings in [`docs/LOCAL_STACK.md`](../LOCAL_STACK.md) §12.
 **Supersedes:** [ADR 0010](0010-m4-local-smoke-mlx.md) — it ruled out vLLM on Apple Silicon ("Metal support is experimental at best"); an official Metal backend now exists and passes this project's request, and the in-process MLX client ADR 0010 introduced is removed (D7).
 **Companion:** [`docs/LOCAL_STACK.md`](../LOCAL_STACK.md), the day-to-day guide (commands, the three relationship models, troubleshooting).
 **Extends:** [ADR 0014](0014-vllm-model-client-owns-server.md) — the client still owns its server; only the command that starts it changes.
@@ -28,7 +28,7 @@ The emulator is not BigQuery, and three of its behaviours shape the design (0.8.
 |---|---|
 | "Already exists", "not found on delete" and unsupported SQL come back as HTTP 500 with reason `internalError`, which google-cloud-bigquery retries for 10 minutes per call (40 for a query job). A `create_dataset(exists_ok=True)` on an existing dataset held a script for 8 minutes. | The shims cap the client's default retry deadlines at 5 s. The pipeline's best-effort probes (`INFORMATION_SCHEMA.PARTITIONS`, absent in the emulator) then fail fast into the `except` they already have. |
 | A numeric `maxLength` / `precision` / `scale` in a table schema is rejected. | Seeded tables use `derive_bq_load_schema`, the name/type/mode/description projection the pipeline's own load jobs already use. |
-| The reply to an uploaded load job carries no state; the Python client reads that as "not started" and re-submits. A load job that reads `gs://` from the GCS emulator completes normally. | The fixtures are seeded with `insert_rows_json`, the public tables with load jobs from the bucket (D8). The driver-side stores that load with `load_table_from_json` (pool, stats and fan-out caches) stay off locally; they are optional by design. |
+| The reply to an uploaded load job carries no state; the Python client reads that as "not started" and re-submits. A load job that reads `gs://` from the GCS emulator completes normally. | The fixtures are seeded with `insert_rows_json`, the public tables with load jobs from the bucket (D8). The driver-side stores that load with `load_table_from_json` (pool, stats and fan-out caches) were first left off locally; D10 turns them on by sending that one call down the route that completes. |
 | It keeps every query's result, in a dataset of its own that never expires, and its Go heap had no limit: in a 2 GB VM the third relational launch was OOM-killed. With `GOMEMLIMIT` a dozen fit, each a little slower than the last; dropping the result datasets afterwards kept memory flat but not speed, and cost more than a restart. | The emulator is treated as disposable (D9): `GOMEMLIMIT` in the compose file, a reset that reseeds in seconds, a launcher note when results have piled up, and an emulator test session that starts from a reset. |
 | It has no indexes: an anti join of two 70,000-row tables did not finish in ten minutes. | The key check of `peek.py fk` is a set difference (`EXCEPT DISTINCT`), two seconds on the same tables. |
 
@@ -134,6 +134,47 @@ The BigQuery emulator's memory and response times grow with every query until it
 
 `scripts/local/peek.py` answers the daily questions with no Cloud SDK: tables, rows, any query, the latest `validation_runs`, the DLQ, bucket objects, and `fk`, which counts duplicated primary keys and orphan keys of a relationship model on what landed. `stack.sh llm` runs the server in the foreground with the client's own command and environment; the reuse probe the client inherits then makes every launch attach to it, so its log is in view and the model is loaded once.
 
+### D10 — every provisioned table exists locally, and the stores are on
+
+A deployment provisions six tables from `config/bq_schema/`: the DLQ and `validation_runs`, and four stores a launch reads and writes when its config names them (`rag_chunks`, `freetext_pools`, `source_table_stats`, `fk_fanout_stats`). The first version of this stack created the first two and left the stores off, because three of them are written with `Client.load_table_from_json`, an uploaded load job the emulator never finishes (Context). A local launch therefore skipped the RAG population, the pool branch and its barrier, the statistics write and the fan-out cache: the branches where a change to a store, or anything that travels with one, would show.
+
+`seed_emulators.py` now creates every `<dataset>/<table>.schema.json` it finds, and `emulator_shims.install` replaces `load_table_from_json` with the same load job reading its rows from the GCS emulator: the rows are written to the bucket as newline-delimited JSON and `load_table_from_uri` loads them with the caller's schema and write disposition. It stays a load job, not a streamed insert, and nothing in `packages/` changes.
+
+Both local config files name three of the four stores (pools, source statistics, fan-out statistics), and a test keeps the files and the seeded tables in step. The fourth, `rag_chunks`, is created and left to a flag (`-- --rag_chunks_table=sdfb-local.synthetic_rag.rag_chunks`). It works: a launch populates it and the next one reuses it. But every launch then writes embedding vectors and reads them back, the emulator keeps each result (Context), and with it on by default the emulator test session ran the 2 GB VM out of memory. One test names it by flag, so the branch is still exercised.
+
+### D11 — skewed, partitioned sources are real rows, chosen
+
+`thelook_ecommerce` gives the stack its relational shapes. It does not give it what a single wide warehouse table has: one fact stored in two columns, an ordered pair of instants, a total that is a sum of parts, columns that are NULL together, a closed code list of a few hundred values, and partitions of very unequal size. A generator can only be shown to reproduce those on a source that has them.
+
+Inventing such a table was ruled out for the reason D8 rules out invented tables. Instead `scripts/local/skew_scenarios.py` takes two monthly files of `bigquery-public-data.new_york_taxi_trips.tlc_yellow_trips_2022`, published as Parquet in the same public bucket as D8's tables, pinned the same way, and builds each **scenario** as a seeded choice of real rows: an even sample, a few hot days, one dominant pickup zone with a tail of zones seen once, two halves of the calendar that differ in every other column, and a table of fourteen rows. No value is altered and none is made up; what changes is which trips are in the table. `seed_emulators.py --scenario NAME|all` loads them into `nyc_taxi`, each partitioned by day on `pickup_datetime` (the emulator keeps a table's partitioning, which is what a launch reads back) with its columns described.
+
+### D12 — the inner loop evaluates offline, from what landed
+
+The evaluator (ADR 0041) plans with BigQuery SQL the emulator answers wrongly or not at all (`APPROX_QUANTILES` unsorted, no time travel, no job metadata). It also has an offline mode that takes rows from JSON files and computes the same planning statistics exactly. `scripts/local/loop.py` joins the two halves: it launches with the unchanged launcher, reads the source and the landed rows back from the emulator into that format, runs `sdfb-eval` on them, builds the digest the evaluation report prompt reads, and prints a scoreboard. The stages are the cloud's own; only the transport between them is local.
+
+```mermaid
+flowchart LR
+  classDef beam  fill:#eb6834,color:#fff,stroke:#b44f26
+  classDef cpu   fill:#1baf7a,color:#fff,stroke:#127a55
+  classDef store fill:#2a78d6,color:#fff,stroke:#1d5599
+  L["🔀 run_local.py<br/>the launcher"]:::beam --> B[("🗄️ BigQuery emulator<br/>source, landed")]:::store
+  B --> X["⚙️ loop.py export<br/>reference order"]:::cpu
+  X --> F[("📄 fixture<br/>JSON rows")]:::store
+  F --> E["🔀 sdfb-eval<br/>offline"]:::beam
+  E --> D["⚙️ evaluation_digest.py"]:::cpu
+  D --> S[("📄 scoreboard<br/>runs/local_loop")]:::store
+  F --> R["⚙️ row_checks.py<br/>rules, partitions"]:::cpu
+  R --> S
+```
+
+Three choices keep it honest:
+
+- **The reference panel is the generator's sample.** The source rows are exported in the launch's own order (`load_reference_rows`), so the evaluator's first `reference_rows` rows are the rows the generator saw and the next ones are rows it never saw. Without that the copying tests would compare against the wrong rows.
+- **The scoreboard grades nothing.** It prints the evaluator's readings and statuses as they are. It adds two measurements the catalogue does not hold, because they are counts, not statistics: how rows spread over the day partitions, and the share of landed rows that break a rule the source obeys within a row (`row_checks.py`: an ordered pair, columns NULL together, a value that fixes another, a calendar part of a timestamp). A rule is kept only if columns paired at random would not obey it too.
+- **The rules are not the engine's.** `row_checks.py` imports no engine code, for the reason ADR 0041 gives the evaluator its own package: a generator is not judged by its own idea of a rule.
+
+The emulator's two habits shaped the rest. Its row listing and its extract jobs answer with the rows of another dataset's table of the same name, so landed rows are read with a query. And it keeps every query result (D9), of which a whole source table is the largest: the source side of an export is read once per table content and kept under `runs/local_loop/_sources/`, keyed by row count and a checksum, and `loop.py run --fresh` resets and reseeds before a run.
+
 ## The three `client_type` values
 
 ```mermaid
@@ -191,10 +232,13 @@ Falsifiable, on a set-up Mac (`scripts/local/bootstrap_macos.sh --weights --data
 5. `uv run pytest -m "local_llm or emulator" -q`: for `b1_rag` and for `b2_library`, one launch with the real model lands 20 rows, records `PASSED` with the repo-relative `model_uri`, and logs `vllm_ready` or `vllm_reuse` (a run that never reached the model fails this test); and one relational launch with `--freetext_expansion=off` lands its component with keys intact and logs `freetext_pool_built`.
 6. With `scripts/local/stack.sh llm` running, two consecutive launches each log `vllm_reuse`, neither starts nor stops a server, and the server answers afterwards.
 7. `git diff master -- composer/ docker/Dockerfile` is empty; `vllm_client.py` differs by one docstring sentence and `docker/flex_template_metadata.json` by the `client_type` parameter (D7).
+8. `uv run python scripts/local/seed_emulators.py --scenario all` loads five partitioned tables into `nyc_taxi`, and `uv run python scripts/local/skew_scenarios.py check` prints the skew each is named for.
+9. A relational launch with the local config writes `source_table_stats` and `fk_fanout_stats` rows and logs `pool_branch_setup_done`; with `--rag_chunks_table` named it also writes `rag_chunks` rows (D10).
+10. `uv run python scripts/local/loop.py run --table trips --source_dataset nyc_taxi --fresh` ends with a scoreboard in which the evaluator fails `table.corr_max_delta` and `table.detection_auc`, every source-dependent pair is lost and none is invented, and the rules `pickup_datetime <= dropoff_datetime` and the four columns NULL together are broken on a visible share of the landed rows: the defect the engines are known to have (the baseline in [`docs/designs/2026-12-03-local-inner-loop-baseline.md`](../designs/2026-12-03-local-inner-loop-baseline.md)).
 
 ## Figure provenance
 
-The measured figures belong to the bake-off write-up and are generated by `scripts/doc/make_local_server_bakeoff_figures.py`; the loop's wall-clock times are in the guide (`docs/LOCAL_STACK.md` §11). This ADR types no measured number of its own beyond the emulator observations in Context, which were read off the runs that established them. The two diagrams above are inline mermaid in the house classes; the three relationship-model panels are in the guide.
+The measured figures belong to the bake-off write-up and are generated by `scripts/doc/make_local_server_bakeoff_figures.py`; the loop's wall-clock times are in the guide (`docs/LOCAL_STACK.md` §12). This ADR types no measured number of its own beyond the emulator observations in Context, which were read off the runs that established them. The two diagrams above are inline mermaid in the house classes; the three relationship-model panels are in the guide.
 
 | Source | Link | Retrieved |
 |---|---|---|

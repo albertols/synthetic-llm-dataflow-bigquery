@@ -16,7 +16,7 @@
 Opt-in: every test here needs something only a set-up Mac has, so each runs
 only when `-m` names its marker (`tests/conftest.py`).
 
-    uv run pytest -m emulator -q                  # ~2 min: BigQuery + GCS
+    uv run pytest -m emulator -q                  # ~3 min: BigQuery + GCS
     uv run pytest -m local_llm -q                 # the real model
     uv run pytest -m "local_llm or emulator" -q   # everything, end to end
 
@@ -35,9 +35,12 @@ What the three groups prove:
 
   emulator              the pipeline's own readers, and the unchanged
                         launcher with Beam's FILE_LOADS sinks, work against
-                        the emulators (fake client, so it is fast); and a
+                        the emulators (fake client, so it is fast); a
                         relational launch of each public-data model lands
-                        its whole component with every key intact
+                        its whole component with every key intact and
+                        writes the stores a deployment provisions; and the
+                        inner loop scores a launch on a skew scenario with
+                        the standalone evaluator
   local_llm             the production request, sent by the local client to
                         a real server, returns schema-valid JSON
   local_llm + emulator  one launch, real model and emulators: rows land, the
@@ -54,6 +57,7 @@ Design: docs/DESIGN.md §1 Architecture; §3 Serving (ADR 0047).
 from __future__ import annotations
 
 import importlib
+import json
 import logging
 import re
 import shutil
@@ -152,6 +156,31 @@ def public_tables(emulators):  # pylint: disable=unused-argument
     pytest.fail("no public tables in data/thelook_ecommerce; run "
                 "scripts/local/bootstrap_macos.sh --data")
   _script("seed_emulators").seed(public=True)
+
+
+@pytest.fixture(scope="session")
+def taxi_trips(bigquery_client):
+  """A 3,000-row `trips` scenario, partitioned by day; fails when the
+    public files were never downloaded. Small on purpose: the emulator keeps
+    every table read back from it for the rest of the session."""
+  scenarios, seed = _script("skew_scenarios"), _script("seed_emulators")
+  if not scenarios.cached():
+    pytest.fail("no NYC taxi files in data/nyc_taxi; run "
+                "scripts/local/bootstrap_macos.sh --data")
+  from google.cloud import storage
+  table = scenarios.build("trips", scenarios.read(), 3_000)
+  for dataset in (scenarios.SOURCE_DATASET, scenarios.LANDING_DATASET):
+    seed.ensure_dataset(bigquery_client, dataset)
+  seed.load_table(
+      bigquery_client,
+      storage.Client(),
+      scenarios.SOURCE_DATASET,
+      "trips",
+      table,
+      replace=True,
+      fields=scenarios.schema(table),
+      partition_by=scenarios.PARTITION_COLUMN)
+  return table
 
 
 @pytest.fixture(scope="session")
@@ -365,6 +394,84 @@ def test_the_public_subset_in_the_emulator_is_referentially_closed(
       bigquery_client,
       f"SELECT COUNT(*) AS n FROM `{PROJECT}.thelook_ecommerce.products`")
   assert catalog["n"] == source["n"] > 0
+
+
+@pytest.mark.emulator
+def test_a_launch_writes_the_stores_a_deployment_provisions(
+    bigquery_client, public_tables):  # pylint: disable=unused-argument
+  """ADR 0047 D10: with the stores named, a relational launch populates the
+    RAG chunks, records its source statistics and caches the fan-out it
+    measured, as a Dataflow launch does. The last two are load jobs the
+    emulator only finishes through the shim. The chunks store is named by
+    flag: the local config leaves it off, for the emulator's memory."""
+  _launch_relational("solution_guides", 60, [
+      "--client_type=fake",
+      f"--rag_chunks_table={PROJECT}.synthetic_rag.rag_chunks"
+  ])
+  for table in ("synthetic_rag.rag_chunks", "synthetic_rag.source_table_stats",
+                "synthetic_data_quality.fk_fanout_stats"):
+    (count,) = _rows(bigquery_client,
+                     f"SELECT COUNT(*) AS n FROM `{PROJECT}.{table}`")
+    assert count["n"] > 0, table
+
+
+@pytest.mark.emulator
+def test_a_scenario_table_keeps_its_partitioning_and_descriptions(
+    bigquery_client, taxi_trips):
+  """ADR 0047 D11: what a launch reads back from the source."""
+  table = bigquery_client.get_table(f"{PROJECT}.nyc_taxi.trips")
+  assert table.time_partitioning.field == "pickup_datetime"
+  assert all(field.description for field in table.schema)
+  (count,) = _rows(bigquery_client,
+                   f"SELECT COUNT(*) AS n FROM `{PROJECT}.nyc_taxi.trips`")
+  assert count["n"] == taxi_trips.num_rows == 3_000
+
+
+@pytest.mark.emulator
+@pytest.mark.usefixtures("taxi_trips")
+def test_the_loop_scores_what_a_launch_landed(tmp_path, monkeypatch):
+  """ADR 0047 D12, end to end: launch, export in reference order, the
+    standalone evaluator offline, the digest, the scoreboard. The engine
+    draws each column on its own, so the readings are the known defect: the
+    evaluator fails the correlation and detection tests, no dependent pair
+    survives, and the within-row rules of the source are broken."""
+  if shutil.which("uv") is None:
+    pytest.fail("no `uv` on PATH: the loop runs the standalone evaluator "
+                "with `uv run --project packages/sdfb-evaluation`")
+  loop = _script("loop")
+  monkeypatch.setattr(loop, "RUNS", tmp_path)
+  monkeypatch.setattr(loop, "SOURCES", tmp_path / "_sources")
+  assert loop.main([
+      "run", "--table", "trips", "--source_dataset", "nyc_taxi", "--num_rows",
+      "1000", "--reference_rows", "1500", "--label", "it", "--",
+      "--client_type=fake"
+  ]) == 0
+  (run,) = [p for p in tmp_path.iterdir() if p.name != "_sources"]
+  board = json.loads((run / "scoreboard.json").read_text(encoding="utf-8"))
+  trips = board["tables"]["trips"]
+  assert (trips["rows_source"], trips["rows_synthetic"]) == (3_000, 1_000)
+  structure = trips["structure"]
+  assert structure["table.corr_max_delta"]["status"] == "fail"
+  assert structure["table.detection_auc"]["status"] == "fail"
+  spearman = board["dependence"]["pair.spearman_delta"]
+  assert spearman["source_dependent"] > 0
+  assert spearman["lost"] == spearman["source_dependent"]
+  assert spearman["invented"] == 0
+  rules = {
+      (r["kind"], tuple(r["columns"])): r["violations"] for r in trips["rules"]
+  }
+  assert rules[("ordered", ("pickup_datetime", "dropoff_datetime"))] > 0.2
+  assert trips["partition"]["column"] == "pickup_datetime"
+  # The evidence pack the report prompt reads, both sides.
+  for side in ("real", "oss"):
+    assert (run / "digest" / side / "evaluation_digest.json").is_file()
+  # The source rows of the fixture are in the launch's reference order.
+  from sdfb_beam.io.bq_sources import load_reference_rows
+  first = load_reference_rows(table=f"{PROJECT}.nyc_taxi.trips", limit=5)
+  exported = json.loads(
+      (run / "fixture" / "trips.source.json").read_text(encoding="utf-8"))
+  assert [row["pickup_datetime"] for row in exported[:5]
+         ] == [row["pickup_datetime"].isoformat() for row in first]
 
 
 # ---------------------------------------------------------------------------

@@ -47,6 +47,7 @@ from __future__ import annotations
 import argparse
 import base64
 import datetime
+import decimal
 import hashlib
 import json
 import math
@@ -159,31 +160,41 @@ def _md5(data: bytes) -> str:
   return base64.b64encode(digest).decode("ascii")
 
 
+def fetch_pinned(source: str,
+                 pin: Snapshot,
+                 path: Path,
+                 opener: Callable[..., Any] = urlopen) -> bool:
+  """Download `source` to `path` unless it is there at the pinned size.
+
+    The file is written only after its size and MD5 matched the pin, so an
+    interrupted or altered download never becomes the cached copy. Returns
+    True when it downloaded.
+    """
+  if path.is_file() and path.stat().st_size == pin.size:
+    return False
+  path.parent.mkdir(parents=True, exist_ok=True)
+  with opener(source, timeout=120) as response:
+    data = response.read()
+  if len(data) != pin.size or _md5(data) != pin.md5:
+    raise SnapshotMismatchError(
+        f"{source} is {len(data)} bytes with MD5 {_md5(data)}; the "
+        f"pinned snapshot is {pin.size} bytes with MD5 {pin.md5}. The "
+        "public export was replaced: check the new file, then update "
+        "its entry in SNAPSHOT.")
+  part = path.with_suffix(".part")
+  part.write_bytes(data)
+  part.replace(path)
+  return True
+
+
 def fetch(cache: Path = CACHE,
           opener: Callable[..., Any] = urlopen) -> list[Path]:
-  """Download every pinned table that is not already in `cache`.
-
-    A file is written only after its size and MD5 matched the pin, so an
-    interrupted or altered download never becomes the cached copy.
-    """
-  cache.mkdir(parents=True, exist_ok=True)
+  """Download every pinned table that is not already in `cache`."""
   written = []
   for name, pin in SNAPSHOT.items():
     path = cache_path(name, cache)
-    if path.is_file() and path.stat().st_size == pin.size:
-      continue
-    with opener(url(name), timeout=120) as response:
-      data = response.read()
-    if len(data) != pin.size or _md5(data) != pin.md5:
-      raise SnapshotMismatchError(
-          f"{url(name)} is {len(data)} bytes with MD5 {_md5(data)}; the "
-          f"pinned snapshot is {pin.size} bytes with MD5 {pin.md5}. The "
-          "public export was replaced: check the new files' keys, then "
-          "update SNAPSHOT in scripts/local/public_data.py.")
-    part = path.with_suffix(".part")
-    part.write_bytes(data)
-    part.replace(path)
-    written.append(path)
+    if fetch_pinned(url(name), pin, path, opener):
+      written.append(path)
   return written
 
 
@@ -311,16 +322,23 @@ _BIGQUERY_TYPES: tuple[tuple[Callable[[pa.DataType], bool], str], ...] = (
     (pa.types.is_large_string, "STRING"),
     (pa.types.is_timestamp, "TIMESTAMP"),
     (pa.types.is_date, "DATE"),
+    (pa.types.is_decimal, "NUMERIC"),
 )
 
 
-def bigquery_schema(table: pa.Table) -> list[dict[str, str]]:
-  """`table`'s columns as BigQuery schema fields, every one NULLABLE."""
+def bigquery_schema(
+    table: pa.Table,
+    descriptions: dict[str, str] | None = None) -> list[dict[str, str]]:
+  """`table`'s columns as BigQuery schema fields, every one NULLABLE, with
+    the `descriptions` given for them."""
   fields = []
   for field in table.schema:
     for matches, bq_type in _BIGQUERY_TYPES:
       if matches(field.type):
-        fields.append({"name": field.name, "type": bq_type, "mode": "NULLABLE"})
+        entry = {"name": field.name, "type": bq_type, "mode": "NULLABLE"}
+        if descriptions and field.name in descriptions:
+          entry["description"] = descriptions[field.name]
+        fields.append(entry)
         break
     else:
       raise TypeError(f"{field.name}: no BigQuery type for {field.type}")
@@ -334,6 +352,10 @@ def _json_value(value: Any) -> Any:
     return value.isoformat()
   if isinstance(value, float) and not math.isfinite(value):
     return None
+  if isinstance(value, decimal.Decimal):
+    # As text, which a NUMERIC column reads exactly; trailing zeros of the
+    # export's scale (9) are noise.
+    return format(value.normalize(), "f")
   return value
 
 

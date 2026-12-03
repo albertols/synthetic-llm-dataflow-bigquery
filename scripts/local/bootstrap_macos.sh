@@ -19,7 +19,8 @@
 #   scripts/local/bootstrap_macos.sh              tools + Python client
 #   scripts/local/bootstrap_macos.sh --weights    also download the model
 #   scripts/local/bootstrap_macos.sh --data       also download the public
-#                                                 tables (thelook_ecommerce)
+#                                                 tables (thelook_ecommerce,
+#                                                 NYC taxi trips)
 #   scripts/local/bootstrap_macos.sh --weights --data
 #
 # Installs, with Homebrew:
@@ -32,8 +33,8 @@
 # The weights are a ONE-OFF download made here, at setup time, into models/
 # (gitignored). Nothing reaches for the Hugging Face Hub at runtime: the
 # server is started offline. The public tables are a one-off download too,
-# 47 MB into data/ (gitignored), from a public bucket that needs no account;
-# scripts/local/public_data.py pins their checksums.
+# 65 MB into data/ (gitignored), from a public bucket that needs no account;
+# scripts/local/public_data.py and skew_scenarios.py pin their checksums.
 
 set -euo pipefail
 
@@ -93,6 +94,7 @@ fi
 
 if [ "${data}" = true ]; then
   (cd "${repo}" && uv run python scripts/local/public_data.py fetch)
+  (cd "${repo}" && uv run python scripts/local/skew_scenarios.py fetch)
 fi
 
 echo "done. Next: scripts/local/stack.sh up (docs/LOCAL_STACK.md)"

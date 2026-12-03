@@ -21,7 +21,8 @@
 #   scripts/local/stack.sh logs [svc]  follow the emulators' logs (bigquery,
 #                                      gcs, or both)
 #   scripts/local/stack.sh seed [...]  seed again; arguments go to
-#                                      seed_emulators.py (--public --users N)
+#                                      seed_emulators.py (--public --users N,
+#                                      --scenario NAME|all)
 #   scripts/local/stack.sh reset       down, then up: a clean slate, reseeded
 #   scripts/local/stack.sh down        stop the emulators; every table and
 #                                      object is discarded (state is in memory)

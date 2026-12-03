@@ -9,6 +9,12 @@ Measured numbers behind these releases live in [`docs/releases/`](docs/releases/
 ## [Unreleased]
 
 ### 🚀 Added
+- **The local inner loop** ([ADR 0047](docs/adr/0047-local-macos-inference-and-emulators.md) D12; [`docs/LOCAL_STACK.md`](docs/LOCAL_STACK.md) §8): `scripts/local/loop.py run` launches on the emulators, reads back what landed, runs the standalone evaluator on it offline (`sdfb-eval --fixture_dir`), builds the digest the evaluation prompt reads and prints one scoreboard, in about a minute for 5,000 rows. `compare` puts two runs side by side, which is how a change to an engine is read; `eval`, `show` and `list` complete it. Each run leaves `runs/local_loop/<RUN>/` (gitignored). The source rows are exported in the launch's own reference order, so the evaluator's reference panel is the sample the generator saw.
+- `scripts/local/row_checks.py`: two measurements the evaluator's catalogue does not hold, for the scoreboard. The within-row rules the source obeys (an ordered pair, columns NULL together, a value that fixes another, a calendar part of a timestamp) with the share of landed rows that break each, kept only when columns paired at random would not obey them too; and how rows spread over the day partitions of a table. It imports no engine code.
+- **Skewed, partitioned public sources** (ADR 0047 D11): `scripts/local/skew_scenarios.py` downloads two months of `bigquery-public-data.new_york_taxi_trips.tlc_yellow_trips_2022` once (18 MB of Parquet from the public bucket the `thelook_ecommerce` tables come from, pinned by size and MD5, into `data/`) and builds five scenarios as seeded choices of real rows, never invented ones: `trips`, `trips_hot_days`, `trips_heavy_zone`, `trips_regime` and `trips_tiny`. `seed_emulators.py --scenario NAME|all` loads them into `nyc_taxi`, partitioned by day on `pickup_datetime`, with described columns. The table holds what `thelook_ecommerce` does not: one fact stored twice, an ordered pair of instants, a near sum of parts, four columns NULL together, a closed code list of a few hundred values.
+- **Every table of `config/bq_schema/` in the emulators, and the stores on** (ADR 0047 D10): the seed step creates `fk_fanout_stats` and the `synthetic_rag` dataset (`freetext_pools`, `rag_chunks`, `source_table_stats`) beside the DLQ and `validation_runs`, and both local config files name three of the stores. A local launch now runs the free-text pool branch and its barrier, the source statistics and the fan-out cache. `emulator_shims` sends `Client.load_table_from_json`, the load job those stores use and the emulator never finishes as uploaded, through the GCS emulator; nothing in `packages/` changes. The RAG chunks store is created and named by flag (`-- --rag_chunks_table=…`): on by default, its embedding vectors ran the emulator out of memory in one test session.
+- `scripts/local/on_emulators.py <script> <its arguments>`: runs one of the repository's BigQuery scripts (the validation scripts of `scripts/e2e/`) against the emulators, unchanged.
+- `bootstrap_macos.sh --data` also downloads the taxi files (65 MB in all).
 
 ### 🔧 Changed
 
@@ -19,6 +25,9 @@ Measured numbers behind these releases live in [`docs/releases/`](docs/releases/
 ### 🗑️ Removed
 
 ### 📗 Docs
+- Both report prompts gain a **local stack variant**: [`end_to_end_evaluation_report_generation`](.github/prompts/end_to_end_evaluation_report_generation.prompt.md) starts from a loop run's digest and scoreboard, and [`end_to_end_validation_report_generation`](.github/prompts/end_to_end_validation_report_generation.prompt.md) says which of its steps run on the emulators and what stands in for the Dataflow and Cloud Logging evidence.
+- [The engines' baseline on the local loop](docs/designs/2026-12-03-local-inner-loop-baseline.md): what `b1_rag` and `b2_library` score on each skew scenario before any change, the reference the engine work is measured against. Both lose every column pair the source ties together.
+- [`docs/LOCAL_STACK.md`](docs/LOCAL_STACK.md): the skew scenarios (§4) and the inner loop (§8); ADR 0047 gains D10 to D12.
 
 ## [v0.8.0] — 2026-12-02
 

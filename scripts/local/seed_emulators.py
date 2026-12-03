@@ -24,11 +24,22 @@ Creates, in the BigQuery emulator's project (`sdfb-local`):
                                     included) with the fixture's reference rows
   synthetic_data                    the landing dataset (tables are created by
                                     a launch run with `create_if_not_exists`)
-  synthetic_data_quality.dlq        from `config/bq_schema/`, the schemas a
-  synthetic_data_quality.validation_runs   deployment provisions
+  synthetic_data_quality.*          every table of `config/bq_schema/`, the
+  synthetic_rag.*                   schemas a deployment provisions: the DLQ
+                                    and `validation_runs`, and the stores a
+                                    launch reads and writes when its config
+                                    names them (free-text pools, RAG chunks,
+                                    source statistics, fan-out statistics)
 
 and the bucket the launcher uses as its `--temp_location` in the GCS
 emulator. Safe to run again: whatever exists is left as it is.
+
+`--scenario NAME` (or `all`) also loads skewed, partitioned source tables
+built from public NYC taxi trips (`skew_scenarios.py`), into `nyc_taxi`:
+
+  nyc_taxi.<scenario>               one table per scenario, partitioned by
+                                    day on `pickup_datetime`, its columns
+                                    described
 
 With the public tables on disk (`public_data.py fetch`), or `--public` to
 download them first, it also loads a referentially closed subset of
@@ -65,6 +76,7 @@ from pathlib import Path
 import emulator_shims
 import public_data
 import pyarrow as pa
+import skew_scenarios
 from google.cloud import bigquery, storage
 from sdfb_core.codegen.derive_bq_ddl import derive_bq_load_schema
 from sdfb_tests.fixtures import load_ddl, load_reference
@@ -75,9 +87,9 @@ BQ_SCHEMAS = REPO / "config" / "bq_schema"
 SOURCE_DATASET = "synthetic_source"
 LANDING_DATASET = "synthetic_data"
 QUALITY_DATASET = "synthetic_data_quality"
-BUCKET = "sdfb-local"
+BUCKET = emulator_shims.DEFAULT_BUCKET
 FIXTURE_TABLES = ("customers", "orders")
-QUALITY_TABLES = ("dlq", "validation_runs")
+SCHEMA_SUFFIX = ".schema.json"
 
 # The public tables keep to their own datasets: the fixtures also have an
 # `orders`, with another schema.
@@ -92,7 +104,9 @@ SEED_PREFIX = "seed"
 LANDING_FOR = {
     SOURCE_DATASET: LANDING_DATASET,
     PUBLIC_SOURCE_DATASET: PUBLIC_LANDING_DATASET,
+    skew_scenarios.SOURCE_DATASET: skew_scenarios.LANDING_DATASET,
 }
+ALL_SCENARIOS = "all"
 
 # The emulator stores each query's result in a dataset of its own, named by
 # a UUID, and never expires it (BigQuery's anonymous datasets last a day).
@@ -168,12 +182,23 @@ def seed_source(client: bigquery.Client, name: str) -> None:
   print(f"  {len(rows)} reference rows")
 
 
-def seed_quality(client: bigquery.Client, name: str) -> None:
-  """A quality table from the schema file a deployment provisions."""
-  path = BQ_SCHEMAS / QUALITY_DATASET / f"{name}.schema.json"
+def provisioned_tables(root: Path = BQ_SCHEMAS) -> list[tuple[str, str, Path]]:
+  """Every `(dataset, table, schema file)` under `config/bq_schema/`.
+
+    The folder is the dataset and the file name the table, the layout a
+    deployment provisions from.
+    """
+  return sorted((path.parent.name, path.name.removesuffix(SCHEMA_SUFFIX), path)
+                for path in root.glob(f"*/*{SCHEMA_SUFFIX}"))
+
+
+def seed_provisioned(client: bigquery.Client, dataset: str, name: str,
+                     path: Path) -> None:
+  """One table of `config/bq_schema/`, from its schema file."""
+  ensure_dataset(client, dataset)
   fields = json.loads(path.read_text(encoding="utf-8"))
-  ensure_table(client, QUALITY_DATASET, name, _schema(fields),
-               f"Local emulator copy of {QUALITY_DATASET}.{name}.")
+  ensure_table(client, dataset, name, _schema(fields),
+               f"Local emulator copy of {dataset}.{name}.")
 
 
 def ensure_bucket(client: storage.Client, name: str) -> None:
@@ -188,12 +213,16 @@ def load_table(client: bigquery.Client,
                dataset: str,
                name: str,
                table: pa.Table,
-               replace: bool = False) -> bool:
+               replace: bool = False,
+               fields: list[dict] | None = None,
+               partition_by: str | None = None) -> bool:
   """Load `table` as `dataset.name` through the GCS emulator.
 
     The rows go to the bucket as newline-delimited JSON and a load job reads
-    them from there, the route the pipeline's own sinks take. Returns False
-    when the table exists and `replace` is not set.
+    them from there, the route the pipeline's own sinks take. `fields` is the
+    schema when the one read from `table` is not enough (descriptions), and
+    `partition_by` a column to partition the new table on, by day. Returns
+    False when the table exists and `replace` is not set.
     """
   fqn = f"{client.project}.{dataset}.{name}"
   if name in {t.table_id for t in client.list_tables(dataset)}:
@@ -203,12 +232,21 @@ def load_table(client: bigquery.Client,
   blob = gcs.bucket(BUCKET).blob(f"{SEED_PREFIX}/{dataset}/{name}.jsonl")
   blob.upload_from_string(
       public_data.ndjson(table), content_type="application/json")
+  schema = _schema(fields or public_data.bigquery_schema(table))
+  if partition_by:
+    # Created first: the emulator keeps the partitioning of a table it is
+    # asked to create, which is what a launch reads back from the source.
+    created = bigquery.Table(fqn, schema=schema)
+    created.time_partitioning = bigquery.TimePartitioning(
+        type_=bigquery.TimePartitioningType.DAY, field=partition_by)
+    client.create_table(created)
   job = client.load_table_from_uri(
       f"gs://{BUCKET}/{blob.name}",
       fqn,
       job_config=bigquery.LoadJobConfig(
-          schema=_schema(public_data.bigquery_schema(table)),
-          source_format=bigquery.SourceFormat.NEWLINE_DELIMITED_JSON))
+          schema=schema,
+          source_format=bigquery.SourceFormat.NEWLINE_DELIMITED_JSON,
+          write_disposition=bigquery.WriteDisposition.WRITE_APPEND))
   job.result()
   (count,) = client.query(f"SELECT COUNT(*) AS n FROM `{fqn}`").result()
   landed = count["n"]
@@ -236,24 +274,52 @@ def seed_public(client: bigquery.Client,
              tables[PUBLIC_CATALOG], replace)
 
 
+def seed_scenarios(client: bigquery.Client,
+                   gcs: storage.Client,
+                   names: tuple[str, ...],
+                   replace: bool = False) -> None:
+  """The named skew scenarios as partitioned source tables.
+
+    The public files are downloaded first if they are not on disk.
+    """
+  skew_scenarios.fetch()
+  base = skew_scenarios.read()
+  for dataset in (skew_scenarios.SOURCE_DATASET,
+                  skew_scenarios.LANDING_DATASET):
+    ensure_dataset(client, dataset)
+  for name in names:
+    table = skew_scenarios.build(name, base)
+    load_table(
+        client,
+        gcs,
+        skew_scenarios.SOURCE_DATASET,
+        name,
+        table,
+        replace,
+        fields=skew_scenarios.schema(table),
+        partition_by=skew_scenarios.PARTITION_COLUMN)
+
+
 def seed(tables: tuple[str, ...] = FIXTURE_TABLES,
          public: bool | None = None,
          users: int = public_data.DEFAULT_USERS,
-         replace: bool = False) -> None:
-  """Datasets, source tables with rows, quality tables and the bucket.
+         replace: bool = False,
+         scenarios: tuple[str, ...] = ()) -> None:
+  """Datasets, source tables with rows, provisioned tables and the bucket.
 
     `public` is three-valued: True downloads the public tables if they are
     not on disk, False leaves them out, None (the default) seeds them only
     when they are already on disk. `users` sizes their subset (0: every
     row), and `replace` reloads public tables that already exist.
+    `scenarios` names the skew scenarios to load; none by default.
     """
   client = bigquery.Client()
   for dataset in (SOURCE_DATASET, LANDING_DATASET, QUALITY_DATASET):
     ensure_dataset(client, dataset)
   for name in tables:
     seed_source(client, name)
-  for name in QUALITY_TABLES:
-    seed_quality(client, name)
+  for dataset, name, path in provisioned_tables():
+    seed_provisioned(client, dataset, name, path)
   gcs = storage.Client()
   ensure_bucket(gcs, BUCKET)
   if public is None:
@@ -262,6 +328,8 @@ def seed(tables: tuple[str, ...] = FIXTURE_TABLES,
     public_data.fetch()
     subset = public_data.closed_subset(public_data.read(), users or None)
     seed_public(client, gcs, subset, replace)
+  if scenarios:
+    seed_scenarios(client, gcs, scenarios, replace)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -288,12 +356,23 @@ def main(argv: list[str] | None = None) -> int:
       action="store_true",
       help="reload the public tables that already exist, e.g. after "
       "changing --users")
+  parser.add_argument(
+      "--scenario",
+      action="append",
+      choices=[*skew_scenarios.SCENARIOS, ALL_SCENARIOS],
+      help="skew scenario to load into "
+      f"{skew_scenarios.SOURCE_DATASET}, repeatable; `{ALL_SCENARIOS}` "
+      "loads every one, downloading the public files first if needed "
+      "(default: none)")
   args = parser.parse_args(sys.argv[1:] if argv is None else argv)
   emulator_shims.install()
   emulator_shims.require_running()
+  scenarios = tuple(args.scenario or ())
+  if ALL_SCENARIOS in scenarios:
+    scenarios = tuple(skew_scenarios.SCENARIOS)
   seed(
       tuple(args.table) if args.table else FIXTURE_TABLES, args.public,
-      args.users, args.replace)
+      args.users, args.replace, scenarios)
   print("emulators seeded")
   return 0
 
