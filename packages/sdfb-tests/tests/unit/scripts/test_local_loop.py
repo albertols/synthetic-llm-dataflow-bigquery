@@ -1178,3 +1178,32 @@ def test_a_sampled_table_says_so_on_the_scoreboard(loop, board):
   assert "Over the whole tables, by `at`: 59 days landed for 59" in text
   assert "share distance 0.041" in text
   assert "Evaluated on a uniform sample" not in loop.render(board)
+
+
+# --- what a step cost in memory ----------------------------------------------
+
+
+def test_peak_memory_is_read_in_the_platforms_unit(loop):
+  assert loop.peak_mib(2 * 1024**3, "darwin") == 2048
+  assert loop.peak_mib(2 * 1024**2, "linux") == 2048
+
+
+def test_a_step_notes_its_seconds_and_its_peak_memory(loop, tmp_path, capsys):
+  peaks: dict[str, int] = {}
+  seconds = loop._step("launch", [sys.executable, "-c", "print('rows landed')"],
+                       tmp_path / "launch.log", peaks)
+  assert seconds > 0
+  assert peaks["launch"] > 0
+  assert (tmp_path / "launch.log").read_text().strip() == "rows landed"
+  assert "launch: " in capsys.readouterr().out
+
+
+def test_a_step_that_fails_stops_the_loop_with_its_last_lines(
+    loop, tmp_path, capsys):
+  peaks: dict[str, int] = {}
+  with pytest.raises(loop.StepFailedError, match=r"launch failed \(exit 3\)"):
+    loop._step("launch", [
+        sys.executable, "-c", "import sys; print('no such table'); sys.exit(3)"
+    ], tmp_path / "launch.log", peaks)
+  assert "no such table" in capsys.readouterr().err
+  assert not peaks

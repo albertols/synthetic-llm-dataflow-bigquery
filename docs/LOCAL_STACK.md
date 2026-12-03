@@ -16,12 +16,16 @@ flowchart LR
   subgraph MAC["💻 this Mac"]
     RUN["🔀 run_local.py<br/>the pipeline, in process"]:::beam
     PEEK["⚙️ peek.py<br/>read-only"]:::cpu
+    LOOP["⚙️ loop.py<br/>run, sweep, compare"]:::cpu
+    GUI["⚙️ GUI<br/>127.0.0.1:8787"]:::cpu
     LLM["🧠 vllm-metal<br/>127.0.0.1:8000"]:::gpu
     DISK[("📄 data/ and models/<br/>gitignored")]:::store
+    LEDGER[("📄 runs/local_history/<br/>the ledger")]:::store
   end
   subgraph VM["🐳 Colima VM"]
     BQ[("🗄️ BigQuery emulator<br/>127.0.0.1:9050")]:::store
     GCS[("🪣 GCS emulator<br/>127.0.0.1:4443")]:::store
+    HIST[("🗄️ run history<br/>127.0.0.1:9051")]:::store
   end
   RUN -- "guided JSON" --> LLM
   RUN -- "queries, load jobs" --> BQ
@@ -31,16 +35,24 @@ flowchart LR
   PEEK --> GCS
   DISK -- "seed" --> GCS
   DISK -- "weights" --> LLM
+  LOOP --> RUN
+  LOOP -- "each run" --> LEDGER
+  LEDGER -- "publish" --> HIST
+  GUI -- "read-only" --> HIST
 ```
 
 | What | Where | Notes |
 |---|---|---|
-| BigQuery emulator | `http://127.0.0.1:9050` (REST), `:9060` (gRPC) | project `sdfb-local`; state is discarded by `down` |
-| GCS emulator | `http://127.0.0.1:4443` | bucket `sdfb-local`; in memory |
+| BigQuery emulator | `http://127.0.0.1:9050` (REST), `:9060` (gRPC) | project `sdfb-local`; state is discarded by `reset` and `down` |
+| GCS emulator | `http://127.0.0.1:4443` | bucket `sdfb-local`; objects on the VM's disk, discarded with the emulator |
+| Run history | `http://127.0.0.1:9051` | a second BigQuery emulator: every loop run's generation record and evaluation (§8). `reset` leaves it alone |
+| GUI | `http://127.0.0.1:8787` | `stack.sh gui`: the platform GUI reading the run history (§8) |
+| The VM | 4 CPU, 8 GiB, 60 GiB disk | `stack.sh vm` shows it; `SDFB_LOCAL_VM_*` change it (§10) |
 | Model server | `http://127.0.0.1:8000/v1` | started by a launch, or by you (§6) |
 | Weights | `models/qwen-2.5-7b-instruct/v1` | downloaded once, gitignored |
 | Public tables | `data/thelook_ecommerce/`, `data/nyc_taxi/` | downloaded once, gitignored |
 | Loop runs | `runs/local_loop/<RUN>/` | one folder per `loop.py run` (§8), gitignored |
+| Ledger | `runs/local_history/<RUN>/` | what each run produced, kept across resets (§8), gitignored |
 
 ## 2. From a fresh clone
 
@@ -67,12 +79,16 @@ uv run python scripts/local/loop.py run --table trips --source_dataset nyc_taxi 
 
 | Command | What it does |
 |---|---|
-| `scripts/local/stack.sh up` | starts Colima if needed, starts both emulators, seeds them |
-| `scripts/local/stack.sh status` | containers, whether each endpoint answers, memory |
+| `scripts/local/stack.sh up` | starts Colima if needed, starts the emulators, seeds them, fills the run history from its ledger |
+| `scripts/local/stack.sh status` | containers, whether each endpoint answers, memory, whether one was killed for memory, the VM's size |
 | `scripts/local/stack.sh logs [bigquery\|gcs]` | follows the emulators' logs: every query the pipeline sends |
 | `scripts/local/stack.sh seed [--public] [--users N] [--scenario NAME\|all] [--replace]` | seeds again (§4) |
-| `scripts/local/stack.sh reset` | `down` then `up`: a clean slate, reseeded |
-| `scripts/local/stack.sh down` | stops the emulators; every table and object is gone |
+| `scripts/local/stack.sh reset` | restarts the BigQuery and GCS emulators: a clean slate, reseeded. The run history keeps running |
+| `scripts/local/stack.sh down` | stops every emulator; every table and object is gone (the ledger on disk is not: `up` serves it again) |
+| `scripts/local/stack.sh history list\|check RUN\|publish RUN\|rebuild` | the run history (§8) |
+| `scripts/local/stack.sh gui [--dev]` | the GUI on the run history, at `http://127.0.0.1:8787` (`--dev`: hot reload, at `:5173`) |
+| `scripts/local/stack.sh vm` | the VM's size against the size asked for |
+| `scripts/local/stack.sh resize` | restarts the Colima VM at the configured size; the emulators come back empty and reseeded |
 | `scripts/local/stack.sh stop-vm` | `down`, then stops the Colima VM |
 | `scripts/local/stack.sh llm` | runs the model server in the foreground (§6) |
 
@@ -99,16 +115,11 @@ uv run python scripts/local/public_data.py check --users 2000  # row counts and 
 scripts/local/stack.sh seed --public --users 5000 --replace   # a bigger subset, replacing the loaded one
 ```
 
-`up` seeds the public tables whenever they are in `data/`; `--users` defaults to 2,000 (about 15,000 rows). Keep it there unless you need more: the BigQuery emulator holds everything in a 2 GB VM (§10).
+`up` seeds the public tables whenever they are in `data/`; `--users` defaults to 2,000 (about 15,000 rows). `--users 0` loads every row (926,398 over the six tables); the BigQuery emulator holds everything in memory, so size the VM for it (§10).
 
 Differences from the BigQuery public tables: `users` has no `user_geom` column (the Solution Guides deployment sets it to NULL anyway), and the export is dated 2025-03-25.
 
-**The stores.** Every table under `config/bq_schema/` is created, and the local config files name three of the four stores, so a local launch runs the branches a Dataflow launch runs: the free-text pool branch and its barrier, the source statistics and the fan-out cache. They are written with a load job the emulator cannot finish as uploaded; the shims send its rows through the GCS emulator instead ([ADR 0047](adr/0047-local-macos-inference-and-emulators.md) D10). The fourth store, the RAG chunks, is left to a flag, because its embedding vectors are more than the emulator can keep launch after launch:
-
-```bash
-uv run python scripts/local/run_local.py --table users --source_dataset thelook_ecommerce --pk_cols id \
-    -- --rag_chunks_table=sdfb-local.synthetic_rag.rag_chunks      # the RAG population branch, once
-```
+**The stores.** Every table under `config/bq_schema/` is created, and the local config files name all four stores, so a local launch runs the branches a Dataflow launch runs: the free-text pool branch and its barrier, the source statistics, the fan-out cache and the RAG population branch. They are written with a load job the emulator cannot finish as uploaded; the shims send its rows through the GCS emulator instead ([ADR 0047](adr/0047-local-macos-inference-and-emulators.md) D10). The RAG chunk store used to be off locally: on the 2 GB VM the stack started with, writing and reading back the embedding vectors ran a test session out of memory. At the size `stack.sh` now asks for it is on (§10, §12).
 
 ### Skew scenarios: one wide table, skewed on purpose
 
@@ -139,7 +150,15 @@ uv run python scripts/local/skew_scenarios.py check     # each scenario's size a
 scripts/local/stack.sh seed --scenario all              # or --scenario trips_hot_days
 ```
 
-`up` does not seed the scenarios: 24,000 rows each is a lot for the emulator to hold next to everything else. Seed the one you are working on; `loop.py run --fresh` does it for you.
+`up` does not seed the scenarios: seed the one you are working on, or let `loop.py run --fresh` do it.
+
+**A scenario at another size.** Each scenario is 24,000 rows by default. `--rows N` rebuilds it at `N`, up to every trip in the two public files (1,114,244); a scenario whose rule limits what it can pick (the two regimes, the hot days) gives as many as that rule can supply.
+
+```bash
+scripts/local/stack.sh seed --scenario trips --rows 250000       # replaces the 24,000-row table
+uv run python scripts/local/loop.py run --table trips --source_dataset nyc_taxi \
+    --fresh --source_rows 1200000 --num_rows 1000000 -- --client_type=fake   # the whole run, seeded for it
+```
 
 ## 5. Running the pipeline
 
@@ -333,9 +352,12 @@ uv run python scripts/local/loop.py run --table trips --source_dataset nyc_taxi 
 uv run python scripts/local/loop.py run --table order_items --source_dataset thelook_ecommerce \
     --relationships config/relationships/gcp_public_fk_example.yaml --num_rows 400   # every table it lands
 uv run python scripts/local/loop.py list
-uv run python scripts/local/loop.py compare <RUN_A> <RUN_B>  # two scoreboards, line by line
+uv run python scripts/local/loop.py compare <A> <B>          # two runs or sweeps, side by side
 uv run python scripts/local/loop.py show [<RUN>]             # one again (default: the latest)
 uv run python scripts/local/loop.py eval --table trips --source_dataset nyc_taxi   # what is already landed
+uv run python scripts/local/loop.py sweep --table trips --source_dataset nyc_taxi --seeds 5 --fresh   # one run per seed
+uv run python scripts/local/loop.py history                  # every run kept: code, configuration, score, cost
+scripts/local/stack.sh gui                                   # the same history in the GUI
 ```
 
 Flags after `--` go to the launcher, as with `run_local.py`: `-- --client_type=fake`, `-- --seed=7`, `-- --freetext_expansion=off`.
@@ -348,7 +370,9 @@ Each run leaves a folder, `runs/local_loop/<RUN>/` (gitignored):
 | `fixture/` | the source and the landed rows as the evaluator's offline format; the source in the launch's reference order |
 | `evaluation/`, `report.json` | the evaluator's rows (`sdfb-eval run`, `sdfb-eval report --format json`) |
 | `digest/real/`, `digest/oss/` | `scripts/e2e/evaluation_digest.py`'s evidence pack, the second one aliased |
-| `scoreboard.json`, `scoreboard.md` | what `run` printed |
+| `scoreboard.json`, `scoreboard.md` | what `run` printed, with each step's seconds and the emulator's peak memory |
+
+and an entry in the ledger, `runs/local_history/<RUN>/` (below).
 
 **Reading the scoreboard.** It grades nothing; every status is the evaluator's.
 
@@ -364,15 +388,87 @@ The partition and rule blocks are the loop's own (`scripts/local/row_checks.py`)
 
 **Long series of runs.** The emulator keeps every query result (§10). The loop reads the source side of an export once per table content and keeps it in `runs/local_loop/_sources/`; `--fresh` resets the stack and reseeds the source before the launch, which costs a few seconds and is the way to run a dozen in a row. A run prints the emulator's own note when results have piled up.
 
-**What it cannot say.** Cost and throughput, and anything about a table larger than the emulator holds. The reference sample is the same 10,000 rows a deployment takes, here out of 24,000: readings limited by the sample look better than they will on a warehouse table.
+**What it cannot say.** What a Dataflow job costs or how fast its GPU workers are: rows per second here are this Mac's, with the fake client unless a run says otherwise, and are for comparing one local run with another. The reference sample is the same 10,000 rows a deployment takes, here out of 24,000 by default: readings limited by the sample look better than they will on a warehouse table.
 
 Both report prompts have a local variant that starts from a loop run: [`end_to_end_evaluation_report_generation`](../.github/prompts/end_to_end_evaluation_report_generation.prompt.md) and [`end_to_end_validation_report_generation`](../.github/prompts/end_to_end_validation_report_generation.prompt.md). The validation scripts under `scripts/e2e/` build their own clients; `scripts/local/on_emulators.py <script> <its arguments>` runs one against the emulators.
+
+### History: every run, linked and kept
+
+The emulator a run used is reset by the next `--fresh`, and with it the `validation_runs` row the launch wrote: the only record of which code and configuration generated the rows. So the loop keeps it, and makes the evaluation point at it.
+
+```mermaid
+flowchart LR
+  classDef beam  fill:#eb6834,color:#fff,stroke:#b44f26
+  classDef cpu   fill:#1baf7a,color:#fff,stroke:#127a55
+  classDef store fill:#2a78d6,color:#fff,stroke:#1d5599
+  L["🔀 launch"]:::beam --> V[("🗄️ validation_runs<br/>work emulator")]:::store
+  V -- "the launch's rows" --> E["🔀 sdfb-eval<br/>offline"]:::beam
+  E --> G[("📄 ledger<br/>runs/local_history")]:::store
+  V --> G
+  G -- "publish:<br/>linked or refused" --> H[("🗄️ run history<br/>127.0.0.1:9051")]:::store
+  H --> U["⚙️ GUI<br/>stack.sh gui"]:::cpu
+  G --> T["⚙️ loop.py history"]:::cpu
+```
+
+- **The launch travels with the evaluation.** The loop reads the launch's `validation_runs` rows and hands them to the evaluator in its fixture. The evaluation's registry row then carries the launch's `base_run_id`, each table's own `run_id`, the `generator_version` (which names the branch and commit), the configuration digest and snapshot, and the relationship model; each table's reference panel is verified against the digest the launch recorded.
+- **The ledger is the record.** `runs/local_history/<RUN>/` holds the launch's rows, the evaluator's files as written, and `run.json`: what BigQuery does not record (seconds per step, rows per second, the emulator's peak memory, the flags).
+- **The run history is a serving copy.** A second BigQuery emulator holds `validation_runs` and the four `evaluation_*` tables. `stack.sh reset` and `--fresh` do not touch it, and `stack.sh up` fills it from the ledger when it starts empty (the newest 300 entries; `stack.sh history rebuild --last N` for another window).
+- **An evaluation is published only with the generation it scored.** An entry whose evaluation does not name its launch's runs stays in the ledger and is refused, with the reason (`stack.sh history check <RUN>`). `loop.py eval` on rows that were already landed is such a run unless it is given `--run_id`.
+
+```bash
+uv run python scripts/local/loop.py history [--table T] [--engine E] [--last N]
+scripts/local/stack.sh gui            # http://127.0.0.1:8787: list, run view, compare
+scripts/local/stack.sh history check <RUN>
+```
+
+`loop.py history` prints one line per run: engine, `generator_version` without its base (branch and commit), configuration digest, seed, rows landed, status, overall score, rank-dependent pairs lost, rows per second, launch seconds and peak memory. The GUI shows the same runs as evaluations: the list with its score-over-time chart and its filters by generator version, branch and configuration digest; a run's own page with its generation record; and compare, 2 to 12 side by side with the configuration keys that differ. `--no_history` leaves a run out of both.
+
+The GUI reads the history through `BQ_EMULATOR_HOST` (loopback only, no credentials). Against an emulator its server writes each query parameter into the SQL as a typed literal, because this emulator does not implement typed query parameters; against BigQuery nothing changes ([`gui/README.md`](../gui/README.md)).
+
+### Seeds: a sweep, a baseline, and what is noise
+
+One run is one seed, and two seeds do not score the same. A difference between two single runs says nothing until it is larger than that spread.
+
+```bash
+uv run python scripts/local/loop.py sweep --table trips --source_dataset nyc_taxi \
+    --seeds 5 --fresh --label baseline -- --client_type=fake     # seeds 1..5, one run each
+uv run python scripts/local/loop.py baseline set <SWEEP>         # the reference for (trips, b1_rag)
+uv run python scripts/local/loop.py run --table trips --source_dataset nyc_taxi \
+    --fresh --against baseline -- --client_type=fake             # what moved against it
+uv run python scripts/local/loop.py compare <SWEEP_A> <SWEEP_B> [--moved]
+```
+
+A sweep keeps a mean and a sample standard deviation per reading (`runs/local_loop/_sweeps/<SWEEP>/sweep.json`). `compare` takes runs or sweeps and gives each reading a verdict:
+
+| Verdict | When |
+|---|---|
+| `moved` | the difference exceeds a two-sided 95 % margin: Welch's for two sweeps, a prediction interval for one run against a sweep |
+| `within noise` | it does not |
+| `spread unknown` | neither side has a spread: two single runs, or sweeps of fewer than three seeds |
+
+Two single runs are still printed side by side, with no verdict.
+
+### Large tables
+
+The evaluator's offline mode holds both sides in memory, and the emulator keeps every result it returns. So above `--eval_rows` (100,000 by default) a table is **evaluated on a sample and counted whole**:
+
+- each side goes to the evaluator as a uniform sample of that many rows. The source's is the first rows in the launch's own row-hash order, so the reference sample and its holdout are still its first rows; the evaluation says it was sampled, with the tables' true counts and the rate;
+- the partition spread is counted over both whole tables by SQL, and printed beside the sample's readings.
+
+A relational launch is never sampled: rows sampled table by table would lose the parents their children point at.
+
+```bash
+uv run python scripts/local/loop.py run --table trips --source_dataset nyc_taxi --fresh \
+    --source_rows 250000 --num_rows 100000 -- --client_type=fake
+```
+
+What the emulator carries, measured, is in §12.
 
 ## 9. Tests
 
 ```bash
 uv run pytest -m "not gpu and not gcp" -q          # the default suite: no stack needed
-uv run pytest -m emulator -q                        # emulators, fake client: relational models, stores, one loop run
+uv run pytest -m emulator -q                        # emulators, fake client: relational models, stores, one loop run and its history
 uv run pytest -m local_llm -q                       # the real server
 uv run pytest -m "local_llm or emulator" -q         # everything
 uv run pytest -m emulator -q -k relational          # one group
@@ -380,27 +476,44 @@ uv run pytest -m emulator -q -k relational          # one group
 
 The two markers are opt-in: a test carrying one is skipped unless `-m` names it; a test carrying both needs both named, which is what `local_llm or emulator` is for. Having opted in, a missing prerequisite fails with the command to run. The relational tests need the public tables, and the scenario and loop tests the taxi files (`bootstrap_macos.sh --data` fetches both); the loop test also runs the standalone evaluator, with `uv run --project packages/sdfb-evaluation`. With `stack.sh llm` running, the `local_llm` tests reuse that server.
 
-The emulator tests **reset the stack first**, so a session always starts from fresh emulators: whatever had landed in them is discarded. A session resets it a second time before the scenario and loop tests: the emulator keeps every result of the relational launches before them, and on the default 2 GB VM one full session in four ran out of memory there (§10).
+The emulator tests **reset the stack first**, so a session always starts from fresh emulators: whatever had landed in them is discarded. A session resets it a second time before the scenario and loop tests: the emulator keeps every result of the relational launches before them, and on the 2 GB VM the stack started with, one full session in four ran out of memory there (§10). The loop test keeps its ledger in a temporary folder and publishes to the work emulator: it never writes to your run history.
 
 ## 10. Colima, Docker and the emulators' limits
 
 | Command | For |
 |---|---|
 | `colima status` / `colima list` | is the VM up, with how much CPU, memory and disk |
-| `colima start --cpu 2 --memory 2 --disk 20` | what `stack.sh up` starts when no Docker runtime answers |
+| `colima start --cpu 4 --memory 8 --disk 60` | what `stack.sh up` starts when no Docker runtime answers |
 | `colima stop` / `colima delete` | stop the VM / remove it and its images |
 | `colima ssh` | a shell in the VM |
-| `docker ps` / `docker stats --no-stream` | the two containers and their memory |
+| `docker ps` / `docker stats --no-stream` | the three containers and their memory |
 | `docker-compose -f scripts/local/compose.yaml ps` | the same, by service |
 | `docker logs --tail 50 sdfb-local-bigquery-1` | the emulator's last lines, also after it exited |
 | `docker inspect sdfb-local-bigquery-1 --format '{{.State.Status}} oom={{.State.OOMKilled}}'` | why a container stopped |
 | `docker system df` / `docker system prune` | disk used by images, and reclaiming it |
 
+**The VM's size.** Everything the emulators hold is in the VM's memory, so its size is the stack's ceiling.
+
+| Variable | Default | What it sizes |
+|---|---:|---|
+| `SDFB_LOCAL_VM_CPUS` | 4 | the VM's CPUs |
+| `SDFB_LOCAL_VM_MEMORY_GB` | 8 | its memory. The BigQuery emulator's Go heap is asked to stay under 60 % of it, the run history's under 15 % |
+| `SDFB_LOCAL_VM_DISK_GB` | 60 | its disk (images, and the GCS emulator's objects). A disk can be grown, not shrunk |
+
+```bash
+scripts/local/stack.sh vm                                   # the VM as it is, against what is asked for
+scripts/local/stack.sh resize                               # restart it at that size (emulators come back empty, reseeded)
+SDFB_LOCAL_VM_MEMORY_GB=12 scripts/local/stack.sh resize    # a larger one, for a large relational source
+```
+
+The default leaves room on a 32 GB Mac for the model server (about 16 GiB) and the pipeline's own process. A VM that an earlier version started at 2 GB keeps that size until `resize`: `stack.sh vm` and `status` say so.
+
 **The emulator is disposable.** The BigQuery emulator keeps every table and the result of every query until it is restarted. It slows down as they pile up and, left long enough, runs out of memory and stops (§12 has the numbers). The remedy is cheap: `scripts/local/stack.sh reset` starts it clean and reseeds in seconds. What had landed is gone; a rerun brings it back.
 
 - `run_local.py` and `peek.py tables` print a note once enough query results have piled up.
 - A stopped emulator is reported in one line (`the BigQuery emulator does not answer …`), and `stack.sh status` says whether it was killed for memory.
-- For more rows than the default subset, give the VM more memory first: `colima stop && colima start --cpu 2 --memory 4 --disk 20`.
+- A loop run records the emulator's peak memory (`loop.py history`, column `mem MiB`): the number to watch before asking for more rows.
+- The run history is a separate emulator, so a reset of the work emulator never costs it; it is itself rebuilt from the ledger whenever it starts empty.
 
 **What the emulator is not.** It is a SQLite-backed approximation, good for the path and wrong in places:
 
@@ -408,6 +521,9 @@ The emulator tests **reset the stack first**, so a session always starts from fr
 |---|---|
 | most errors arrive as HTTP 500, also where BigQuery answers 404 or 409 | the shims cap the client's retries at 5 s; a probe fails fast instead of stalling |
 | every query's result is kept, in a dataset of its own that never expires | memory and response times grow until a reset; `peek.py tables` counts them |
+| typed query parameters are not implemented (a NULL loses its type, an array is always of strings, a number must be sent as text) | the GUI's server writes each parameter into the SQL as a typed literal when it reads an emulator; the pipeline's own queries use none that fail |
+| a load job misreads a nested RECORD field for many ordinary strings | the run history is filled by row inserts, which read them right |
+| a load job's whole input is read into memory before a row is written | one million landed rows are one 500 MB object and more heap than the VM has: the shims hand the emulator a Beam load job larger than 64 MiB in parts of about 48 MiB, and the seed loads 100,000 rows at a time |
 | no `INFORMATION_SCHEMA.PARTITIONS` | one `Could not get partition count` warning per table; harmless |
 | no Storage Read API | `source_values_arrow_fallback` warnings; the REST path is used |
 | `APPROX_QUANTILES` returns its values unsorted | leave `source_stats` at its default (`sample`); `exact` would profile from wrong quantiles |
@@ -426,7 +542,9 @@ A green local run is strong evidence for prompts, schemas, engines, sinks and re
 | `vllm_reuse` when you expected a fresh server | something is already serving that model name on port 8000: `lsof -nP -iTCP:8000 -sTCP:LISTEN` |
 | `Address already in use` from `stack.sh llm` | the same: another server holds the port |
 | `no weights at models/…` / `no public tables in data/…` / `no complete NYC taxi copy…` | `scripts/local/bootstrap_macos.sh --weights` / `--data` |
-| a loop run stops with `the BigQuery emulator does not answer` halfway | it ran out of memory reading tables back: rerun with `--fresh` (§8) |
+| a loop run stops with `the BigQuery emulator does not answer` halfway | it ran out of memory reading tables back: rerun with `--fresh` (§8); `stack.sh vm` shows whether the VM is the size asked for |
+| `history: kept in the ledger, not published: …` | the evaluation does not name the generation it scored; the reason follows. `stack.sh history check <RUN>` repeats it |
+| the GUI lists no evaluation | the run history is empty or was restarted: `scripts/local/stack.sh history rebuild` fills it from the ledger |
 | `…is N bytes with MD5 …; the pinned snapshot is…` | the public export was replaced upstream: check the new files (`public_data.py check`, `skew_scenarios.py check`), then update the file's entry in `SNAPSHOT`, in `scripts/local/public_data.py` or `skew_scenarios.py` |
 | the Mac is short of memory | `scripts/local/stack.sh stop-vm`, and stop the model server (it holds about 16 GiB) |
 

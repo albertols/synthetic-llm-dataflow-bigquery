@@ -1,6 +1,6 @@
 # ADR 0047 — A local Apple Silicon stack: the production client over vllm-metal, BigQuery and GCS emulators
 
-**Status:** ACCEPTED on an Apple M6 / 32 GB (2026-12-01; extended 2026-12-02 with D7–D9 and 2026-12-03 with D10–D12) — the opt-in suite (`pytest -m "local_llm or emulator"`, 13 tests: one real-model launch per engine, one relational launch per public-data model, one relational launch written by the model) is green on branch `vllm-local-macos`; see Acceptance.
+**Status:** ACCEPTED on an Apple M6 / 32 GB (2026-12-01; extended 2026-12-02 with D7–D9 and 2026-12-03 with D10–D15) — the opt-in suite (`pytest -m "local_llm or emulator"`, 13 tests: one real-model launch per engine, one relational launch per public-data model, one relational launch written by the model) is green on branch `vllm-local-macos`; see Acceptance.
 **Evidence:** the server bake-off, [`docs/designs/2026-12-01-local-llm-server-bakeoff.md`](../designs/2026-12-01-local-llm-server-bakeoff.md) (raw results `runs/local_bakeoff/*.json`), the emulator checks recorded under Context, and the timings in [`docs/LOCAL_STACK.md`](../LOCAL_STACK.md) §12.
 **Supersedes:** [ADR 0010](0010-m4-local-smoke-mlx.md) — it ruled out vLLM on Apple Silicon ("Metal support is experimental at best"); an official Metal backend now exists and passes this project's request, and the in-process MLX client ADR 0010 introduced is removed (D7).
 **Companion:** [`docs/LOCAL_STACK.md`](../LOCAL_STACK.md), the day-to-day guide (commands, the three relationship models, troubleshooting).
@@ -140,7 +140,7 @@ A deployment provisions six tables from `config/bq_schema/`: the DLQ and `valida
 
 `seed_emulators.py` now creates every `<dataset>/<table>.schema.json` it finds, and `emulator_shims.install` replaces `load_table_from_json` with the same load job reading its rows from the GCS emulator: the rows are written to the bucket as newline-delimited JSON and `load_table_from_uri` loads them with the caller's schema and write disposition. It stays a load job, not a streamed insert, and nothing in `packages/` changes.
 
-Both local config files name three of the four stores (pools, source statistics, fan-out statistics), and a test keeps the files and the seeded tables in step. The fourth, `rag_chunks`, is created and left to a flag (`-- --rag_chunks_table=sdfb-local.synthetic_rag.rag_chunks`). It works: a launch populates it and the next one reuses it. But every launch then writes embedding vectors and reads them back, the emulator keeps each result (Context), and with it on by default the emulator test session ran the 2 GB VM out of memory. One test names it by flag, so the branch is still exercised.
+Both local config files name the stores, and a test keeps the files and the seeded tables in step. The fourth, `rag_chunks`, was first created and left to a flag: every launch writes embedding vectors and reads them back, the emulator keeps each result (Context), and with it on by default the emulator test session ran the 2 GB VM out of memory. D14 sizes the VM and turns it on.
 
 ### D11 — skewed, partitioned sources are real rows, chosen
 
@@ -175,6 +175,51 @@ Three choices keep it honest:
 
 The emulator's two habits shaped the rest. Its row listing and its extract jobs answer with the rows of another dataset's table of the same name, so landed rows are read with a query. And it keeps every query result (D9), of which a whole source table is the largest: the source side of an export is read once per table content and kept under `runs/local_loop/_sources/`, keyed by row count and a checksum, and `loop.py run --fresh` resets and reseeds before a run.
 
+### D13 — every loop run is kept with the generation it scored, and the GUI reads that history
+
+A loop run used to leave a scoreboard and nothing that tied it to the code that made the rows: `--fresh` resets the emulator and with it the launch's `validation_runs` row, and the offline evaluation carried no launch at all (`params_source = manual`, every generation field empty). Two runs could be compared; a series of them across engine versions, configurations and relationship models could not be read back.
+
+```mermaid
+flowchart LR
+  classDef beam  fill:#eb6834,color:#fff,stroke:#b44f26
+  classDef cpu   fill:#1baf7a,color:#fff,stroke:#127a55
+  classDef store fill:#2a78d6,color:#fff,stroke:#1d5599
+  L["🔀 launch"]:::beam --> V[("🗄️ validation_runs<br/>work emulator")]:::store
+  V -- "the launch's rows" --> E["🔀 sdfb-eval<br/>offline"]:::beam
+  E --> G[("📄 ledger<br/>runs/local_history")]:::store
+  V --> G
+  G -- "publish:<br/>linked or refused" --> H[("🗄️ history emulator<br/>never reset")]:::store
+  H --> U["⚙️ GUI<br/>read-only"]:::cpu
+  G --> T["⚙️ loop.py history<br/>sweeps, compare"]:::cpu
+```
+
+- **The evaluator links an offline evaluation to its launch.** An offline fixture may carry the launch's `validation_runs` rows. With them the evaluator builds the launch context the way its BigQuery path does (`RunRecord.from_row`, `LaunchContext.from_sources`): the registry row names the launch's `base_run_id`, each table's own `run_id`, the `generator_version`, the configuration digest and snapshot and the relationship model, and each table's reference panel is verified against the digest its launch recorded. Without the rows nothing changes.
+- **The ledger on disk is the record; the emulator is a serving copy.** `runs/local_history/<RUN>/` holds the launch's rows, the evaluator's files as written and what BigQuery does not record (seconds per step, rows per second, peak memory). A second BigQuery emulator, `history`, holds `validation_runs` and the four `evaluation_*` tables; `reset` and `--fresh` never touch it, and it is rebuilt from the ledger whenever it starts empty. An emulator that keeps every query result cannot be the record of anything; a folder can.
+- **Strictly coupled.** `history.py publish` refuses an evaluation that does not name the runs of the launch stored beside it, and says why. An evaluation of rows nobody can trace is kept in the ledger and never served.
+- **The GUI reads it as it reads BigQuery.** `BQ_EMULATOR_HOST` (loopback only, no credentials) points the GUI's server at the history; `stack.sh gui` starts it. Its queries, its read-only assertion, its dry run and its contract validation are unchanged. One thing differs, in emulator mode only: this emulator does not implement typed query parameters, so each parameter is written into the SQL as a typed literal. [ADR 0042](0042-self-hosted-platform-gui.md)'s rule holds: the GUI reads the project's tables, read-only, and here the "project" is a folder on this Mac.
+- **Rows are inserted, not loaded.** Loaded through a load job, a nested RECORD field came back misread for many ordinary strings; inserted row by row it reads back right, so the history is filled that way.
+
+### D14 — the VM is sized by the stack, and the RAG store is on
+
+D4 left the VM at whatever Colima starts by default, 2 CPU and 2 GiB, on a Mac with sixteen times that. D10 had to leave the RAG chunk store off because of it, and a full test session ran out of memory one time in four (D9). `stack.sh` now starts the VM at 4 CPU / 8 GiB / 60 GiB (`SDFB_LOCAL_VM_*`), sets each emulator's Go memory limit from the VM it finds, keeps the GCS emulator's objects on the VM's disk and deletes a staged object once its load job is over. `stack.sh vm` shows the size against the size asked for and `stack.sh resize` applies it; `status` says when a container was killed for memory. Eight is what is left on a 32 GB Mac beside the model server's 16 GiB and the pipeline's own process.
+
+With that, both local config files name all four stores: a local launch populates and reuses `rag_chunks` like a deployment does, with no flag.
+
+### D15 — at a million rows: load in parts, evaluate on a sample, count the whole
+
+The emulator's first limit at volume is not what it stores: it **reads a load job's whole input into memory** before it writes a row. A million source rows are 380 MiB at rest; a million landed rows, staged by `WriteToBigQuery` as one 500 MB object, cost several gigabytes to load and the emulator was killed. Everything else followed from holding whole tables in one piece.
+
+| Step | Was | Is |
+|---|---|---|
+| seeding a source table | one object, one load job | 100,000 rows per object and job (`seed_emulators.py --rows N`) |
+| landing the generated rows | Beam's one load job, as staged | the shims hand the emulator a job larger than 64 MiB in parts of about 48 MiB, the first with the caller's write disposition, the last under the caller's job id (`emulator_shims._split_large_beam_loads`) |
+| evaluating | both whole tables in the evaluator's memory | above `--eval_rows` each side is a uniform sample; the plan carries the tables' true counts and the rate read, as a sampled plan made on BigQuery does |
+| what a sample cannot say | | counted over the whole tables by SQL: rows, and how they spread over the partition days |
+
+The sink is still `WriteToBigQuery` with load jobs and nothing in `packages/` changes, which is the reason D10 gave for a shim over a local sink. The source sample is the first rows in the launch's own row-hash order, so it is uniform and its first rows are still the reference sample and its holdout. A relational launch is never sampled, because rows sampled table by table lose the parents their children point at.
+
+**The gate.** The question this decision had to answer was whether the BigQuery emulator can carry the loop at a million rows, or whether the loop needs another store for landed rows (files) or for the source (PostgreSQL). The ladder, its numbers and the answer are in [`docs/designs/2026-12-03-local-loop-at-scale.md`](../designs/2026-12-03-local-loop-at-scale.md).
+
 ## The three `client_type` values
 
 ```mermaid
@@ -204,7 +249,10 @@ flowchart TB
 - **vllm-mlx as the server.** Faster to install (`uv tool install`), a rich feature set, but its own CLI and its own constrained-decoding path, and it failed gates the production request needs. Measured, not assumed: see the write-up.
 - **Keep `MLXModelClient` and add guided decoding to it.** That would be a second implementation of what vLLM does, maintained here, and still a different request path. It was first left in place beside the new client, then removed (D7).
 - **Committed sample data, or a seeded generator.** Rows in git were ruled out (no data in the repository), and invented tables would not be the ones the deployment generates from.
-- **Persisting the emulator's tables across restarts** (`--database`). It reloads every stored query result as well, so a restart freed nothing; an in-memory emulator that reseeds in seconds is simpler.
+- **Persisting the emulator's tables across restarts** (`--database`). It reloads every stored query result as well, so a restart freed nothing; an in-memory emulator that reseeds in seconds is simpler. The run history (D13) is kept the other way round for the same reason: the record is a folder, and the emulator is rebuilt from it.
+- **The loop's history in the work emulator.** It is reset before every `--fresh` run, which is the point of it.
+- **A GUI page reading the ledger's files.** It would be a second data path for the GUI; reading an emulator through the BigQuery provider keeps one.
+- **A local file sink for landed rows, or PostgreSQL as a source.** Both were the named fallbacks for volume (D15). See the scale write-up for whether either was needed.
 - **A local sink instead of shimming Beam.** `build_pipeline()` accepts any sink, and a load-job sink over `load_json_rows` was the named fallback. It was not needed: the real `WriteToBigQuery` works with the shim, and keeping the production sink in a local run is the more useful test.
 - **Native emulator binaries without Docker.** Less memory, but nothing reusable in CI, and a second way to run the same thing.
 - **Docker Desktop / OrbStack.** Both work with the same compose file (`stack.sh` accepts either compose command); neither can be installed unattended.

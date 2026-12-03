@@ -86,8 +86,9 @@ import datetime
 import decimal
 import json
 import os
-import shutil
 import re
+import resource
+import shutil
 import subprocess
 import sys
 import threading
@@ -513,19 +514,33 @@ def typed_rows(path: Path, fields: Sequence[Mapping[str, str]]) -> list[dict]:
 # --------------------------------------------------------------------------
 # the steps that are other programs
 # --------------------------------------------------------------------------
-def _step(name: str, argv: Sequence[str], log: Path) -> float:
+def peak_mib(max_rss: int, platform: str = sys.platform) -> int:
+  """`ru_maxrss` in MiB: macOS reports bytes, Linux kibibytes."""
+  return round(max_rss / (1024 * 1024 if platform == "darwin" else 1024))
+
+
+def _step(name: str,
+          argv: Sequence[str],
+          log: Path,
+          peaks: dict[str, int] | None = None) -> float:
   """Run one step with its output in `log`; stop the loop if it fails.
-    Returns the seconds it took."""
+    Returns the seconds it took, and notes in `peaks` the most memory any
+    one of the step's processes held, in MiB."""
   started = time.monotonic()
-  with log.open("w", encoding="utf-8") as handle:
-    done = subprocess.run(
-        argv, cwd=REPO, stdout=handle, stderr=subprocess.STDOUT, check=False)
+  with log.open(
+      "w", encoding="utf-8") as handle, subprocess.Popen(
+          argv, cwd=REPO, stdout=handle, stderr=subprocess.STDOUT) as process:
+    # `wait4` and not `wait`: it returns this child's own resource usage.
+    _, status, usage = os.wait4(process.pid, 0)
+    process.returncode = os.waitstatus_to_exitcode(status)
   seconds = time.monotonic() - started
-  if done.returncode:
+  if process.returncode:
     tail = log.read_text(encoding="utf-8", errors="replace").splitlines()[-15:]
     print("\n".join(tail), file=sys.stderr)
-    raise StepFailedError(f"{name} failed (exit {done.returncode}): "
+    raise StepFailedError(f"{name} failed (exit {process.returncode}): "
                           f"{_shown(log)}")
+  if peaks is not None:
+    peaks[name] = peak_mib(usage.ru_maxrss)
   print(f"{name}: {seconds:.0f} s")
   return seconds
 
@@ -533,7 +548,8 @@ def _step(name: str, argv: Sequence[str], log: Path) -> float:
 def fresh_stack(source_dataset: str,
                 table: str,
                 log: Path,
-                source_rows: int | None = None) -> dict[str, float]:
+                source_rows: int | None = None,
+                peaks: dict[str, int] | None = None) -> dict[str, float]:
   """Reset the emulators and seed them again, with `table` when it is a
     skew scenario (the fixtures and the public tables come back on their
     own), at `source_rows` rows when given. The run history is not reset.
@@ -545,7 +561,7 @@ def fresh_stack(source_dataset: str,
         sys.executable,
         str(REPO / "scripts" / "local" / "seed_emulators.py"), "--scenario",
         table, *size
-    ], log.with_name("seed.log"))
+    ], log.with_name("seed.log"), peaks)
   return seconds
 
 
@@ -617,9 +633,12 @@ def launch_argv(args: argparse.Namespace, run_id: str,
   ]
 
 
-def evaluate(run_dir: Path) -> tuple[dict[str, Any], dict[str, float]]:
+def evaluate(
+    run_dir: Path,
+    peaks: dict[str, int] | None = None
+) -> tuple[dict[str, Any], dict[str, float]]:
   """Steps 3 and 4: the evaluator on the fixture, its report, the digest.
-    Returns the report and the seconds of each step."""
+    Returns the report and the seconds of each step; `peaks` as in `_step`."""
   evaluation = run_dir / "evaluation"
   tool = ["uv", "run", "--project", str(EVALUATOR), "sdfb-eval"]
   seconds = {}
@@ -627,7 +646,7 @@ def evaluate(run_dir: Path) -> tuple[dict[str, Any], dict[str, float]]:
       *tool, "run", "--fixture_dir",
       str(run_dir / "fixture"), "--sink", "local_json", "--output_local",
       str(evaluation)
-  ], run_dir / "evaluate.log")
+  ], run_dir / "evaluate.log", peaks)
   (written,) = [path for path in evaluation.iterdir() if path.is_dir()]
   report = run_dir / "report.json"
   with report.open("w", encoding="utf-8") as handle:
@@ -930,6 +949,7 @@ def facts_of(header: Mapping[str, Any], args: argparse.Namespace,
                       "landing_dataset", "reference_rows", "flags", "seconds",
                       "emulator_peak_mib")
       },
+      "process_peak_mib": header.get("process_peak_mib"),
       "table": args.table,
       "label": args.label,
       "config": args.config,
@@ -994,15 +1014,16 @@ def run_once(args: argparse.Namespace,
   run_dir.mkdir(parents=True)
   run_id = args.run_id or f"loop-{stamp}"
   seconds: dict[str, float] = {}
+  peaks: dict[str, int] = {}
   with MemoryPeak() as memory:
     if args.command != "eval":
       if args.fresh:
         seconds.update(
             fresh_stack(args.source_dataset, args.table, run_dir / "reset.log",
-                        args.source_rows))
+                        args.source_rows, peaks))
       seconds["launch"] = _step("launch", launch_argv(args, run_id,
                                                       passthrough),
-                                run_dir / "launch.log")
+                                run_dir / "launch.log", peaks)
     emulator_shims.install()
     emulator_shims.require_running()
     from google.cloud import bigquery  # pylint: disable=import-outside-toplevel
@@ -1028,8 +1049,10 @@ def run_once(args: argparse.Namespace,
         eval_rows=args.eval_rows)
     seconds["export"] = time.monotonic() - started
     print(f"export: {seconds['export']:.0f} s")
-    report, evaluated = evaluate(run_dir)
+    report, evaluated = evaluate(run_dir, peaks)
     seconds.update(evaluated)
+  # This process holds the exported rows; its own high-water mark.
+  peaks["export"] = peak_mib(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
   header = {
       "run": run,
       "run_id": run_id,
@@ -1043,6 +1066,8 @@ def run_once(args: argparse.Namespace,
           step: round(value, 1) for step, value in seconds.items()
       },
       "emulator_peak_mib": memory.peak,
+      # The most memory one process of each step held on this Mac.
+      "process_peak_mib": peaks,
   }
   board = scoreboard(run_dir, report, meta, header)
   (run_dir / "scoreboard.json").write_text(

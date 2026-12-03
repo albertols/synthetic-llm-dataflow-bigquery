@@ -93,6 +93,8 @@ def shims(monkeypatch):
     monkeypatch.setattr(retry, "_timeout", retry._timeout)
   monkeypatch.setattr(bigquery.Client, "load_table_from_json",
                       bigquery.Client.load_table_from_json)
+  monkeypatch.setattr(bigquery_tools.BigQueryWrapper, "_insert_load_job",
+                      bigquery_tools.BigQueryWrapper._insert_load_job)
   return module
 
 
@@ -229,6 +231,169 @@ def test_launcher_refuses_a_runner_the_shims_cannot_reach(flag):
   args, passthrough = run_local.parse_args(["--table", "customers", "--", flag])
   with pytest.raises(run_local.RunnerRefusedError):
     run_local.build_argv(args, passthrough)
+
+
+def test_lines_are_regrouped_into_parts_that_end_on_a_line(shims):
+  lines = [b"aaaa\n", b"bb\n", b"cccccc\n", b"d"]
+  assert list(shims.load_parts(lines,
+                               6)) == [b"aaaa\nbb\n", b"cccccc\n", b"d\n"]
+  assert list(shims.load_parts(lines, 1_000)) == [b"aaaa\nbb\ncccccc\nd\n"]
+  assert not list(shims.load_parts([], 6))
+
+
+@pytest.fixture
+def beam_loads(shims, monkeypatch):
+  """The shims installed over a bucket held in memory and a Beam load job
+    that only records: `(shims, objects, record)`. `objects` are the staged
+    inputs by path; `record` holds the jobs submitted, what was uploaded for
+    them, and what was deleted and waited for."""
+  objects: dict[str, bytes] = {}
+  record = {"jobs": [], "uploaded": {}, "deleted": [], "waited": []}
+
+  class _Blob:
+    """One object: a staged input when it has data, a part otherwise."""
+
+    def __init__(self, name, data=None):
+      self.name, self._data = name, data
+
+    @property
+    def size(self):
+      return len(self._data)
+
+    def download_to_filename(self, path):
+      Path(path).write_bytes(self._data)
+
+    def upload_from_string(self, data, content_type):
+      assert content_type == "application/json"
+      record["uploaded"][self.name] = data
+
+    def delete(self):
+      record["deleted"].append(self.name)
+
+  class _Bucket:
+    """The staged inputs, and a place for the parts."""
+
+    def get_blob(self, path):
+      return _Blob(path, objects[path]) if path in objects else None
+
+    def blob(self, name):
+      return _Blob(name)
+
+  class _Storage:
+
+    def __init__(self, project=None):
+      del project
+
+    def bucket(self, name):
+      assert name == shims.DEFAULT_BUCKET
+      return _Bucket()
+
+  def submitted(self, project_id, job_id, table_reference, **kwargs):
+    del self, project_id, table_reference
+    record["jobs"].append((job_id, kwargs))
+    return f"reference:{job_id}"
+
+  monkeypatch.setattr(storage, "Client", _Storage)
+  monkeypatch.setattr(bigquery_tools.BigQueryWrapper, "_insert_load_job",
+                      submitted)
+  monkeypatch.setattr(
+      bigquery_tools.BigQueryWrapper,
+      "wait_for_bq_job",
+      lambda self, reference, sleep_duration_sec=5: record["waited"].append(
+          reference))
+  shims.install()
+  return shims, objects, record
+
+
+def _beam_load(uris, source_format="NEWLINE_DELIMITED_JSON"):
+  wrapper = object.__new__(bigquery_tools.BigQueryWrapper)
+  return bigquery_tools.BigQueryWrapper._insert_load_job(
+      wrapper,
+      "sdfb-local",
+      "beam_job",
+      "the-table",
+      source_uris=uris,
+      schema="the-schema",
+      write_disposition="WRITE_TRUNCATE",
+      create_disposition="CREATE_IF_NEEDED",
+      source_format=source_format)
+
+
+def test_a_small_beam_load_job_is_left_as_it_is(beam_loads):
+  _, objects, record = beam_loads
+  objects["tmp/a"] = b'{"n":1}\n{"n":2}\n'
+  uris = ["gs://sdfb-local/tmp/a"]
+  assert _beam_load(uris) == "reference:beam_job"
+  ((job_id, sent),) = record["jobs"]
+  assert job_id == "beam_job" and sent["source_uris"] == uris
+  assert sent["write_disposition"] == "WRITE_TRUNCATE"
+  assert not record["uploaded"] and not record["waited"]
+
+
+def test_a_large_beam_load_job_reaches_the_emulator_in_parts(
+    beam_loads, monkeypatch):
+  """The emulator reads a load job's whole input into memory, and a
+    million landed rows are one 500 MB object. Above the threshold the job
+    is run as parts: every row once and in order, the caller's disposition
+    on the first and appends after, the caller's job id on the last, which
+    is the job Beam waits for. Each part's object is removed after it."""
+  shims, objects, record = beam_loads
+  monkeypatch.setattr(shims, "LOAD_SPLIT_BYTES", 20)
+  monkeypatch.setattr(shims, "LOAD_PART_BYTES", 16)
+  rows = [json.dumps({"n": n}).encode() + b"\n" for n in range(10)]
+  # Two staged objects, the second without a final line end.
+  objects["tmp/a"] = b"".join(rows[:6])
+  objects["tmp/b"] = b"".join(rows[6:]).rstrip(b"\n")
+  reference = _beam_load(["gs://sdfb-local/tmp/a", "gs://sdfb-local/tmp/b"])
+  assert reference == "reference:beam_job"
+  ids = [job_id for job_id, _ in record["jobs"]]
+  assert len(ids) > 2
+  assert ids == [f"beam_job_part{n:04d}" for n in range(len(ids) - 1)
+                ] + ["beam_job"]
+  assert [sent["write_disposition"] for _, sent in record["jobs"]
+         ] == ["WRITE_TRUNCATE"] + ["WRITE_APPEND"] * (
+             len(ids) - 1)
+  payloads = []
+  for _, sent in record["jobs"]:
+    assert sent["schema"] == "the-schema"
+    assert sent["create_disposition"] == "CREATE_IF_NEEDED"
+    assert sent["source_format"] == "NEWLINE_DELIMITED_JSON"
+    (uri,) = sent["source_uris"]
+    name = uri.removeprefix(f"gs://{shims.DEFAULT_BUCKET}/")
+    assert name.startswith(f"{shims.SHIM_LOAD_PREFIX}/")
+    payloads.append(record["uploaded"][name])
+  assert b"".join(payloads) == b"".join(rows)
+  assert all(payload.endswith(b"\n") for payload in payloads)
+  assert sorted(record["deleted"]) == sorted(record["uploaded"])
+  assert record["waited"] == [f"reference:{job_id}" for job_id in ids]
+
+
+@pytest.mark.parametrize("source_format, uris", [
+    ("AVRO", ["gs://sdfb-local/tmp/a"]),
+    ("NEWLINE_DELIMITED_JSON", ["gs://sdfb-local/tmp/missing"]),
+])
+def test_a_load_job_the_shim_cannot_split_is_passed_on(beam_loads, monkeypatch,
+                                                       source_format, uris):
+  """Another format, or an input that is not in the bucket: the emulator
+    gets the job as Beam wrote it and answers for it."""
+  shims, objects, record = beam_loads
+  monkeypatch.setattr(shims, "LOAD_SPLIT_BYTES", 1)
+  objects["tmp/a"] = b'{"n":1}\n{"n":2}\n'
+  assert _beam_load(uris, source_format) == "reference:beam_job"
+  ((_, sent),) = record["jobs"]
+  assert sent["source_uris"] == uris
+  assert not record["uploaded"]
+
+
+def test_installing_twice_splits_a_load_job_once(beam_loads, monkeypatch):
+  shims, objects, record = beam_loads
+  shims.install()
+  monkeypatch.setattr(shims, "LOAD_SPLIT_BYTES", 1)
+  monkeypatch.setattr(shims, "LOAD_PART_BYTES", 1)
+  objects["tmp/a"] = b'{"n":1}\n{"n":2}\n'
+  _beam_load(["gs://sdfb-local/tmp/a"])
+  assert [job_id for job_id, _ in record["jobs"]
+         ] == ["beam_job_part0000", "beam_job"]
 
 
 def test_a_json_load_job_reads_its_rows_from_the_bucket(shims, monkeypatch):

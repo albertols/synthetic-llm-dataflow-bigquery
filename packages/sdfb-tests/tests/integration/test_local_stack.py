@@ -56,13 +56,20 @@ Design: docs/DESIGN.md §1 Architecture; §3 Serving (ADR 0047).
 
 from __future__ import annotations
 
+import contextlib
 import importlib
 import json
 import logging
+import os
 import re
 import shutil
+import signal
+import socket
 import subprocess
 import sys
+import time
+import urllib.error
+import urllib.request
 import uuid
 from pathlib import Path
 
@@ -542,6 +549,94 @@ def test_a_loop_runs_evaluation_names_the_generation_it_scored(
       f"WHERE a.evaluation_id = '{identifier}'")
   assert (table["name"], table["run_id"]) == ("trips", launched["run_id"])
   assert table["scope_reason"].startswith("offline fixture")
+
+
+def _free_port() -> int:
+  with socket.socket() as sock:
+    sock.bind(("127.0.0.1", 0))
+    return int(sock.getsockname()[1])
+
+
+def _get_json(url: str, timeout: float = 60.0):
+  with urllib.request.urlopen(url, timeout=timeout) as response:
+    return json.loads(response.read().decode("utf-8"))
+
+
+@pytest.fixture
+def gui_api(loop_run):  # pylint: disable=unused-argument
+  """The platform GUI's server reading the emulator the loop published to,
+    as `stack.sh gui` starts it: its base URL. Skipped where the GUI was
+    never installed (it has its own toolchain and its own checks)."""
+  gui = _REPO / "gui"
+  if shutil.which("npm") is None or not (gui / "node_modules").is_dir():
+    pytest.skip("the GUI is not installed on this machine: "
+                "`scripts/local/stack.sh gui` installs and starts it")
+  port = _free_port()
+  base = f"http://127.0.0.1:{port}"
+  env = {
+      **os.environ,
+      "DATA_SOURCE": "bigquery",
+      "GCP_PROJECT": PROJECT,
+      "BQ_EMULATOR_HOST": _script("emulator_shims").DEFAULT_BIGQUERY_HOST,
+      "PORT": str(port),
+      "LOG_LEVEL": "error",
+  }
+  # Its own process group: `npm start` runs the server as a grandchild.
+  with subprocess.Popen(["npm", "start", "--silent"],
+                        cwd=gui,
+                        env=env,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.STDOUT,
+                        start_new_session=True) as server:
+    try:
+      deadline = time.monotonic() + 60
+      while True:
+        try:
+          _get_json(f"{base}/api/health", timeout=2)
+          break
+        except (urllib.error.URLError, OSError):
+          if server.poll() is not None or time.monotonic() > deadline:
+            output = server.stdout.read().decode() if server.stdout else ""
+            pytest.fail(f"the GUI server did not start:\n{output[-2000:]}")
+          time.sleep(0.5)
+      yield base
+    finally:
+      with contextlib.suppress(ProcessLookupError):
+        os.killpg(server.pid, signal.SIGTERM)
+      server.wait(timeout=20)
+
+
+@pytest.mark.emulator
+def test_the_gui_serves_a_published_run_with_its_generation(loop_run, gui_api):
+  """ADR 0047 D13: the GUI's own queries, sent to an emulator through
+    `BQ_EMULATOR_HOST`, list the loop's run as an evaluation and join it to
+    the generation it scored. Every answer passes the server's contract
+    validation, or the route would answer 500."""
+  _, ledger, history = loop_run
+  (entry,) = history.entries(ledger)
+  final, (launched,) = entry.final(), entry.generation()
+  identifier = final["evaluation_id"]
+  assert _get_json(f"{gui_api}/api/health")["mode"] == "bigquery"
+  listed = _get_json(f"{gui_api}/api/evaluations")
+  (item,) = [
+      row for row in listed["items"] if row["evaluation_id"] == identifier
+  ]
+  assert item["base_run_id"] == launched["run_id"]
+  assert item["params_source"] == "validation_runs"
+  assert item["generator_version"] == launched["generator_version"]
+  assert item["generator_config_digest"] == launched["config_digest"]
+  one = _get_json(f"{gui_api}/api/evaluations/{identifier}")
+  assert json.dumps(one).count(identifier) >= 1
+  # The run view's generation record: the launch's own row and its snapshot.
+  record = _get_json(f"{gui_api}/api/evaluations/{identifier}/record")
+  assert [run["run_id"] for run in record["runs"]] == [launched["run_id"]]
+  assert record["snapshot_run_id"] == launched["run_id"]
+  assert record["snapshot"]["values"]
+  assert record["version_mismatch"] is False
+  # The list's filters and its score-over-time chart.
+  facets = _get_json(f"{gui_api}/api/facets")
+  assert launched["generator_version"] in json.dumps(facets)
+  assert _get_json(f"{gui_api}/api/trend") is not None
 
 
 @pytest.mark.emulator
