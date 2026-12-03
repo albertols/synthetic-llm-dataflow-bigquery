@@ -233,6 +233,31 @@ def test_launcher_refuses_a_runner_the_shims_cannot_reach(flag):
     run_local.build_argv(args, passthrough)
 
 
+@pytest.mark.parametrize("flag", [
+    "--direct_num_workers=4",
+    "--direct_num_workers=0",
+    "--direct_running_mode=multi_threading",
+    "--direct_running_mode=multi_processing",
+])
+def test_launcher_refuses_more_than_one_worker(flag):
+  """Measured: with four threads Beam's in-process runner fails on this
+    pipeline (`Invalid PaneInfoEncoding`) after taking 11 GiB, on both
+    engines; other processes would not see the shims at all. One line
+    before the launch is better than that."""
+  run_local = _load("run_local")
+  args, passthrough = run_local.parse_args(["--table", "customers", "--", flag])
+  with pytest.raises(run_local.RunnerRefusedError, match="one worker"):
+    run_local.build_argv(args, passthrough)
+
+
+def test_launcher_accepts_the_one_worker_it_runs_with():
+  run_local = _load("run_local")
+  flags = ["--direct_num_workers=1", "--direct_running_mode=in_memory"]
+  args, passthrough = run_local.parse_args(
+      ["--table", "customers", "--", *flags])
+  assert run_local.build_argv(args, passthrough)[-2:] == flags
+
+
 def test_lines_are_regrouped_into_parts_that_end_on_a_line(shims):
   lines = [b"aaaa\n", b"bb\n", b"cccccc\n", b"d"]
   assert list(shims.load_parts(lines,

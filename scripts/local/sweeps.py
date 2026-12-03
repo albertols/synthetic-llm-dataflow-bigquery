@@ -22,16 +22,24 @@ the spread in hand.
 
   summarise(flats)      per reading: n, mean, sd, min, max
   compare(a, b)         per reading: the difference, the margin a difference
-                        must exceed, and `moved` or `within noise`
+                        must exceed (95 % for the whole comparison), and
+                        `moved` or `within noise`
   save / load           `runs/local_loop/_sweeps/<SWEEP>/sweep.json`
   baselines             which sweep is the reference for a (table, engine)
 
-The margin is a two-sided 95 % interval on the difference: Welch's standard
-error and degrees of freedom for two sweeps, a prediction interval when one
-side is a single run. With one run on each side there is no spread to judge
-by, and the comparison says so instead of calling anything. A sweep of fewer
-than three seeds counts as no spread either: two seeds that happen to agree
-would make every later difference look real.
+The margin is a two-sided interval on the difference: Welch's standard error
+and degrees of freedom for two sweeps, a prediction interval when one side
+is a single run. Its level is 95 % for the comparison as a whole, not per
+reading: a scoreboard has some thirty readings, and at 95 % each, one or two
+of them would be called moved between two sweeps of the same code. So the
+level is shared out over the readings judged (Bonferroni), and `moved` means
+what a reader takes it to mean: if nothing changed, the chance that any
+reading at all is called moved is at most 5 %.
+
+With one run on each side there is no spread to judge by, and the comparison
+says so instead of calling anything. A sweep of fewer than three seeds
+counts as no spread either: two seeds that happen to agree would make every
+later difference look real.
 
 No I/O beyond the two JSON files; `loop.py` owns the runs.
 """
@@ -47,27 +55,77 @@ from typing import Any
 SWEEPS_DIR = "_sweeps"
 BASELINES_FILE = "_baselines.json"
 MOVED, WITHIN, UNKNOWN = "moved", "within noise", "spread unknown"
-# Two-sided 95 % critical values of Student's t, by degrees of freedom; the
-# normal value beyond the table.
-_T95 = (12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228,
-        2.201, 2.179, 2.160, 2.145, 2.131, 2.120, 2.110, 2.101, 2.093, 2.086,
-        2.080, 2.074, 2.069, 2.064, 2.060, 2.056, 2.052, 2.048, 2.045, 2.042)
-_NORMAL95 = 1.960
+# The level of a comparison as a whole.
+LEVEL = 0.95
 # Differences below this are the same number written twice.
 _EQUAL = 1e-12
 # The fewest seeds whose spread is taken as one.
 MIN_SEEDS = 3
+# Numerics of the t distribution: continued-fraction terms and precision,
+# the halvings of the search for a critical value, and where it gives up.
+_BETA_TERMS, _BETA_EXACT = 300, 1e-14
+_BISECTIONS, _T_CEILING = 80, 1e12
 # A whole number up to here is printed as one; beyond, in scientific form.
 _WHOLE_SHOWN = 1e9
 
 
-def critical(df: float) -> float:
-  """The two-sided 95 % t value for `df` degrees of freedom (rounded down:
-    fewer degrees, wider margin)."""
-  whole = int(df)
-  if whole < 1:
+def _beta_fraction(a: float, b: float, x: float) -> float:
+  """The continued fraction of the incomplete beta function (modified
+    Lentz), for x below the function's turning point."""
+  tiny = 1e-300
+  c, d = 1.0, 1.0 - (a + b) * x / (a + 1.0)
+  d = 1.0 / (d if abs(d) > tiny else tiny)
+  value = d
+  for m in range(1, _BETA_TERMS):
+    for numerator in (m * (b - m) * x / ((a + 2 * m - 1) * (a + 2 * m)),
+                      -(a + m) * (a + b + m) * x / ((a + 2 * m) *
+                                                    (a + 2 * m + 1))):
+      d = 1.0 + numerator * d
+      d = 1.0 / (d if abs(d) > tiny else tiny)
+      c = 1.0 + numerator / c
+      c = c if abs(c) > tiny else tiny
+      value *= d * c
+    if abs(d * c - 1.0) < _BETA_EXACT:
+      break
+  return value
+
+
+def _incomplete_beta(a: float, b: float, x: float) -> float:
+  """The regularised incomplete beta function I_x(a, b)."""
+  if x <= 0.0:
+    return 0.0
+  if x >= 1.0:
+    return 1.0
+  front = math.exp(
+      math.lgamma(a + b) - math.lgamma(a) - math.lgamma(b) + a * math.log(x) +
+      b * math.log1p(-x))
+  if x < (a + 1.0) / (a + b + 2.0):
+    return front * _beta_fraction(a, b, x) / a
+  return 1.0 - front * _beta_fraction(b, a, 1.0 - x) / b
+
+
+def tail(t: float, df: float) -> float:
+  """P(|T| > t) for Student's t with `df` degrees of freedom."""
+  return _incomplete_beta(df / 2.0, 0.5, df / (df + t * t))
+
+
+def critical(df: float, alpha: float = 1 - LEVEL) -> float:
+  """The two-sided critical value of Student's t: the `c` with
+    P(|T| > c) = `alpha`. Infinite below one degree of freedom."""
+  if df < 1 or alpha <= 0:
     return math.inf
-  return _T95[whole - 1] if whole <= len(_T95) else _NORMAL95
+  low, high = 0.0, 1.0
+  while tail(high, df) > alpha:
+    low, high = high, high * 2
+    if high > _T_CEILING:
+      return math.inf
+  for _ in range(_BISECTIONS):
+    middle = (low + high) / 2
+    if tail(middle, df) > alpha:
+      low = middle
+    else:
+      high = middle
+  return high
 
 
 def stats(values: Sequence[float]) -> dict[str, Any]:
@@ -103,9 +161,11 @@ def _variance(side: Mapping[str, Any]) -> float | None:
   return float(side["sd"]**2)
 
 
-def _margin(a: Mapping[str, Any], b: Mapping[str, Any]) -> float | None:
-  """What |mean(b) - mean(a)| must exceed to be more than seed noise; None
-    when neither side has a spread."""
+def _margin(a: Mapping[str, Any],
+            b: Mapping[str, Any],
+            alpha: float = 1 - LEVEL) -> float | None:
+  """What |mean(b) - mean(a)| must exceed to be more than seed noise at
+    level `alpha`; None when neither side has a spread."""
   var_a, var_b = _variance(a), _variance(b)
   if var_a is None and var_b is None:
     return None
@@ -116,17 +176,29 @@ def _margin(a: Mapping[str, Any], b: Mapping[str, Any]) -> float | None:
     # Welch-Satterthwaite.
     df = se2**2 / ((var_a / a["n"])**2 / (a["n"] - 1) + (var_b / b["n"])**2 /
                    (b["n"] - 1))
-    return critical(df) * math.sqrt(se2)
+    return critical(df, alpha) * math.sqrt(se2)
   # One side is a single run: where one more run of the other would land.
   many = a if var_a is not None else b
   variance = var_a if var_a is not None else var_b
   assert variance is not None
-  return critical(many["n"] - 1) * math.sqrt(variance * (1 + 1 / many["n"]))
+  return critical(many["n"] - 1, alpha) * math.sqrt(variance *
+                                                    (1 + 1 / many["n"]))
 
 
 def compare(a: Mapping[str, Mapping[str, Any]],
-            b: Mapping[str, Mapping[str, Any]]) -> list[dict[str, Any]]:
-  """Every reading either side has, with its verdict."""
+            b: Mapping[str, Mapping[str, Any]],
+            level: float = LEVEL) -> list[dict[str, Any]]:
+  """Every reading either side has, with its verdict.
+
+    `level` is for the comparison as a whole: it is shared out over the
+    readings that can be judged, so each one is held to a stricter margin
+    the more of them there are.
+    """
+  both = [
+      name for name in sorted(set(a) | set(b))
+      if name in a and name in b and _margin(a[name], b[name]) is not None
+  ]
+  alpha = (1 - level) / max(len(both), 1)
   rows = []
   for name in sorted(set(a) | set(b)):
     left, right = a.get(name), b.get(name)
@@ -140,7 +212,7 @@ def compare(a: Mapping[str, Mapping[str, Any]],
     }
     if left is not None and right is not None:
       row["delta"] = right["mean"] - left["mean"]
-      row["margin"] = _margin(left, right)
+      row["margin"] = _margin(left, right, alpha)
       if row["margin"] is not None:
         row["verdict"] = (
             MOVED if abs(row["delta"]) > max(row["margin"], _EQUAL) else WITHIN)
@@ -169,7 +241,8 @@ def render_compare(rows: Sequence[Mapping[str, Any]],
   lines = [f"A = {a}", f"B = {b}", ""]
   if judged:
     lines.append(f"{moved} of {judged} readings moved by more than the "
-                 "seed-to-seed spread (95 %).")
+                 f"seed-to-seed spread ({LEVEL:.0%} for the comparison as a "
+                 "whole).")
   else:
     lines.append("Neither side is a sweep: there is no seed-to-seed spread to "
                  "judge a difference by. `loop.py sweep` gives one.")

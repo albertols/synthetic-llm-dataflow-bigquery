@@ -1,6 +1,6 @@
 # ADR 0047 — A local Apple Silicon stack: the production client over vllm-metal, BigQuery and GCS emulators
 
-**Status:** ACCEPTED on an Apple M6 / 32 GB (2026-12-01; extended 2026-12-02 with D7–D9 and 2026-12-03 with D10–D15) — the opt-in suite (`pytest -m "local_llm or emulator"`, 13 tests: one real-model launch per engine, one relational launch per public-data model, one relational launch written by the model) is green on branch `vllm-local-macos`; see Acceptance.
+**Status:** ACCEPTED on an Apple M6 / 32 GB (2026-12-01; extended 2026-12-02 with D7–D9 and 2026-12-03 with D10–D16) — the opt-in suite (`pytest -m "local_llm or emulator"`, 13 tests: one real-model launch per engine, one relational launch per public-data model, one relational launch written by the model) is green on branch `vllm-local-macos`; see Acceptance.
 **Evidence:** the server bake-off, [`docs/designs/2026-12-01-local-llm-server-bakeoff.md`](../designs/2026-12-01-local-llm-server-bakeoff.md) (raw results `runs/local_bakeoff/*.json`), the emulator checks recorded under Context, and the timings in [`docs/LOCAL_STACK.md`](../LOCAL_STACK.md) §12.
 **Supersedes:** [ADR 0010](0010-m4-local-smoke-mlx.md) — it ruled out vLLM on Apple Silicon ("Metal support is experimental at best"); an official Metal backend now exists and passes this project's request, and the in-process MLX client ADR 0010 introduced is removed (D7).
 **Companion:** [`docs/LOCAL_STACK.md`](../LOCAL_STACK.md), the day-to-day guide (commands, the three relationship models, troubleshooting).
@@ -207,7 +207,7 @@ With that, both local config files name all four stores: a local launch populate
 
 ### D15 — at a million rows: load in parts, evaluate on a sample, count the whole
 
-The emulator's first limit at volume is not what it stores: it **reads a load job's whole input into memory** before it writes a row. A million source rows are 380 MiB at rest; a million landed rows, staged by `WriteToBigQuery` as one 500 MB object, cost several gigabytes to load and the emulator was killed. Everything else followed from holding whole tables in one piece.
+The emulator's first limit at volume is not what it stores: it **reads a load job's whole input into memory** before it writes a row. A million source rows sit in it without trouble; a million landed rows, which `WriteToBigQuery` stages as one object, took more heap to load than the VM has, and the emulator was killed. Everything else followed from holding whole tables in one piece.
 
 | Step | Was | Is |
 |---|---|---|
@@ -218,7 +218,18 @@ The emulator's first limit at volume is not what it stores: it **reads a load jo
 
 The sink is still `WriteToBigQuery` with load jobs and nothing in `packages/` changes, which is the reason D10 gave for a shim over a local sink. The source sample is the first rows in the launch's own row-hash order, so it is uniform and its first rows are still the reference sample and its holdout. A relational launch is never sampled, because rows sampled table by table lose the parents their children point at.
 
-**The gate.** The question this decision had to answer was whether the BigQuery emulator can carry the loop at a million rows, or whether the loop needs another store for landed rows (files) or for the source (PostgreSQL). The ladder, its numbers and the answer are in [`docs/designs/2026-12-03-local-loop-at-scale.md`](../designs/2026-12-03-local-loop-at-scale.md).
+**The gate.** The question this decision had to answer was whether the BigQuery emulator can carry the loop at a million rows, or whether the loop needs another store for landed rows (files) or for the source (PostgreSQL). It can: with the three changes above, every rung of the ladder passes, a million generated rows from every public taxi trip and a relational launch on every row of the public `thelook_ecommerce` tables included, with the emulator well inside the VM. Neither fallback was built. The ladder and its numbers are in [`docs/designs/2026-12-03-local-loop-at-scale.md`](../designs/2026-12-03-local-loop-at-scale.md), with what would reopen the question: a rung that ends with the emulator killed at the VM size the Mac can afford, or one stage of a rung over thirty minutes. The order of the fallbacks stays as decided: files for landed rows first, PostgreSQL only if the source side is what blocks, in its own ADR.
+
+### D16 — a difference is judged against the seed-to-seed spread, for the comparison as a whole
+
+One loop run is one seed, and two seeds of the same code do not score the same. Two scoreboards side by side therefore say nothing about a change until the difference is larger than that spread, and the first version of `compare` printed the difference and left the judging to the reader.
+
+- **A sweep is the unit.** `loop.py sweep --seeds N` runs the same launch over `N` seeds and keeps a mean and a sample standard deviation per reading. The baseline of a table and engine is a sweep, not a run.
+- **The margin.** For two sweeps it is Welch's interval on the difference of two means with unequal variances ([Welch, *Biometrika* 1947](https://doi.org/10.1093/biomet/34.1-2.28)), with the degrees of freedom of [Satterthwaite, *Biometrics Bulletin* 1946](https://doi.org/10.2307/3002019); for one run against a sweep it is a prediction interval for one more draw. Student's t is computed, not read off a table, because Welch's degrees of freedom are not whole.
+- **The level is for the comparison, not the reading.** A scoreboard holds some thirty readings. Judged at 95 % each, two sweeps of the same code would show at least one reading "moved" about four times in five. The 5 % is shared out over the readings judged ([Dunn, *JASA* 1961](https://doi.org/10.1080/01621459.1961.10482090), the Bonferroni bound, which holds whatever the dependence between readings): `moved` then means that unchanged code is accused of something at most one time in twenty. The cost is a wider margin per reading, which the engine work can afford: the defects it targets are not subtle (the baseline has every dependent pair lost and half the rows breaking a rule).
+- **No spread, no verdict.** Two single runs are printed with `spread unknown`, and so is a sweep of fewer than three seeds: two seeds that happen to agree would make every later difference look real.
+
+The curve and the measured spreads are in [the baseline write-up](../designs/2026-12-03-local-inner-loop-baseline.md); the code is `scripts/local/sweeps.py::compare`.
 
 ## The three `client_type` values
 
@@ -252,7 +263,7 @@ flowchart TB
 - **Persisting the emulator's tables across restarts** (`--database`). It reloads every stored query result as well, so a restart freed nothing; an in-memory emulator that reseeds in seconds is simpler. The run history (D13) is kept the other way round for the same reason: the record is a folder, and the emulator is rebuilt from it.
 - **The loop's history in the work emulator.** It is reset before every `--fresh` run, which is the point of it.
 - **A GUI page reading the ledger's files.** It would be a second data path for the GUI; reading an emulator through the BigQuery provider keeps one.
-- **A local file sink for landed rows, or PostgreSQL as a source.** Both were the named fallbacks for volume (D15). See the scale write-up for whether either was needed.
+- **A local file sink for landed rows, or PostgreSQL as a second source and sink.** Both were the named fallbacks for volume, to be built only if the emulator could not carry a million rows. It can (D15), so neither exists: a file sink would have taken the production sink out of the local run, and PostgreSQL would have added an IO the deployment does not have, with a seam across six read paths to keep in step.
 - **A local sink instead of shimming Beam.** `build_pipeline()` accepts any sink, and a load-job sink over `load_json_rows` was the named fallback. It was not needed: the real `WriteToBigQuery` works with the shim, and keeping the production sink in a local run is the more useful test.
 - **Native emulator binaries without Docker.** Less memory, but nothing reusable in CI, and a second way to run the same thing.
 - **Docker Desktop / OrbStack.** Both work with the same compose file (`stack.sh` accepts either compose command); neither can be installed unattended.
@@ -267,6 +278,10 @@ flowchart TB
 - Two more things to keep installed on a development Mac (Colima, vllm-metal) and 14 GiB of weights.
 - There is one local real-model path, not two, and it is the production client. A Mac that cannot hold the checkpoint has the fake client and Dataflow, as before ADR 0010.
 - The BigQuery emulator has to be reset now and then; landed tables do not survive that. What needs to be kept is kept by rerunning: a launch is seconds to minutes.
+- The loop's history lives in a folder (`runs/local_history/`, gitignored) on one machine. It is not shared: a colleague's runs are not in it, and a new clone starts empty.
+- A sampled evaluation is graded with the sample's own margin. What a sample cannot see (a rare row, a partition day with a handful of rows) is counted over the whole tables, and only that: the list is short on purpose.
+- A relational launch is evaluated whole, so its size is bounded by the evaluator's memory on the Mac, not by the emulator.
+- The GUI gains a second way to be pointed at data. It is loopback-only and sends no credentials, and its SQL differs from live mode in how parameters are written; a query that only works one way would be caught by the opt-in test that reads a run through the GUI's API, not by the GUI's own suite.
 - With the product's defaults the public tables need no LLM call at all (every text column is grown from its shape), so a "real model" relational run proves nothing about serving unless `--freetext_expansion=off` is passed. The guide says so and the model-in-the-loop test passes it.
 
 ## Acceptance
@@ -283,10 +298,15 @@ Falsifiable, on a set-up Mac (`scripts/local/bootstrap_macos.sh --weights --data
 8. `uv run python scripts/local/seed_emulators.py --scenario all` loads five partitioned tables into `nyc_taxi`, and `uv run python scripts/local/skew_scenarios.py check` prints the skew each is named for.
 9. A relational launch with the local config writes `source_table_stats` and `fk_fanout_stats` rows and logs `pool_branch_setup_done`; with `--rag_chunks_table` named it also writes `rag_chunks` rows (D10).
 10. `uv run python scripts/local/loop.py run --table trips --source_dataset nyc_taxi --fresh` ends with a scoreboard in which the evaluator fails `table.corr_max_delta` and `table.detection_auc`, every source-dependent pair is lost and none is invented, and the rules `pickup_datetime <= dropoff_datetime` and the four columns NULL together are broken on a visible share of the landed rows: the defect the engines are known to have (the baseline in [`docs/designs/2026-12-03-local-inner-loop-baseline.md`](../designs/2026-12-03-local-inner-loop-baseline.md)).
+11. The same run's evaluation names the generation it scored: in its ledger entry (`runs/local_history/<RUN>/`) the registry row's `base_run_id` is the launch's run id, `params_source` is `validation_runs`, `generator_version` and the configuration digest are the launch's, and the table's reference panel is verified. `scripts/local/stack.sh history check <RUN>` prints `linked`. An entry whose `validation_runs` rows are removed is refused by `history publish` with the reason (D13).
+12. With the run history up, `scripts/local/stack.sh gui` serves the GUI on `http://127.0.0.1:8787`: the evaluation list shows the run, its page shows "Params from `validation_runs`" and its generation record, and two runs open in compare. `uv run pytest -m emulator -q -k gui` reads the same through the GUI's API (D13).
+13. `scripts/local/stack.sh vm` reports a VM of 4 CPU and about 8 GiB; `uv run pytest -m "local_llm or emulator" -q`, with the RAG chunk store named in the local config, passes three sessions in a row and `stack.sh status` reports no container killed for memory (D14).
+14. `loop.py run --table trips --source_dataset nyc_taxi --fresh --source_rows 1200000 --num_rows 1000000 -- --client_type=fake` lands 1,000,000 rows from every trip in the public files, evaluates a uniform sample of 100,000 rows per side with the tables' true counts in the plan, and ends with no container killed; `loop.py run --table order_items --source_dataset thelook_ecommerce --relationships config/relationships/gcp_public_fk_example.yaml --fresh --users 0 --num_rows 100000 -- --client_type=fake` does the same on every row of the public tables, evaluated whole (D15).
+15. `loop.py sweep --seeds 5` writes a mean and a standard deviation per reading; `loop.py compare` of that sweep with itself reports every reading `within noise`, of two sweeps of the same code on different seeds `0 of N readings moved` nineteen times in twenty, and of two single runs `spread unknown` (D16).
 
 ## Figure provenance
 
-The measured figures belong to the bake-off write-up and are generated by `scripts/doc/make_local_server_bakeoff_figures.py`; the loop's wall-clock times are in the guide (`docs/LOCAL_STACK.md` §12). This ADR types no measured number of its own beyond the emulator observations in Context, which were read off the runs that established them. The two diagrams above are inline mermaid in the house classes; the three relationship-model panels are in the guide.
+The measured figures belong to the bake-off write-up and are generated by `scripts/doc/make_local_server_bakeoff_figures.py`; the loop's wall-clock times are in the guide (`docs/LOCAL_STACK.md` §12), and the scale ladder's seconds and memory in [the scale write-up](../designs/2026-12-03-local-loop-at-scale.md), generated by `scripts/doc/make_local_scale_figures.py`. This ADR types no measured number of its own beyond the emulator observations in Context, which were read off the runs that established them. The two diagrams above are inline mermaid in the house classes; the three relationship-model panels are in the guide.
 
 | Source | Link | Retrieved |
 |---|---|---|
@@ -300,3 +320,6 @@ The measured figures belong to the bake-off write-up and are generated by `scrip
 | Beam: configurable BigQuery endpoint | <https://github.com/apache/beam/issues/28149> | 2026-12-01 |
 | Qwen2.5-7B-Instruct (Apache-2.0) | <https://huggingface.co/Qwen/Qwen2.5-7B-Instruct> | 2026-12-01 |
 | Analytics Lakehouse solution (the public `thelook_ecommerce` export, Apache-2.0 bucket) | <https://github.com/GoogleCloudPlatform/terraform-google-analytics-lakehouse> | 2026-12-02 |
+| B. L. Welch, "The generalization of 'Student's' problem when several different population variances are involved", *Biometrika* 34(1–2), 1947 | <https://doi.org/10.1093/biomet/34.1-2.28> | 2026-12-03 |
+| F. E. Satterthwaite, "An approximate distribution of estimates of variance components", *Biometrics Bulletin* 2(6), 1946 | <https://doi.org/10.2307/3002019> | 2026-12-03 |
+| O. J. Dunn, "Multiple comparisons among means", *Journal of the American Statistical Association* 56(293), 1961 | <https://doi.org/10.1080/01621459.1961.10482090> | 2026-12-03 |

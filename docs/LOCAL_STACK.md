@@ -442,9 +442,11 @@ A sweep keeps a mean and a sample standard deviation per reading (`runs/local_lo
 
 | Verdict | When |
 |---|---|
-| `moved` | the difference exceeds a two-sided 95 % margin: Welch's for two sweeps, a prediction interval for one run against a sweep |
+| `moved` | the difference exceeds the margin: Welch's interval for two sweeps, a prediction interval for one run against a sweep |
 | `within noise` | it does not |
 | `spread unknown` | neither side has a spread: two single runs, or sweeps of fewer than three seeds |
+
+The margin's level is 95 % **for the comparison as a whole**, shared out over the readings judged (Bonferroni). A scoreboard has some thirty readings; at 95 % each, one or two would be called moved between two sweeps of the same code. As it is, `0 of 30 readings moved` is what unchanged code prints nineteen times in twenty, and a reading that is called moved has cleared a stricter bar than its own 95 %. Five seeds a side is the size the margins were sized for: with three, a reading has to move a long way to clear them.
 
 Two single runs are still printed side by side, with no verdict.
 
@@ -485,7 +487,7 @@ uv run pytest -m emulator -q -k relational          # one group
 
 The two markers are opt-in: a test carrying one is skipped unless `-m` names it; a test carrying both needs both named, which is what `local_llm or emulator` is for. Having opted in, a missing prerequisite fails with the command to run. The relational tests need the public tables, and the scenario and loop tests the taxi files (`bootstrap_macos.sh --data` fetches both); the loop test also runs the standalone evaluator, with `uv run --project packages/sdfb-evaluation`. With `stack.sh llm` running, the `local_llm` tests reuse that server.
 
-The emulator tests **reset the stack first**, so a session always starts from fresh emulators: whatever had landed in them is discarded. A session resets it a second time before the scenario and loop tests: the emulator keeps every result of the relational launches before them, and on the 2 GB VM the stack started with, one full session in four ran out of memory there (§10). The loop test keeps its ledger in a temporary folder and publishes to the work emulator: it never writes to your run history.
+The emulator tests **reset the stack first**, so a session always starts from fresh emulators: whatever had landed in them is discarded. A session resets it a second time before the scenario and loop tests: the emulator keeps every result of the relational launches before them, and on the 2 GB VM the stack started with, one full session in four ran out of memory there (§10). The loop test keeps its ledger in a temporary folder and publishes to the work emulator: it never writes to your run history. One test then starts the GUI's server on that emulator and reads the run back through its API (the list, the generation record, a metric over time, a comparison of two evaluations); it is skipped where the GUI was never installed (`scripts/local/stack.sh gui` installs it).
 
 ## 10. Colima, Docker and the emulators' limits
 
@@ -524,6 +526,8 @@ The default leaves room on a 32 GB Mac for the model server (about 16 GiB) and t
 - A loop run records the emulator's peak memory (`loop.py history`, column `mem MiB`): the number to watch before asking for more rows.
 - The run history is a separate emulator, so a reset of the work emulator never costs it; it is itself rebuilt from the ledger whenever it starts empty.
 
+**One worker.** A local launch runs in one process with one worker (`FnApiRunner`, in memory). `run_local.py` refuses `--direct_num_workers` above 1 and the other `--direct_running_mode`s: more processes would not see the emulator shims, and with more threads Beam's in-process runner fails on this pipeline (`Invalid PaneInfoEncoding`, on both engines, after taking more than 10 GiB). What one worker does is in [the scale write-up](designs/2026-12-03-local-loop-at-scale.md) §6: a million rows generated and landed in under three minutes.
+
 **What the emulator is not.** It is a SQLite-backed approximation, good for the path and wrong in places:
 
 | Behaviour | Consequence here |
@@ -548,6 +552,7 @@ A green local run is strong evidence for prompts, schemas, engines, sinks and re
 | `the BigQuery emulator does not answer … Start the stack` | it is down, or was killed for memory: `scripts/local/stack.sh status`, then `up` (a restart is a clean slate, reseeded) |
 | runs get slower, or `note: the BigQuery emulator is holding the results of N queries` | it never frees query results: `scripts/local/stack.sh reset` |
 | a run "passes" suspiciously fast and no request reached the server | the run needed no LLM (§5), or `-- --client_type=fake` was passed |
+| `…: a local launch is one worker in this process` | a flag asked the in-process runner for more workers; drop it (§10) |
 | `vllm_reuse` when you expected a fresh server | something is already serving that model name on port 8000: `lsof -nP -iTCP:8000 -sTCP:LISTEN` |
 | `Address already in use` from `stack.sh llm` | the same: another server holds the port |
 | `no weights at models/…` / `no public tables in data/…` / `no complete NYC taxi copy…` | `scripts/local/bootstrap_macos.sh --weights` / `--data` |

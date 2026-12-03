@@ -17,7 +17,8 @@ Pure arithmetic and two JSON files. What is pinned:
 
   - a sweep is a mean and a sample standard deviation per reading, over the
     runs that have a number for it
-  - a difference is called `moved` only beyond a two-sided 95 % margin:
+  - a difference is called `moved` only beyond a two-sided margin, 95 % for
+    the comparison as a whole:
     Welch's for two sweeps, a prediction interval for one run against a
     sweep; with a single run on each side nothing is called
   - the same sweep against itself moves nothing, and a real shift is seen
@@ -33,6 +34,7 @@ from __future__ import annotations
 
 import importlib
 import math
+import random
 import sys
 from pathlib import Path
 
@@ -84,12 +86,29 @@ def test_one_run_has_no_spread(sweeps):
   assert alone["a"]["n"] == 1 and alone["a"]["sd"] is None
 
 
+@pytest.mark.parametrize("df, alpha, expected", [
+    (1, 0.05, 12.706),
+    (2, 0.05, 4.303),
+    (4, 0.05, 2.776),
+    (10, 0.05, 2.228),
+    (30, 0.05, 2.042),
+    (8, 0.001, 5.041),
+    (4, 0.01, 4.604),
+    (1e7, 0.05, 1.960),
+])
+def test_the_critical_value_is_students_t(sweeps, df, alpha, expected):
+  """Against the printed table, to its three decimals."""
+  assert sweeps.critical(df, alpha) == pytest.approx(expected, abs=6e-4)
+
+
 def test_the_critical_value_widens_as_runs_get_fewer(sweeps):
-  assert sweeps.critical(4) == pytest.approx(2.776)
-  assert sweeps.critical(4.9) == pytest.approx(2.776)  # rounded down
   assert sweeps.critical(1) > sweeps.critical(2) > sweeps.critical(30)
-  assert sweeps.critical(1000) == pytest.approx(1.96)
+  # Welch's degrees of freedom are not whole: no rounding to a table row.
+  assert sweeps.critical(5) < sweeps.critical(4.9) < sweeps.critical(4)
+  # A stricter level is a wider margin.
+  assert sweeps.critical(8, 0.001) > sweeps.critical(8, 0.05)
   assert sweeps.critical(0) == math.inf
+  assert sweeps.tail(sweeps.critical(6.5, 0.01), 6.5) == pytest.approx(0.01)
 
 
 def test_a_sweep_against_itself_moves_nothing(sweeps):
@@ -122,6 +141,46 @@ def test_a_real_shift_is_seen(sweeps):
   # A reading that is the same number in every run on both sides did not.
   assert rows["dependence lost · pair.spearman_delta"]["verdict"] == (
       sweeps.WITHIN)
+
+
+def test_the_level_is_for_the_comparison_as_a_whole(sweeps):
+  """One reading compared alone is held to 95 %. Thirty compared together
+    share that 5 % between them, so each margin is wider."""
+  a = sweeps.summarise(_flats(1, 5, 0.9, 0.01))
+  b = sweeps.summarise(_flats(2, 5, 0.9, 0.01))
+  key = "trips · table.detection_auc"
+  (alone,) = sweeps.compare({key: a[key]}, {key: b[key]})
+  many_a = {f"reading {n}": a[key] for n in range(30)}
+  many_b = {f"reading {n}": b[key] for n in range(30)}
+  together = sweeps.compare(many_a, many_b)
+  assert all(row["margin"] > alone["margin"] for row in together)
+  # The margin of one reading among thirty is the margin at 5 % / 30.
+  assert together[0]["margin"] == pytest.approx(
+      sweeps._margin(a[key], b[key], 0.05 / 30))
+
+
+def test_two_sweeps_of_unchanged_code_are_rarely_told_apart(sweeps):
+  """What the shared level buys, on simulated sweeps of the same launch:
+    thirty noisy readings, five seeds a side, 300 comparisons. Judged at
+    95 % each, most comparisons would call something moved; judged as a
+    whole, about one in twenty does."""
+  rng = random.Random(20261203)
+
+  def sweep():
+    return sweeps.summarise([{
+        f"reading {n}": rng.gauss(0.5, 0.01) for n in range(30)
+    } for _ in range(5)])
+
+  accused = each = 0
+  for _ in range(300):
+    a, b = sweep(), sweep()
+    accused += any(
+        row["verdict"] == sweeps.MOVED for row in sweeps.compare(a, b))
+    each += any(
+        abs(b[name]["mean"] -
+            a[name]["mean"]) > sweeps._margin(a[name], b[name]) for name in a)
+  assert accused / 300 < 0.08
+  assert each / 300 > 0.5
 
 
 def test_a_count_that_changes_between_two_constant_sweeps_moved(sweeps):

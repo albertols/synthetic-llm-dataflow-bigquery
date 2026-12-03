@@ -74,8 +74,9 @@ class Rung(NamedTuple):
   label: str  # what the figure calls it
   run: str
   engine: str
-  tables: int
-  source_rows: int  # in the emulator, all tables
+  tables: int  # generated and evaluated
+  loaded_rows: int  # source rows seeded into the emulator, all tables
+  source_rows: int  # of the tables evaluated
   landed_rows: int  # generated, all tables
   evaluated: tuple[int, int] | None  # rows per side the evaluator saw
   # Seconds per step: reset, seed, launch, export, evaluate.
@@ -85,31 +86,82 @@ class Rung(NamedTuple):
   evaluate_peak_mib: int  # the evaluator's process
 
 
+class Launch(NamedTuple):
+  """One launch timed on its own, with an option of the local runner."""
+  option: str
+  engine: str
+  seconds: float  # wall clock of `run_local.py`
+  peak_mib: int  # the process's maximum resident set size
+  finished: bool
+
+
 # --- MEASURED (the only place these numbers are typed) -----------------------
 # The ladder of 2026-12-03 on an Apple M6 / 32 GB, generator 0.8.0 on branch
-# feat/local-inner-loop, one `loop.py run --fresh` per rung:
+# feat/local-inner-loop at 39926ab (a clean tree), one `loop.py run --fresh`
+# per rung, seed 7:
 #   loop.py run --table trips --source_dataset nyc_taxi --engine <engine> \
 #       --source_rows <N> --num_rows <M> --fresh -- --client_type=fake --seed=7
-# `--source_rows 1200000` is every trip in the public files (1,114,244).
+#   loop.py run --table order_items --source_dataset thelook_ecommerce \
+#       --relationships config/relationships/gcp_public_fk_example.yaml \
+#       --users <N> --num_rows <N> --fresh -- --client_type=fake --seed=7
+# `--source_rows 1200000` is every trip in the public files (1,114,244);
+# `--users 0` is every row of the six public tables (926,398), of which the
+# launch generates and the loop evaluates three.
 # Seconds and `process_peak_mib` are the scoreboard's; the emulator's peak is
-# `emulator_peak_mib`, sampled from `docker stats` every two seconds.
+# its `emulator_peak_mib`, sampled from `docker stats` every two seconds
+# from the reset on.
 MEASURED: tuple[Rung, ...] = (
-    Rung("24k → 5k", "20261203T151605Z-trips-b1_rag-ladder-24000-5000",
-         "b1_rag", 1, 24_000, 5_000, None, (5.9, 2.5, 13.2, 2.2, 28.0), 947,
-         588, 1_252),
-    Rung("100k → 100k", "20261203T151700Z-trips-b1_rag-ladder-100000-100000",
-         "b1_rag", 1, 100_000, 100_000, None, (5.5, 6.9, 24.1, 30.1, 97.0),
-         2_061, 983, 3_257),
-    Rung("250k → 250k", "20261203T151951Z-trips-b1_rag-ladder-250000-250000",
-         "b1_rag", 1, 250_000, 250_000, (100_000, 100_000),
-         (5.9, 15.6, 44.1, 32.4, 97.0), 1_449, 1_771, 3_129),
-    Rung("1.1M → 1M", "20261203T152313Z-trips-b1_rag-ladder-1200000-1000000",
-         "b1_rag", 1, 1_114_244, 1_000_000, (100_000, 100_000),
-         (5.8, 64.9, 150.6, 87.9, 95.4), 1_719, 4_219, 3_284),
+    Rung("24k → 5k", "20261203T154903Z-trips-b1_rag-ladder-24000-5000",
+         "b1_rag", 1, 24_000, 24_000, 5_000, None, (5.9, 2.6, 12.3, 2.2, 28.1),
+         949, 586, 1_266),
+    Rung("100k → 100k", "20261203T154958Z-trips-b1_rag-ladder-100000-100000",
+         "b1_rag", 1, 100_000, 100_000, 100_000, None,
+         (5.6, 6.9, 23.8, 14.7, 94.3), 1_885, 994, 3_195),
+    Rung("250k → 250k", "20261203T155229Z-trips-b1_rag-ladder-250000-250000",
+         "b1_rag", 1, 250_000, 250_000, 250_000, (100_000, 100_000),
+         (5.7, 15.4, 42.6, 31.8, 95.7), 1_869, 1_774, 3_275),
+    Rung("1.1M → 1M", "20261203T155548Z-trips-b1_rag-ladder-1200000-1000000",
+         "b1_rag", 1, 1_114_244, 1_114_244, 1_000_000, (100_000, 100_000),
+         (6.1, 65.6, 153.0, 89.0, 96.8), 1_791, 4_620, 3_239),
     Rung("1.1M → 1M · b2_library",
-         "20261203T153004Z-trips-b2_library-ladder-1200000-1000000",
-         "b2_library", 1, 1_114_244, 1_000_000, (100_000, 100_000),
-         (5.8, 64.3, 157.0, 87.4, 96.1), 1_721, 4_342, 3_306),
+         "20261203T160247Z-trips-b2_library-ladder-1200000-1000000",
+         "b2_library", 1, 1_114_244, 1_114_244, 1_000_000, (100_000, 100_000),
+         (6.2, 65.3, 162.3, 90.4, 97.8), 1_590, 4_361, 3_012),
+    Rung("relational · 20k users",
+         "20261203T160957Z-order_items-b1_rag-ladder-rel-20000-20000", "b1_rag",
+         3, 138_874, 81_616, 81_676, None, (6.3, 9.8, 45.0, 12.3, 87.0), 2_022,
+         1_722, 2_718),
+    Rung("relational · every user",
+         "20261203T161244Z-order_items-b1_rag-ladder-rel-0-100000", "b1_rag", 3,
+         926_398, 406_810, 406_406, None, (6.1, 36.5, 93.1, 42.3, 229.3), 3_393,
+         2_347, 5_578),
+)
+# Both relational rungs: the largest `table.pk_duplicate_rate` over the three
+# tables and the largest `relationship.orphan_rate` over the three edges.
+RELATIONAL_PK_DUPLICATES, RELATIONAL_ORPHANS = 0.0, 0.0
+# The export stage above reads a source it has read before from the loop's
+# own cache (`runs/local_loop/_sources/`, one read per table content). The
+# first export of the 1,114,244-row source, read from the emulator, in
+# seconds (run 20261203T150756Z-trips-b1_rag-scale-1m-1m, same branch, at
+# ba2569a plus the load split):
+FIRST_EXPORT_SECONDS_1M = 132.9
+# Launch-only timings of the local runner's options, the same day and code:
+# a 250,000-row `trips` source, 250,000 rows generated, fake client, seed 7,
+# `run_local.py` under `/usr/bin/time -l`. The eight launches ran in this
+# order on one emulator with no reset between them, so a later launch is
+# slower by what the emulator had piled up; the repeated default measures
+# that drift. The two that did not finish stopped inside Beam's in-process
+# runner with `NotImplementedError: Invalid PaneInfoEncoding`.
+THREADS = "--direct_num_workers=4 --direct_running_mode=multi_threading"
+RUNNER_OPTIONS: tuple[Launch, ...] = (
+    Launch("default", "b1_rag", 43.1, 1_770, True),
+    Launch(THREADS, "b1_rag", 98.0, 11_026, False),
+    Launch("--uniqueness_mode=streaming", "b1_rag", 49.7, 833, True),
+    Launch("default, again", "b1_rag", 53.9, 1_704, True),
+    Launch("default", "b2_library", 56.1, 1_664, True),
+    Launch(THREADS, "b2_library", 77.0, 10_467, False),
+    Launch("--uniqueness_mode=streaming", "b2_library", 54.8, 784, True),
+    Launch("default, again", "b2_library", 60.6, 1_650, True),
 )
 # The Colima VM the ladder ran in (`stack.sh vm`), and the Go heap limit the
 # stack gave the BigQuery emulator inside it (60 %).
@@ -293,15 +345,16 @@ def fig_memory():
 def markdown_table() -> str:
   """The ladder as the tables the design document carries."""
   lines = [
-      "| rung | engine | source rows | generated | evaluated per side "
-      "| seed | launch | export | evaluate | end to end |",
+      "| rung | engine | source rows in the emulator | generated "
+      "| evaluated per side | seed | launch | export | evaluate "
+      "| end to end |",
       "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|",
   ]
   for rung in MEASURED:
     reset, seed, launch, export, evaluate = rung.seconds
     seen = "whole" if rung.evaluated is None else " / ".join(
         f"{n:,}" for n in rung.evaluated)
-    lines.append(f"| {rung.label} | `{rung.engine}` | {rung.source_rows:,} | "
+    lines.append(f"| {rung.label} | `{rung.engine}` | {rung.loaded_rows:,} | "
                  f"{rung.landed_rows:,} | {seen} | {reset + seed:.0f} s | "
                  f"{launch:.0f} s | {export:.0f} s | {evaluate:.0f} s | "
                  f"{_clock(sum(rung.seconds))} |")
@@ -317,6 +370,16 @@ def markdown_table() -> str:
         f"{rung.launch_peak_mib / MIB_PER_GIB:.1f} GiB | "
         f"{rung.evaluate_peak_mib / MIB_PER_GIB:.1f} GiB | "
         f"{rung.landed_rows / rung.seconds[2]:,.0f} |")
+  lines += [
+      "", "| launch option | engine | launch | pipeline process | ended |",
+      "|---|---|---:|---:|---|"
+  ]
+  for launch in RUNNER_OPTIONS:
+    option = launch.option if launch.option.startswith(
+        "default") else f"`{launch.option}`"
+    ended = "landed" if launch.finished else "**failed**"
+    lines.append(f"| {option} | `{launch.engine}` | {launch.seconds:.0f} s | "
+                 f"{launch.peak_mib / MIB_PER_GIB:.1f} GiB | {ended} |")
   return "\n".join(lines)
 
 

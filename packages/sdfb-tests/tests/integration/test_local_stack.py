@@ -520,7 +520,7 @@ def test_a_loop_runs_evaluation_names_the_generation_it_scored(
     history the GUI reads."""
   run, ledger, history = loop_run
   board = json.loads((run / "scoreboard.json").read_text(encoding="utf-8"))
-  (entry,) = history.entries(ledger)
+  entry = history.entry(run.name, ledger)
   assert history.unlinked(entry) == []
   final, (launched,) = entry.final(), entry.generation()
   assert final["base_run_id"] == launched["run_id"] == board["run_id"]
@@ -609,11 +609,12 @@ def gui_api(loop_run):  # pylint: disable=unused-argument
 @pytest.mark.emulator
 def test_the_gui_serves_a_published_run_with_its_generation(loop_run, gui_api):
   """ADR 0047 D13: the GUI's own queries, sent to an emulator through
-    `BQ_EMULATOR_HOST`, list the loop's run as an evaluation and join it to
-    the generation it scored. Every answer passes the server's contract
-    validation, or the route would answer 500."""
-  _, ledger, history = loop_run
-  (entry,) = history.entries(ledger)
+    `BQ_EMULATOR_HOST`, list the loop's run as an evaluation, join it to the
+    generation it scored and compare two evaluations of it. Every answer
+    passes the server's contract validation, or the route would answer
+    500."""
+  run, ledger, history = loop_run
+  entry = history.entry(run.name, ledger)
   final, (launched,) = entry.final(), entry.generation()
   identifier = final["evaluation_id"]
   assert _get_json(f"{gui_api}/api/health")["mode"] == "bigquery"
@@ -626,17 +627,40 @@ def test_the_gui_serves_a_published_run_with_its_generation(loop_run, gui_api):
   assert item["generator_version"] == launched["generator_version"]
   assert item["generator_config_digest"] == launched["config_digest"]
   one = _get_json(f"{gui_api}/api/evaluations/{identifier}")
-  assert json.dumps(one).count(identifier) >= 1
+  assert identifier in json.dumps(one)
   # The run view's generation record: the launch's own row and its snapshot.
   record = _get_json(f"{gui_api}/api/evaluations/{identifier}/record")
-  assert [run["run_id"] for run in record["runs"]] == [launched["run_id"]]
+  assert [row["run_id"] for row in record["runs"]] == [launched["run_id"]]
   assert record["snapshot_run_id"] == launched["run_id"]
   assert record["snapshot"]["values"]
   assert record["version_mismatch"] is False
-  # The list's filters and its score-over-time chart.
+  # The list's filters, and one metric over time.
   facets = _get_json(f"{gui_api}/api/facets")
   assert launched["generator_version"] in json.dumps(facets)
-  assert _get_json(f"{gui_api}/api/trend") is not None
+  trend = _get_json(
+      f"{gui_api}/api/trend?metric_id=table.detection_auc&table=trips")
+  assert identifier in json.dumps(trend)
+  # Compare needs two: the same landed rows evaluated again, which is a
+  # second evaluation of the same generation.
+  assert _script("loop").main([
+      "eval", "--table", "trips", "--source_dataset", "nyc_taxi", "--num_rows",
+      "1000", "--reference_rows", "1500", "--run_id", launched["run_id"],
+      "--label", "again"
+  ]) == 0
+  again = [
+      found.final()["evaluation_id"]
+      for found in history.entries(ledger)
+      if found.run != run.name
+  ]
+  assert len(again) == 1 and again[0] != identifier
+  compared = _get_json(f"{gui_api}/api/compare?ids={identifier},{again[0]}")
+  assert {row["evaluation_id"] for row in compared["evaluations"]
+         } == {identifier, again[0]}
+  assert compared["missing"] == []
+  assert compared["metrics"] and compared["params"]
+  # Two evaluations of one generation differ in no generation parameter.
+  assert {row["base_run_id"] for row in compared["evaluations"]
+         } == {launched["run_id"]}
 
 
 @pytest.mark.emulator
@@ -644,18 +668,20 @@ def test_the_history_is_rebuilt_from_the_ledger_alone(loop_run,
                                                       bigquery_client):
   """Publishing twice adds nothing, and an emptied history comes back from
     the files: the ledger is the record, the emulator a serving copy."""
-  _, ledger, history = loop_run
-  (entry,) = history.entries(ledger)
+  run, ledger, history = loop_run
+  kept = history.entries(ledger)
   served = history.client()
-  assert sum(history.publish(entry, served).values()) == 0
-  assert history.rebuild(served, ledger) == (1, [])
+  assert sum(history.publish(history.entry(run.name, ledger),
+                             served).values()) == 0
+  assert history.rebuild(served, ledger) == (len(kept), [])
   (count,) = _rows(bigquery_client,
                    f"SELECT COUNT(*) AS n FROM `{QUALITY}.evaluation_latest`")
-  assert count["n"] == 1
+  assert count["n"] == len(kept) >= 1
   (metrics,) = _rows(
       bigquery_client,
       f"SELECT COUNT(*) AS n FROM `{QUALITY}.evaluation_metrics`")
-  assert metrics["n"] == len(entry.evaluation("evaluation_metrics")) > 0
+  assert metrics["n"] == sum(
+      len(found.evaluation("evaluation_metrics")) for found in kept) > 0
 
 
 # ---------------------------------------------------------------------------

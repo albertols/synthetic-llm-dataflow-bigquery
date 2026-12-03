@@ -29,6 +29,11 @@ Writes, under docs/designs/assets/, one figure per claim:
       Where one day holds four source rows in ten, b1_rag lands three in a
       hundred there; b2_library lands three in ten.
 
+  local-loop-compare-level.png   (concept: no measured number)
+      Asked of thirty readings at 95 % each, unchanged code is usually
+      accused of a change; asked of the comparison as a whole, one time in
+      twenty.
+
 `--table` prints the same numbers as the markdown table the design document
 carries, so that table is generated too, not typed.
 
@@ -135,6 +140,20 @@ SOURCE_ORDERED_BROKEN = 0.001
 # It is not in the figures: on fourteen rows a correlation is noise. The
 # design document states this one fact from here.
 TINY_SOURCE_ROWS, TINY_LANDED = 14, 5_000
+
+# --- CONCEPT (no measured number; exact arithmetic, nothing random) ----------
+# Why `scripts/local/sweeps.py::compare` holds a comparison to 95 % as a
+# whole and not reading by reading. The curves are the chance that at least
+# one of m independent readings is called moved between two sweeps of the
+# same code:
+#   each reading at level a          1 - (1 - a)^m
+#   the level shared out, a / m      1 - (1 - a / m)^m   (at most a: Bonferroni)
+# CONCEPT_LEVEL is the loop's (`sweeps.LEVEL`); CONCEPT_READINGS spans one
+# reading to twice a scoreboard; CONCEPT_SCOREBOARD is about what one
+# scoreboard of a single table holds, where the figure is annotated.
+CONCEPT_LEVEL = 0.95
+CONCEPT_READINGS = range(1, 61)
+CONCEPT_SCOREBOARD = 30
 
 ENGINES = ("b1_rag", "b2_library")
 SCENARIOS = ("trips", "trips_hot_days", "trips_heavy_zone", "trips_regime")
@@ -322,6 +341,66 @@ def fig_partitions():
   plt.close(fig)
 
 
+def fig_compare_level():
+  """Two curves over the number of readings, annotated at one scoreboard."""
+  alpha = 1 - CONCEPT_LEVEL
+  readings = list(CONCEPT_READINGS)
+  each = [1 - (1 - alpha)**m for m in readings]
+  whole = [1 - (1 - alpha / m)**m for m in readings]
+  fig, ax = plt.subplots(figsize=(10.4, 4.6))
+  fig.patch.set_facecolor(SURFACE)
+  _style(ax)
+  ax.grid(axis="y", color=GRID, linewidth=0.8, alpha=0.9)
+  ax.grid(axis="x", visible=False)
+  _title(
+      ax, "Two sweeps of the same code: how often is something called moved?",
+      "chance that at least one reading clears its margin, by how many "
+      "readings are compared")
+  ax.plot(readings, each, color=ORANGE, linewidth=2, zorder=3)
+  ax.plot(readings, whole, color=BLUE, linewidth=2, zorder=3)
+  at = CONCEPT_SCOREBOARD
+  for series, color in ((each, ORANGE), (whole, BLUE)):
+    ax.scatter([at], [series[at - 1]],
+               s=70,
+               color=color,
+               edgecolors=SURFACE,
+               linewidths=2,
+               zorder=5)
+  ax.axvline(at, color=GRID, linewidth=1.2, zorder=1)
+  ax.text(
+      at + 1.2,
+      each[at - 1] - 0.07,
+      f"{CONCEPT_LEVEL:.0%} for each reading\n{each[at - 1]:.0%} at {at} "
+      "readings",
+      color=INK,
+      fontsize=10.5,
+      va="top")
+  ax.text(
+      at + 1.2,
+      whole[at - 1] + 0.035,
+      f"{CONCEPT_LEVEL:.0%} for the comparison as a whole (what `compare` "
+      f"does)\n{whole[at - 1]:.0%} at any number of readings",
+      color=INK,
+      fontsize=10.5,
+      va="bottom")
+  ax.text(
+      at - 0.8,
+      0.985,
+      "one scoreboard",
+      color=MUTED,
+      fontsize=9.5,
+      ha="right",
+      va="top")
+  ax.set_xlim(0, readings[-1] + 1)
+  ax.set_ylim(0, 1.0)
+  ax.set_yticks([0, 0.25, 0.5, 0.75, 1.0])
+  ax.set_yticklabels(["0%", "25%", "50%", "75%", "100%"])
+  ax.set_xlabel("readings compared", color=MUTED, fontsize=9.5)
+  fig.tight_layout()
+  fig.savefig(ASSETS / "local-loop-compare-level.png", dpi=170)
+  plt.close(fig)
+
+
 def markdown_table() -> str:
   """The baseline as the table the design document carries."""
   lines = [
@@ -380,8 +459,10 @@ def main() -> None:
   fig_dependence()
   fig_rules()
   fig_partitions()
-  for name in ("dependence", "rules", "partitions"):
-    print(f"wrote {ASSETS / f'local-loop-baseline-{name}.png'}")
+  fig_compare_level()
+  for name in ("baseline-dependence", "baseline-rules", "baseline-partitions",
+               "compare-level"):
+    print(f"wrote {ASSETS / f'local-loop-{name}.png'}")
 
 
 if __name__ == "__main__":
