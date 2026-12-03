@@ -188,32 +188,80 @@ READINGS_PER_SCOREBOARD = SAME_CODE_JUDGED
 
 # --- COUPLED (design 2026-12-03, row-coherent sampling; ADR 0048) -----------
 # b1_rag with config/generator.local.coupled.example.yaml (row_structure
-# coupled, closed_vocabulary_unseen_mass 0.01, min_value_count 10), same
-# scenarios, rows and machine as MEASURED, at the branch's head:
-#   loop.py run --table <scenario> --source_dataset nyc_taxi --num_rows 5000 \
-#       --label after --fresh --config config/generator.local.coupled.example.yaml \
-#       -- --client_type=fake --seed=7
-# In every one of these runs `table.pmse_ratio` and `row.null_pattern_tvd`
-# pass, and so do the copying tests the loop prints (`row.exact_match_rate`,
-# `row.near_match_rate`, `row.dcr_train_holdout_share`).
+# coupled, closed_vocabulary_unseen_mass 0.01, min_value_count 10): four
+# sweeps on the same scenarios, rows, seeds and machine as MEASURED, at
+# feat/b1-row-coherent-sampling 02b085b (a clean tree):
+#   loop.py sweep --table <scenario> --source_dataset nyc_taxi \
+#       --num_rows 5000 --seeds 5 --label coupled --fresh \
+#       --config config/generator.local.coupled.example.yaml \
+#       --against baseline -- --client_type=fake
+# In every one of the twenty runs `table.pmse_ratio` and
+# `row.null_pattern_tvd` pass, and so do the copying tests the loop prints
+# (`row.exact_match_rate`, `row.near_match_rate`,
+# `row.dcr_train_holdout_share`, `row.memorization_lift`).
 COUPLED: dict[str, Cell] = {
     "trips":
-        Cell("20261203T014456Z-trips-b1_rag-after", 1, (1, 18, 0), (11, 38, 0),
-             R(0.7490, 0.0), R(0.9056, 0.0), R(0.0014, 0.0), R(0.0, 0.0),
-             R(0.0, 0.0), R(0.0264, 0.0), 0.0229, R(0.0454, 0.0)),
+        Cell("20261203T190821Z-trips-b1_rag-coupled", 5,
+             (1, 18, 0.2), (11, 38, 0), R(0.7482, 0.0148), R(0.9095, 0.0054),
+             R(0.0007, 0.0005), R(0.0000, 0.0000), R(0.0000, 0.0000),
+             R(0.0255, 0.0010), 0.0229, R(0.0473, 0.0041)),
     "trips_hot_days":
-        Cell("20261203T014601Z-trips_hot_days-b1_rag-after", 1, (2, 18, 0),
-             (15, 42, 0), R(0.7639, 0.0), R(0.9656, 0.0), R(0.0, 0.0),
-             R(0.0, 0.0), R(0.0, 0.0), R(0.4358, 0.0), 0.4262, R(0.0264, 0.0)),
+        Cell("20261203T191412Z-trips_hot_days-b1_rag-coupled", 5, (1.8, 18, 0),
+             (14.6, 42, 0), R(0.7165, 0.0446), R(0.9664, 0.0025),
+             R(0.0001, 0.0001), R(0.0000, 0.0000), R(0.0000, 0.0000),
+             R(0.4264, 0.0046), 0.4262, R(0.0272, 0.0037)),
     "trips_heavy_zone":
-        Cell("20261203T014707Z-trips_heavy_zone-b1_rag-after", 1, (1, 17, 0),
-             (10, 35, 0), R(0.7135, 0.0), R(0.9087, 0.0), R(0.0004, 0.0),
-             R(0.0, 0.0), R(0.0, 0.0), R(0.0254, 0.0), 0.0225, R(0.0526, 0.0)),
+        Cell("20261203T192002Z-trips_heavy_zone-b1_rag-coupled", 5,
+             (1, 17, 0.2), (9.6, 35, 0), R(0.5607, 0.1016), R(0.9039, 0.0050),
+             R(0.0003, 0.0002), R(0.0000, 0.0000), R(0.0000, 0.0000),
+             R(0.0256, 0.0013), 0.0225, R(0.0480, 0.0064)),
     "trips_regime":
-        Cell("20261203T014814Z-trips_regime-b1_rag-after", 1, (5, 37, 1),
-             (20, 58, 0), R(0.3782, 0.0), R(0.9150, 0.0), R(0.0, 0.0),
-             R(0.0, 0.0), None, R(0.0226, 0.0), 0.0208, R(0.0465, 0.0)),
+        Cell("20261203T192558Z-trips_regime-b1_rag-coupled", 5,
+             (5, 37, 1), (20, 58, 0), R(0.5095, 0.0707), R(0.9177, 0.0035),
+             R(0.0000, 0.0000), R(0.0000, 0.0000), None, R(0.0238,
+                                                           0.0009), 0.0208,
+             R(0.0497, 0.0042)),
 }
+# `loop.py compare` of each sweep with the baseline of its scenario: readings
+# moved, of readings judged (95 % for the comparison as a whole). The ones
+# that did not move are the three copying tests in every scenario; in
+# `trips_regime`, which has no NULL block, also `row.null_pattern_tvd` and
+# one rule the scenario's two regimes make (a pickup zone that fixes the
+# airport fee).
+COUPLED_MOVED = {
+    "trips": (23, 26),
+    "trips_hot_days": (23, 26),
+    "trips_heavy_zone": (23, 26),
+    "trips_regime": (26, 31),
+}
+
+
+class Million(NamedTuple):
+  """One million-row run of `trips`: every public trip as the source."""
+  run: str
+  launch_s: float
+  lost: tuple[int, int]  # rank-dependent pairs lost, of how many
+  ordered: float  # pickup after drop-off, share of the evaluated sample
+  null_block: float  # the four columns NULL apart, share of the sample
+  auc: float  # table.detection_auc, on the sample
+  partition_tvd: float  # share distance over days, both whole tables
+  emulator_peak_mib: int
+  launch_peak_mib: int
+
+
+# --- MILLION -----------------------------------------------------------------
+# The same engine at a million generated rows, default against coupled
+# (`loop.py run --table trips --source_dataset nyc_taxi --source_rows
+# 1200000 --num_rows 1000000 --fresh [--config …coupled…] -- --client_type=fake
+# --seed=7`; 1,114,244 source rows; the evaluator sees a uniform sample of
+# 100,000 rows per side and the partition spread is counted over both whole
+# tables). The default run is the scale ladder's (feat/local-inner-loop
+# 39926ab); the coupled one is this branch at 02b085b.
+MILLION_DEFAULT = Million(
+    "20261203T155548Z-trips-b1_rag-ladder-1200000-1000000", 153.0, (18, 18),
+    0.4986, 0.1225, 1.0000, 0.2364, 1_791, 4_620)
+MILLION_COUPLED = Million("20261203T193147Z-trips-b1_rag-coupled-1m", 247.2,
+                          (1, 18), 0.00055, 0.0, 0.9685, 0.0309, 2_140, 5_054)
 
 
 class Stage(NamedTuple):
@@ -548,6 +596,20 @@ def fig_compare_level():
   plt.close(fig)
 
 
+def _note(fig, first, text):
+  """A note under a figure's panels, starting at the first one. Placed after
+    the layout: as a label of that panel it would be given room of its own
+    and the panels squeezed apart."""
+  fig.subplots_adjust(bottom=0.2)
+  fig.text(
+      first.get_position().x0,
+      0.05,
+      text,
+      color=MUTED,
+      fontsize=9.5,
+      va="center")
+
+
 def fig_before_after():
   """Three readings, before and after, per scenario."""
   fig, axes = plt.subplots(
@@ -609,16 +671,11 @@ def fig_before_after():
   ax.set_yticklabels([name for name, _, _ in bars], color=INK, fontsize=10.5)
   ax.invert_yaxis()
   _percent(ax, 0.52)
-  axes[0].text(
-      0,
-      -0.16,
-      "orange: each column on its own (before)   ·   green: coupled (after)"
-      "   ·   blue: the source",
-      transform=axes[0].transAxes,
-      color=MUTED,
-      fontsize=9.5,
-      va="top")
   fig.tight_layout(w_pad=1.6)
+  _note(
+      fig, axes[0],
+      "orange: each column on its own (before)   ·   green: coupled (after)"
+      "   ·   blue: the source   ·   each bar the mean of five seeds")
   fig.savefig(ASSETS / "row-structure-before-after.png", dpi=170)
   plt.close(fig)
 
@@ -666,16 +723,11 @@ def fig_ladder():
   axes[1].set_xticks([0, 0.2, 0.4, 0.6])
   axes[1].set_xticklabels(["0%", "20%", "40%", "60%"])
   axes[2].set_xticks([0, 0.5, 1.0])
-  axes[0].text(
-      0,
-      -0.16,
-      "blue line: the source's own share, or the reading of a classifier "
-      "that cannot tell",
-      transform=axes[0].transAxes,
-      color=MUTED,
-      fontsize=9.5,
-      va="top")
   fig.tight_layout(w_pad=1.6)
+  _note(
+      fig, axes[0],
+      "blue line: the source's own share, or the reading of a classifier "
+      "that cannot tell   ·   one run per stage")
   fig.savefig(ASSETS / "row-structure-ladder.png", dpi=170)
   plt.close(fig)
 
@@ -705,11 +757,36 @@ def coupled_table() -> str:
                  f"**{after.top_partition.mean:.1%}** "
                  f"/ {after.top_partition_source:.1%} |")
   invented = sum(COUPLED[s].spearman[2] for s in SCENARIOS)
+  moved = "; ".join(f"`{scenario}` {COUPLED_MOVED[scenario][0]} of "
+                    f"{COUPLED_MOVED[scenario][1]}" for scenario in SCENARIOS)
   (b_lost, b_of), (a_lost, a_of) = THELOOK_RANK_LOST
   lines += [
-      "", "Before → **after**. Rank-dependent pairs invented, over the four "
-      f"scenarios: {invented}. In every *after* run `table.pmse_ratio`, "
-      "`row.null_pattern_tvd` and the copying tests pass.", "",
+      "", "Before → **after**, each the mean of five seeds. Rank-dependent "
+      "pairs invented, summed over the four scenarios: "
+      f"{invented:g} (mean of the seeds). In every *after* run "
+      "`table.pmse_ratio`, `row.null_pattern_tvd` and the copying tests "
+      "pass.", "",
+      "Readings that moved by more than the seed-to-seed spread, of the "
+      f"readings judged (`loop.py compare`, 95 % for the comparison as a "
+      f"whole): {moved}. The copying tests are among the ones that did not, "
+      "in every scenario.", "",
+      "At a million generated rows (every public trip as the source; the "
+      "evaluator on a uniform sample of 100,000 per side), default → "
+      "**coupled**: rank-dependent pairs lost "
+      f"{MILLION_DEFAULT.lost[0]} of {MILLION_DEFAULT.lost[1]} → "
+      f"**{MILLION_COUPLED.lost[0]} of {MILLION_COUPLED.lost[1]}**; pickup "
+      f"after drop-off {MILLION_DEFAULT.ordered:.1%} → "
+      f"**{MILLION_COUPLED.ordered:.2%}**; NULL block broken "
+      f"{MILLION_DEFAULT.null_block:.1%} → "
+      f"**{MILLION_COUPLED.null_block:.1%}**; `table.detection_auc` "
+      f"{MILLION_DEFAULT.auc:.4f} → **{MILLION_COUPLED.auc:.4f}**; "
+      "partition share distance over the whole tables "
+      f"{MILLION_DEFAULT.partition_tvd:.3f} → "
+      f"**{MILLION_COUPLED.partition_tvd:.3f}**. The launch takes "
+      f"{MILLION_DEFAULT.launch_s:.0f} s → **{MILLION_COUPLED.launch_s:.0f} "
+      "s** and the pipeline's process peaks at "
+      f"{MILLION_DEFAULT.launch_peak_mib / 1024:.1f} → "
+      f"**{MILLION_COUPLED.launch_peak_mib / 1024:.1f} GiB**.", "",
       "The relational launch (three `thelook_ecommerce` tables, one job): "
       f"rank-dependent pairs lost {b_lost} of {b_of} → **{a_lost} of "
       f"{a_of}**. Its `orders` table fails `row.near_match_rate` before and "
