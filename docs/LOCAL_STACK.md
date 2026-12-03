@@ -368,6 +368,19 @@ The partition and rule blocks are the loop's own (`scripts/local/row_checks.py`)
 
 Both report prompts have a local variant that starts from a loop run: [`end_to_end_evaluation_report_generation`](../.github/prompts/end_to_end_evaluation_report_generation.prompt.md) and [`end_to_end_validation_report_generation`](../.github/prompts/end_to_end_validation_report_generation.prompt.md). The validation scripts under `scripts/e2e/` build their own clients; `scripts/local/on_emulators.py <script> <its arguments>` runs one against the emulators.
 
+### `b2_library` with an `sdgx` backend
+
+`b2_library` draws every column on its own unless `generation.b2_backend` names an `sdgx` model ([ADR 0049](adr/0049-b2-sdgx-joint-model.md)). The key has no flag, so it comes from a config file, and the model needs the `library` extra (`sdgx` 0.2.4 and torch, about 0.5 GB):
+
+```bash
+uv sync --all-packages --group dev --extra local --extra library
+uv run python scripts/local/loop.py run --table trips --source_dataset nyc_taxi --engine b2_library --fresh \
+    --config config/generator.local.sdgx.example.yaml -- --client_type=fake
+grep -o "name=b2_backend_[a-z]* [^\"]*" runs/local_loop/<RUN>/launch.log    # fitted, or why not
+```
+
+`b2_backend_fitted backend=sdgx_copula columns=… seconds=…` says the model was fitted; `b2_backend_fallback reason=sdgx_not_installed` says the extra is missing, and the run is then an `empirical` one. `uv sync --group dev` (the default environment, and what CI installs) removes the extra again. What each backend scores on the scenarios: [`docs/designs/2026-12-03-b2-sdgx-backend.md`](designs/2026-12-03-b2-sdgx-backend.md).
+
 ## 9. Tests
 
 ```bash

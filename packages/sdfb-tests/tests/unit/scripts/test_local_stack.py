@@ -344,7 +344,8 @@ def test_compose_pins_its_images_and_binds_loopback_only():
 
 @pytest.mark.parametrize("name", [
     "config/generator.local.example.yaml",
-    "config/generator.local.fixtures.example.yaml"
+    "config/generator.local.fixtures.example.yaml",
+    "config/generator.local.sdgx.example.yaml"
 ])
 def test_local_example_configs_pin_the_environment_not_the_run(name):
   """A key in the file wins over its flag, so a file must not pin what a
@@ -386,6 +387,19 @@ def test_only_the_fixture_config_changes_free_text():
       "free_text_min_mean_len": 10,
       "freetext_expansion": "off"
   }
+
+
+def test_the_sdgx_config_is_the_local_one_with_the_backend_on():
+  """One key apart from generator.local.example.yaml: the b2 backend, which
+    has no flag (ADR 0049)."""
+
+  def values(name: str) -> dict:
+    return parse_config_text((_REPO / name).read_text(), source=name)
+
+  plain = values("config/generator.local.example.yaml")
+  sdgx = values("config/generator.local.sdgx.example.yaml")
+  assert sdgx.pop("generation") == {"b2_backend": "sdgx_copula"}
+  assert sdgx == plain
 
 
 def test_a_flag_after_the_separator_overrides_the_launcher_defaults():

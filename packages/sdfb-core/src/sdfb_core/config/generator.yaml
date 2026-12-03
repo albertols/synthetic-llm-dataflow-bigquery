@@ -259,11 +259,11 @@ sampling:
 # =========================================================================
 generation:
   # Engine — Which GenerationEngine runs, by its ENGINE_REGISTRY name: b1_rag
-  # (retrieval plus bounded LLM pools) or b2_library (the sdgx wrapper).
+  # (retrieval plus bounded LLM pools) or b2_library (column profiles).
   # [--engine · ADR 0006]
-  # ↑ b2_library fits a library model once per worker and keeps more joint
-  # structure; numerics interpolate through 11 deciles. · ↓ b1_rag samples
-  # marginals from the whole sorted sample and seeds LLM pools by retrieval.
+  # ↑ b2_library draws each column from its profile, numerics through 11
+  # deciles; b2_backend can pair them. · ↓ b1_rag samples marginals from the
+  # whole sorted sample and seeds LLM pools by retrieval.
   engine: b1_rag
 
   # Rows to generate (M) — Rows to generate (M) for a root table. A driven
@@ -310,6 +310,16 @@ generation:
   # ↑ Older dates are allowed again. · ↓ A tighter window; the decile
   # vector's sub-floor points collapse onto the floor.
   temporal_max_age_years_b2: 10
+
+  # Backend, b2 — What decides how the columns of a b2_library row go
+  # together: empirical draws each column on its own; sdgx_copula and
+  # sdgx_ctgan fit that sdgx model on the reference sample. [ADR 0049]
+  # ↑ sdgx_copula: columns that rise and fall together in the source do so in
+  # what lands, and columns NULL on the same rows stay NULL together.
+  # sdgx_ctgan: a GAN in its place, a minute of CPU per table and less
+  # predictable. · ↓ empirical (default): every marginal kept, no dependence
+  # between columns.
+  b2_backend: empirical
 
 # =========================================================================
 # FREE TEXT — pools, routing and expansion

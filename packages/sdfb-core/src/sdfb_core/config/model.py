@@ -28,9 +28,9 @@ downstream may notice. YAML-native values (`true`, `4096`, `[a, b]`) are
 coerced to those encodings on the way in. This module imports nothing from
 sdfb_core but `config.defaults`: everything else may import it.
 
-Design: docs/DESIGN.md §3 Serving; §4 Relational generation; §5 Fidelity;
-§8 Configuration
-(ADR 0014, 0028, 0030, 0031, 0033, 0037, 0038, 0043, 0045, 0047).
+Design: docs/DESIGN.md §2 Engines; §3 Serving; §4 Relational generation;
+§5 Fidelity; §8 Configuration
+(ADR 0014, 0028, 0030, 0031, 0033, 0037, 0038, 0043, 0045, 0047, 0049).
 """
 from __future__ import annotations
 
@@ -245,6 +245,11 @@ class GenerationSettings(_Section):
   # blanket constant — keep the policy a single constant + clamp, not a
   # config surface, until that metadata exists.
   temporal_max_age_years_b2: int = _const(ge=1)
+  # ADR 0049: what decides how the columns of a b2_library row go together.
+  # `empirical` is every release before it: nothing does, each column is
+  # drawn on its own. The two others fit an sdgx model on the reference
+  # rows; the values still come from the column profiles.
+  b2_backend: Literal["empirical", "sdgx_copula", "sdgx_ctgan"] = _const()
 
 
 class FreeTextSettings(_Section):

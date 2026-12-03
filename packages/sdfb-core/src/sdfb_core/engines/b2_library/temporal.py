@@ -23,8 +23,8 @@ novel-range behavior (b1_rag/profile.py `_profile_temporal`).
 
 Pure stdlib + the shared text_shapes detector. No Beam, no GCP, no torch.
 
-Design: docs/DESIGN.md §5 Fidelity
-(ADR 0022).
+Design: docs/DESIGN.md §2 Engines; §5 Fidelity
+(ADR 0022, 0049).
 """
 
 # Heavy or optional dependencies are imported lazily, where they are used.
@@ -166,6 +166,7 @@ def sample_temporal(
     n: int,
     rng: np.random.Generator,
     quantiles: tuple[float, ...] = (),
+    u: np.ndarray | None = None,
 ) -> list:
   """``n`` novel values within the observed epoch bounds.
 
@@ -173,6 +174,10 @@ def sample_temporal(
     CDF, so the density of instants follows the source (burst months stay
     bursty) while every draw is still a novel in-range value. Without one:
     uniform (pre-ADR-0022 behavior).
+
+    ``u`` replaces the generator's uniforms with the caller's, one per row
+    (ADR 0049: a joint model decides where in its distribution each row's
+    value falls; this function still decides what the value is).
     """
   if minimum is None or maximum is None:
     return [None] * n
@@ -182,7 +187,10 @@ def sample_temporal(
     import numpy as np  # deferred: sdfb-core stays numpy-free at import
 
     grid = np.linspace(0.0, 1.0, len(quantiles))
-    draws = np.interp(rng.random(n), grid, np.asarray(quantiles))
-  else:
+    draws = np.interp(
+        rng.random(n) if u is None else u, grid, np.asarray(quantiles))
+  elif u is None:
     draws = rng.uniform(minimum, maximum, size=n)
+  else:
+    draws = minimum + u * (maximum - minimum)
   return [from_epoch(float(x), value_type, fmt) for x in draws]

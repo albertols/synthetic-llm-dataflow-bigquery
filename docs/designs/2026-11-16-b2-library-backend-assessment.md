@@ -1,5 +1,16 @@
 # B.2 library engine: what `sdgx` can do here, and the backend options
 
+> **Followed up on 2026-12-03.** Option C was taken, with the five defects
+> of §4 designed out rather than patched: `generation.b2_backend` fits an
+> `sdgx` model for the dependence between columns and keeps the profiles
+> for the values ([ADR 0049](../adr/0049-b2-sdgx-joint-model.md), measured
+> in [the sdgx backend design](2026-12-03-b2-sdgx-backend.md)). The probe's
+> rows 7 to 9 were run on an Apple M6 that day: 7 ok (`cpu`), 8 and 9 FAIL
+> — the object cast alone does not get `Synthesizer.fit` past pandas 3,
+> which is one reason ADR 0049 fits the models directly. The text below is
+> the assessment as written; `SdgxBackend._fit_sdgx` and
+> `_reference_frame`, which it reads, no longer exist.
+
 **Status:** ASSESSMENT. No decision is taken and no engine code changes
 with this document. It records why `engine=b2_library` has never fitted
 `sdgx`, what it would take, and three ways forward, as the reference for

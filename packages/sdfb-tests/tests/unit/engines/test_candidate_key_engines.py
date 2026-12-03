@@ -69,7 +69,7 @@ def _ctx(candidate_keys: list[dict] | None = None) -> GenerationContext:
 def _engine(name: str, ctx: GenerationContext):
   engine = (
       B1RagEngine(embedder=HashingEmbedder(
-          dim=64)) if name == "b1_rag" else B2LibraryEngine(use_sdgx=False))
+          dim=64)) if name == "b1_rag" else B2LibraryEngine())
   engine.setup(FakeModelClient(reference_pool=ctx.reference_rows), ctx)
   return engine
 

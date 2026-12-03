@@ -91,7 +91,7 @@ Give at least one of `EVALUATION_IDS`, `SINCE_DAYS`, `FROM`/`TO`.
 | `ENGINES` | `b1_rag` | registry engine filter, repeatable |
 | `RELATIONSHIP_MODELS`, `TABLES` | model or table names | optional filters |
 | `LATEST_PER` | `table` (default) \| `none` | `table`: status is read from the latest evaluation of each table and engine, older ones feed the history; `none`: every evaluation counts |
-| `ENGINE_BACKEND` | `b2_library=empirical` | what the operator knows about a backend BigQuery does not record. **Interim default while the sdgx backend is not integrated: `b2_library=empirical`** (see Step 2, premise P9) |
+| `ENGINE_BACKEND` | `b2_library=empirical` | what the operator knows about a backend BigQuery does not record. **Default: `b2_library=empirical`**, which is `generation.b2_backend`'s own default; a run configured with `sdgx_copula` or `sdgx_ctgan` is labelled with that value once its worker log confirms the fit (see Step 2, premise P9) |
 | `VALIDATION_RUNS_TABLE` | `<project>.synthetic_data_quality.validation_runs` | adds the generator's own verdict to each table card |
 | `PROBES` | `no` (default) \| `yes` | Step 5, DEV only, bills BigQuery |
 | `ROW_REVIEW` | `no` (default) \| `yes` | Step 6, DEV only: the agent reads a few landed synthetic rows |
@@ -279,15 +279,18 @@ OSS side to settle, and the report lists the premise as stale.
 | P6 | NULLs are drawn per column, independently | `def _apply_nulls_numpy` in `$C/engines/b1_rag/_fidelity.py` |
 | P7 | A categorical column replays the reference sample's values at their sample frequencies, rare values included; the k-anonymity floors are constants, not knobs | `_NUMERIC_KANON_MIN_COUNT =` in `$C/engines/b1_rag/engine.py`; `_FREE_TEXT_HEAD_MIN_SHARE =` in `$C/engines/b1_rag/profile.py` |
 | P8 | `b2_library`'s empirical backend interpolates numerics through 11 deciles and, for small pools, blends verbatim reference values at the `similarity` share | `def _decile_points` in `$C/engines/b2_library/fidelity.py`; `_REFERENCE_BLEND_MAX_DISTINCT =` in `$C/engines/b2_library/freetext.py` |
-| P9 | The sdgx backend has not generated; a run labelled `b2_library` ran the empirical backend, and only the worker log says so (`generation_plan … backend=sdgx_fallback_empirical`, `b2_backend_fallback`) — BigQuery records the engine, not the backend | `has never generated in production` in `$C/engines/b2_library/backends.py`; `sdgx_fallback_empirical` in `$C/engines/b2_library/engine.py` |
+| P9 | `b2_library` has three backends (`generation.b2_backend`). `empirical`, the default, draws every column on its own. `sdgx_copula` and `sdgx_ctgan` fit an sdgx model that decides how the columns of a row go together; the values still come from the column profiles, so P8 holds under every backend. A fit that cannot run falls back to `empirical`, and only the worker log says so (`b2_backend_fallback`, `generation_plan … backend=sdgx_fallback_empirical`); a fit that ran logs `b2_backend_fitted` — BigQuery records the engine, not the backend | `b2_backend: Literal[` in `$C/config/model.py`; `sdgx_fallback_empirical` in `$C/engines/b2_library/sdgx_backend.py` |
 
 **P9 and the engine label.** With `ENGINE_BACKEND=b2_library=empirical` the
 digest labels those runs `b2_library[empirical]`; without it,
-`b2_library[backend unverified]`. Never write "b2_library" alone, and never
-credit or blame the sdgx model for a run. When a validation bundle of the
-same job exists, confirm the backend from its `generation_plan` milestone and
-say that you did. When P9's first anchor is gone, sdgx may be integrated:
-stop defaulting, and ask which backend each run used.
+`b2_library[backend unverified]`. Never write "b2_library" alone. The
+digest's knobs carry `b2_backend` when the run's configuration set it: a run
+that asked for an sdgx backend is labelled with it (`b2_library[sdgx_copula]`)
+only when a validation bundle of the same job shows `b2_backend_fitted` for
+the table; with `b2_backend_fallback` it ran `empirical`, whatever was asked,
+and without the bundle it is `backend unverified`. Never credit or blame an
+sdgx model for a run whose fit you have not seen. Under every backend the
+marginals are the profiles' (P8): a column signature is never the model's.
 
 Then read `RULINGS` when given: each ruling a person confirmed overrides the
 lever map for the signature it names, and the finding cites the ruling's id.
@@ -469,7 +472,7 @@ the engine, not the sample, moves the metric.
 
 | Signature | Reading | Lever and action | Accept when |
 | :-- | :-- | :-- | :-- |
-| `pair.*` fail with `dependent_fail_share` high, `lost` far above `invented`, `independent_fail_share` near 0; usually with `table.corr_*`, `table.detection_auc`, `table.pmse_ratio`, `row.null_pattern_tvd` while the column cells grade 3 or 4 | independent per-column draws lose every dependence the source has and invent none (P1, P6). No constraint and no knob reaches across columns (P5) | `engine_code`: joint or conditional sampling within a row. Themes T1, T3, T6 | `dependent_fail_share` falls on the same tables; `scores.pair_trend` ≥ 0.85; column cells unchanged |
+| `pair.*` fail with `dependent_fail_share` high, `lost` far above `invented`, `independent_fail_share` near 0; usually with `table.corr_*`, `table.detection_auc`, `table.pmse_ratio`, `row.null_pattern_tvd` while the column cells grade 3 or 4 | independent per-column draws lose every dependence the source has and invent none (P1, P6). No constraint reaches across columns (P5) | engine `b2_library[empirical]`: `knob` `generation.b2_backend: sdgx_copula` (P9; rank dependence and shared NULLs, not rules between columns). Otherwise `engine_code`: joint or conditional sampling within a row. Themes T1, T3, T6 | `dependent_fail_share` falls on the same tables; `scores.pair_trend` ≥ 0.85; column cells unchanged |
 | `pair.*` fail with `invented` above 0 | independent draws cannot invent a link: a shared artefact does (a temporal floor, a sentinel, a constant, a key-derived column) | `engine_code` or `evaluator`, after naming the artefact; until then an open question | the invented pairs return to pass |
 | numeric `column.ks`, `pit_w1`, `psi`, `jsd`, `std_ratio`, `zero_rate_delta`, not baseline-limited, engine `b2_library[empirical]` | 11-decile interpolation flattens shape inside a decile and loses a zero spike (P8) | `knob`: `generation.engine: b1_rag` for that table; else `engine_code` | the signature's fail share on those tables |
 | numeric, not baseline-limited, engine `b1_rag` | not expected: b1 draws through the whole sorted sample | open question for the OSS side (integer copy scrub, kind disagreement); check `build_info` across runs first | — |
@@ -673,8 +676,11 @@ cp $R/real/report.md output/end_to_end_evaluation_report_$(date +%Y_%m_%d_%H_%M)
   [`DDL_CONTRACT_GUIDE.md`](../../docs/DDL_CONTRACT_GUIDE.md) §4,
   [ADR 0022](../../docs/adr/0022-stats-driven-generation.md),
   [ADR 0024](../../docs/adr/0024-structured-prompt-constraint-templates.md).
-- Why a `b2_library` run is the empirical backend, and what keeping the
-  dependence between columns would take:
+- What each `b2_library` backend keeps, measured, and what stays the
+  profiles' whatever the backend:
+  [B.2 sdgx backend](../../docs/designs/2026-12-03-b2-sdgx-backend.md),
+  [ADR 0049](../../docs/adr/0049-b2-sdgx-joint-model.md); the assessment
+  before it:
   [B.2 backend assessment](../../docs/designs/2026-11-16-b2-library-backend-assessment.md).
 - Aliases: [ADR 0029](../../docs/adr/0029-fk-model-scenarios-and-history-mappings.md),
   `scripts/e2e/history_mappings.py`.

@@ -15,8 +15,13 @@ Measured numbers behind these releases live in [`docs/releases/`](docs/releases/
 - **Every table of `config/bq_schema/` in the emulators, and the stores on** (ADR 0047 D10): the seed step creates `fk_fanout_stats` and the `synthetic_rag` dataset (`freetext_pools`, `rag_chunks`, `source_table_stats`) beside the DLQ and `validation_runs`, and both local config files name three of the stores. A local launch now runs the free-text pool branch and its barrier, the source statistics and the fan-out cache. `emulator_shims` sends `Client.load_table_from_json`, the load job those stores use and the emulator never finishes as uploaded, through the GCS emulator; nothing in `packages/` changes. The RAG chunks store is created and named by flag (`-- --rag_chunks_table=…`): on by default, its embedding vectors ran the emulator out of memory in one test session.
 - `scripts/local/on_emulators.py <script> <its arguments>`: runs one of the repository's BigQuery scripts (the validation scripts of `scripts/e2e/`) against the emulators, unchanged.
 - `bootstrap_macos.sh --data` also downloads the taxi files (65 MB in all).
+- **`b2_library` can fit an `sdgx` model** ([ADR 0049](docs/adr/0049-b2-sdgx-joint-model.md); [design and measurements](docs/designs/2026-12-03-b2-sdgx-backend.md)): `generation.b2_backend: sdgx_copula | sdgx_ctgan` (a file key; default `empirical`, the rows every release has produced). The model, fitted once per worker on the reference rows, decides how the columns of a row go together; the column profiles still decide the values, so marginals, NULL rates, ranges and `similarity` are the same under every backend. Columns that rise and fall together in the source do so in what lands, and columns NULL on the same rows stay NULL together. The fit is in memory, on the CPU and seeded; when it cannot run the table is generated as before and `b2_backend_fallback` says why. Not run on Dataflow yet.
+- `config/generator.local.sdgx.example.yaml`: the local stack's config with the backend on (`uv sync … --extra library` installs `sdgx` and torch).
 
 ### 🔧 Changed
+- The `library` extra pins `sdgx==0.2.4` (was `>=0.2.0`, locked at 0.2.0, which could not fit); its `numpy<2` requirement is replaced by one workspace `override-dependencies` entry. No other locked version moves.
+- `generation_plan` reports `backend=empirical` for a default b2 run (was `sdgx_fallback_empirical`), and a default b2 job no longer logs `b2_backend_fallback`: nothing is attempted that can fall back. `B2LibraryEngine(use_sdgx=…)` is replaced by `B2LibraryEngine(backend=…)`.
+- The texts that said b2 "keeps more joint structure" (the `generation.engine` catalogue entry, the flex template's `engine` help) now say what it does.
 
 ### ⚡ Performance
 
@@ -28,6 +33,7 @@ Measured numbers behind these releases live in [`docs/releases/`](docs/releases/
 - Both report prompts gain a **local stack variant**: [`end_to_end_evaluation_report_generation`](.github/prompts/end_to_end_evaluation_report_generation.prompt.md) starts from a loop run's digest and scoreboard, and [`end_to_end_validation_report_generation`](.github/prompts/end_to_end_validation_report_generation.prompt.md) says which of its steps run on the emulators and what stands in for the Dataflow and Cloud Logging evidence.
 - [The engines' baseline on the local loop](docs/designs/2026-12-03-local-inner-loop-baseline.md): what `b1_rag` and `b2_library` score on each skew scenario before any change, the reference the engine work is measured against. Both lose every column pair the source ties together.
 - [`docs/LOCAL_STACK.md`](docs/LOCAL_STACK.md): the skew scenarios (§4) and the inner loop (§8); ADR 0047 gains D10 to D12.
+- The evaluation report prompt's premise P9 (which backend a `b2_library` run used) and its dependence lever follow `generation.b2_backend`; the b2 engine README and [the 2026-11-16 assessment](docs/designs/2026-11-16-b2-library-backend-assessment.md) say what changed.
 
 ## [v0.8.0] — 2026-12-02
 
