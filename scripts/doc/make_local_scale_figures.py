@@ -106,7 +106,9 @@ class Launch(NamedTuple):
 #       --users <N> --num_rows <N> --fresh -- --client_type=fake --seed=7
 # `--source_rows 1200000` is every trip in the public files (1,114,244);
 # `--users 0` is every row of the six public tables (926,398), of which the
-# launch generates and the loop evaluates three.
+# launch generates and the loop evaluates three. The rung marked real model
+# is the 1.1M one again without `--client_type=fake`, with
+# `--freetext_expansion=off` so that the model is asked.
 # Seconds and `process_peak_mib` are the scoreboard's; the emulator's peak is
 # its `emulator_peak_mib`, sampled from `docker stats` every two seconds
 # from the reset on.
@@ -127,6 +129,10 @@ MEASURED: tuple[Rung, ...] = (
          "20261203T160247Z-trips-b2_library-ladder-1200000-1000000",
          "b2_library", 1, 1_114_244, 1_114_244, 1_000_000, (100_000, 100_000),
          (6.2, 65.3, 162.3, 90.4, 97.8), 1_590, 4_361, 3_012),
+    Rung("1.1M → 1M · real model",
+         "20261203T172625Z-trips-b1_rag-ladder-real-1200000-1000000", "b1_rag",
+         1, 1_114_244, 1_114_244, 1_000_000, (100_000, 100_000),
+         (6.6, 64.3, 295.5, 90.2, 94.0), 1_723, 4_162, 3_250),
     Rung("relational · 20k users",
          "20261203T160957Z-order_items-b1_rag-ladder-rel-20000-20000", "b1_rag",
          3, 138_874, 81_616, 81_676, None, (6.3, 9.8, 45.0, 12.3, 87.0), 2_022,
@@ -136,6 +142,15 @@ MEASURED: tuple[Rung, ...] = (
          926_398, 406_810, 406_406, None, (6.1, 36.5, 93.1, 42.3, 229.3), 3_393,
          2_347, 5_578),
 )
+# The real-model rung above (`--freetext_expansion=off`, no `--client_type`:
+# the launch starts vllm-metal itself and the two zone-code columns get a
+# pool from the model): seconds until the server answered, seconds to build
+# each pool and its size, and the Mac's memory while the launch ran, sampled
+# every ten seconds (`memory_pressure`, `sysctl vm.swapusage`): the lowest
+# free share, and swap in use before the run and at its highest, in MiB.
+REAL_SERVER_READY_S = 15.8
+REAL_POOLS = ((94.3, 246), (129.9, 260))
+REAL_LOWEST_FREE, REAL_SWAP_BEFORE_MIB, REAL_SWAP_PEAK_MIB = 0.17, 3_847, 10_444
 # Both relational rungs: the largest `table.pk_duplicate_rate` over the three
 # tables and the largest `relationship.orphan_rate` over the three edges.
 RELATIONAL_PK_DUPLICATES, RELATIONAL_ORPHANS = 0.0, 0.0
@@ -370,6 +385,16 @@ def markdown_table() -> str:
         f"{rung.launch_peak_mib / MIB_PER_GIB:.1f} GiB | "
         f"{rung.evaluate_peak_mib / MIB_PER_GIB:.1f} GiB | "
         f"{rung.landed_rows / rung.seconds[2]:,.0f} |")
+  pools = " and ".join(
+      f"{seconds:.0f} s ({size} values)" for seconds, size in REAL_POOLS)
+  lines += [
+      "", "With the real model: the server answered after "
+      f"{REAL_SERVER_READY_S:.0f} s and the two pools took {pools}. While "
+      "the launch ran, the Mac's free memory fell to "
+      f"{REAL_LOWEST_FREE:.0%} and its swap in use rose from "
+      f"{REAL_SWAP_BEFORE_MIB / MIB_PER_GIB:.1f} to "
+      f"{REAL_SWAP_PEAK_MIB / MIB_PER_GIB:.1f} GiB."
+  ]
   lines += [
       "", "| launch option | engine | launch | pipeline process | ended |",
       "|---|---|---:|---:|---|"
