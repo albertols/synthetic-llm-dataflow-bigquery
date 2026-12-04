@@ -297,6 +297,56 @@ TOWER_PARAMETERS = 478_088_384
 # sized by `_round_lists` under a cap of 25 lists. The yields span what was
 # measured on the five columns here (0.10 to 0.72) and on to nine kept in
 # ten.
+# Retrieval. Its one job in `b1_rag` is to choose the eight examples that
+# seed a pool prompt (`rag.rag_top_k`), among the column's values, by
+# embedder and by `--pool_seed_strategy`.
+#
+# RETRIEVAL: cold pool builds of `catalog.name` (Gemma 4 E4B, rounds of four
+# lists, pool 512; a clean tree at e693755;
+# `runs/local_pool_ladder/20261204T1[3-6]…-catalog-rag-*`), one tuple a
+# build: (rounds, values asked, values kept, distinct-2 of the pool). The
+# machine was running other work, so seconds are not kept.
+HASHING, BGE = "hashing", "bge-small"
+RETRIEVAL: dict[tuple[str, str], tuple[tuple[int, int, int, float], ...]] = {
+    (HASHING, "centroid"): (
+        (7, 896, 581, 0.73), (7, 896, 552, 0.73), (6, 768, 542, 0.72)),
+    (HASHING, "kcenter"): (
+        (6, 768, 626, 0.69), (6, 768, 626, 0.65), (5, 640, 547, 0.65)),
+    (HASHING, "kcenter_rotate"): ((6, 768, 526, 0.68),),
+    (BGE, "centroid"): (
+        (6, 768, 532, 0.66), (8, 1024, 559, 0.70), (6, 768, 521, 0.68)),
+    (BGE, "kcenter"): (
+        (5, 640, 538, 0.68), (5, 640, 531, 0.65), (5, 640, 533, 0.68)),
+    (BGE, "kcenter_rotate"): ((6, 768, 524, 0.72),),
+}
+# SEEDS_PICKED: `pool_ladder.py --table catalog --seeds --group_by category`
+# at d191596, no model: per strategy, the seeds the two embedders have in
+# common (of 8), then for each embedder the mean cosine between its seeds in
+# the real embedder's space and the categories they span, of the 26 the
+# 1,022 names fall in.
+SEEDS_PICKED: dict[str, tuple[int, tuple[float, int], tuple[float, int]]] = {
+    "centroid": (0, (0.618, 5), (0.660, 7)),
+    "kcenter": (0, (0.523, 7), (0.398, 5)),
+    "kcenter_rotate": (1, (0.523, 8), (0.386, 8)),
+}
+# The four `people` columns at `centroid`, one cold build per embedder
+# (`…-people-rag-hash-centroid`, `…-people-rag-bge-centroid`): the yield.
+PEOPLE_YIELD: dict[str, tuple[float, float]] = {
+    "city": (0.67, 0.63),
+    "street_address": (0.38, 0.29),
+    "first_name": (0.34, 0.31),
+    "last_name": (0.12, 0.06),
+}
+# Seconds to embed the 1,024 row documents on CPU, per setup of a cold
+# launch (four launches, two setups each), and to read them back from the
+# chunk store in a warm one (`b1_embed_done`, `b1_chunks_reused`).
+EMBED_SECONDS = (6.0, 6.5, 6.3, 6.0, 5.9, 6.5, 5.7, 5.9)
+REUSE_SECONDS = 2.3
+# Readings of the evaluator that differ at all between the two embedders,
+# of those it takes (loop runs `…-rag-hash` and `…-rag-bge`, seed 1), and
+# the largest difference in the overall score.
+EVALUATOR_DIFFERS = {"catalog": (7, 77, 0.0003), "people": (7, 83, 0.0014)}
+
 CONCEPT_YIELDS = [y / 100 for y in range(10, 91)]
 CONCEPT_CAP = 25
 
@@ -615,6 +665,98 @@ def fig_round_sizing():
   _save(fig, "round-sizing")
 
 
+def _yields(builds: tuple[tuple[int, int, int, float], ...]) -> list[float]:
+  return [kept / asked for _, asked, kept, _ in builds]
+
+
+def fig_retrieval():
+  """Every cold build's yield, by who chose the seeds and how."""
+  strategies = ("centroid", "kcenter", "kcenter_rotate")
+  fig, ax = plt.subplots(figsize=(8.6, 3.6))
+  _style(ax)
+  for row, strategy in enumerate(strategies):
+    for embedder, color, marker, offset in ((HASHING, BLUE, "o", -0.14),
+                                            (BGE, AQUA, "D", 0.14)):
+      values = _yields(RETRIEVAL[(embedder, strategy)])
+      # Builds of one cell sit a little apart, so that two with the same
+      # yield are two dots.
+      rows = [
+          row + offset + 0.09 * (index - (len(values) - 1) / 2)
+          for index in range(len(values))
+      ]
+      ax.scatter(
+          values,
+          rows,
+          s=70,
+          color=color,
+          marker=marker,
+          edgecolor=SURFACE,
+          linewidth=1.5,
+          zorder=3,
+          label=embedder if row == 0 else None)
+  ax.set_yticks(range(len(strategies)), strategies, color=INK, fontsize=10)
+  ax.invert_yaxis()
+  ax.set_ylim(len(strategies) - 0.5, -0.6)
+  ax.set_xlim(0.45, 0.95)
+  ax.set_xlabel(
+      "yield: values kept over values asked, one dot a cold build",
+      color=MUTED,
+      fontsize=9.5)
+  ax.legend(
+      title="seeds chosen by",
+      frameon=False,
+      fontsize=9.5,
+      title_fontsize=9.5,
+      loc="lower right",
+      labelcolor=INK)
+  _title(ax, "How the seeds are chosen shows; who chooses them does not",
+         f"catalog.name, {MODEL}, rounds of four lists, a pool of {TARGET}")
+  fig.subplots_adjust(left=0.17, right=0.97, top=0.8, bottom=0.17)
+  _save(fig, "retrieval")
+
+
+def retrieval_table() -> str:
+  """Per embedder and strategy: the builds, their yields and variety."""
+  lines = [
+      "| seeds chosen by | strategy | cold builds | rounds | yield | "
+      "distinct-2 |",
+      "|---|---|---:|---|---|---|",
+  ]
+  for (embedder, strategy), builds in RETRIEVAL.items():
+    rounds = ", ".join(str(b[0]) for b in builds)
+    yields = ", ".join(f"{value:.2f}" for value in _yields(builds))
+    variety = ", ".join(f"{b[3]:.2f}" for b in builds)
+    lines.append(f"| {embedder} | `{strategy}` | {len(builds)} | {rounds} | "
+                 f"{yields} | {variety} |")
+  return "\n".join(lines)
+
+
+def seeds_table() -> str:
+  """Per strategy: what the two embedders pick, without the model."""
+  lines = [
+      "| strategy | seeds in common, of 8 | mean cosine between the seeds: "
+      "hashing | bge-small | categories spanned, of 26: hashing | bge-small |",
+      "|---|---:|---:|---:|---:|---:|",
+  ]
+  for strategy, picked in SEEDS_PICKED.items():
+    common, by_hashing, by_bge = picked
+    lines.append(f"| `{strategy}` | {common} | {by_hashing[0]:.2f} | "
+                 f"{by_bge[0]:.2f} | {by_hashing[1]} | {by_bge[1]} |")
+  embed = _median(EMBED_SECONDS)
+  people = "; ".join(
+      f"`{column}` {a:.2f} and {b:.2f}" for column, (a,
+                                                     b) in PEOPLE_YIELD.items())
+  differs = "; ".join(
+      f"`{table}` {n} of {total} readings differ, the overall score by "
+      f"{delta:.4f}" for table, (n, total, delta) in EVALUATOR_DIFFERS.items())
+  return "\n".join(lines) + (
+      f"\n\nYield on the four `people` columns at `centroid`, hashing and "
+      f"bge-small: {people}. What the evaluator reads of the rows that "
+      f"landed: {differs}. Embedding the 1,024 row documents on CPU: "
+      f"{embed:.1f} s (median of {len(EMBED_SECONDS)} setups); reading them "
+      f"back from the chunk store in a warm launch: {REUSE_SECONDS} s.")
+
+
 def one_column_table() -> str:
   """The one-column measurements as the table the design document carries."""
   lines = [
@@ -786,9 +928,11 @@ FIGURES = {
     "pool-and-row": fig_pool_and_row,
     "row-structure": fig_row_structure,
     "round-sizing": fig_round_sizing,
+    "retrieval": fig_retrieval,
 }
 TABLES = (one_column_table, four_columns_table, yield_table,
-          row_structure_table, startup_table, second_model_table)
+          row_structure_table, startup_table, second_model_table,
+          retrieval_table, seeds_table)
 
 
 def main() -> None:

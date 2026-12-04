@@ -287,6 +287,17 @@ uv run python scripts/local/loop.py run --table catalog --source_dataset thelook
 
 Nothing reaches for a model hub at run time: the server is started offline on the directory it is given.
 
+**The real embedder.** Without `--embedder_uri` the engine places a column's values with the hashing embedder, which needs nothing installed. A deployment sets `bge-small-en-v1.5`; locally that takes the `embedding` extra (faiss, torch, transformers) and the directory downloaded above:
+
+```bash
+uv sync --all-packages --group dev --extra local --extra embedding
+uv run python scripts/local/loop.py run --table catalog --source_dataset thelook_text --fresh \
+    -- --model_uri=models/gemma-4-e4b-it/v1 --embedder_uri=models/bge-small-en-v1.5/v1
+uv run python scripts/local/pool_ladder.py --table catalog --seeds --group_by category   # no launch: which examples would seed each prompt
+```
+
+It runs on CPU here: about six seconds for the 1,024 row documents, in each of a cold launch's two setups; a warm launch reads the vectors back from `synthetic_rag.rag_chunks` (`b1_chunks_reused`). The embedder's one job is choosing the eight examples that seed each pool prompt, with `--pool_seed_strategy` (`centroid`, `kcenter`, `kcenter_rotate`); what was measured of both is in [the design document](designs/2026-12-04-llm-requests-b1.md) §12. On macOS torch and faiss each bring an OpenMP runtime and the second to load used to abort the launch; `run_local.py` sets `KMP_DUPLICATE_LIB_OK` for it.
+
 ## 6. Running the model server yourself
 
 A launch starts the server, uses it and stops it. To watch it work, and to stop paying its load time on every run, start it yourself in a terminal of its own:

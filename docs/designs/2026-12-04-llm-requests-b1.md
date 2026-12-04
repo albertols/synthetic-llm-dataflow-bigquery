@@ -1,6 +1,7 @@
 # What `b1_rag` asks the model, and what a request costs
 
 **Status:** EVIDENCE for [ADR 0050](../adr/0050-llm-requests-sized-and-observable.md), measured on the local stack on 2026-12-04. Two keys come out of it (`free_text.pool_max_sequences`, `serving.vllm_server_args`). **Both are defaults since the same day** (`24` and `language-model-only`; ADR 0050, revision), and so is `row_structure: coupled` (ADR 0048, revision). Every measurement below set its keys cell by cell, so each row of each table says what it ran with, whatever the defaults are. **Nothing here was run on Dataflow or on a CUDA GPU**: §2 says what a laptop can and cannot say, §11 what an L4 has to confirm.
+**Retrieval** (§12) was measured the same day with the real embedder: how a prompt's examples are chosen shows in the pool, and which embedder chooses them does not.
 **Companions:** [the row-coherent sampling design](2026-12-03-row-coherent-sampling.md) (ADR 0048, whose proposals §8 measures on a second table) · [the loop's baseline](2026-12-03-local-inner-loop-baseline.md) · commands: [`docs/LOCAL_STACK.md`](../LOCAL_STACK.md) §4, §6 and §8.
 
 ## 1. Where the model is asked
@@ -229,7 +230,44 @@ Both keys are defaults now, so a launch with no config file is the *set* arm of 
 3. The variety of the pool that landed, with the launch's evaluation: §3's loss is acceptable or it is not.
 4. One launch with `vllm_server_args: language-model-only` on a multimodal checkpoint, cold and warm, that reaches `vllm_ready`; and the same with a pinned memory share.
 
-## 12. Figure provenance
+## 12. Retrieval: who chooses a prompt's examples, and how
+
+Retrieval has one job in `b1_rag`: among a column's values, choose the eight that seed its pool prompt (`rag.rag_top_k`). Two things decide them. The **embedder** places the values in a space: the hashing one by their characters, `bge-small-en-v1.5` (what a deployment sets with `--embedder_uri`) by their meaning. The **strategy** (`--pool_seed_strategy`) picks in that space: `centroid` takes the eight nearest the middle of the column, `kcenter` eight that are far from one another, `kcenter_rotate` the same from another start on each attempt. Nothing else reads a vector: the marginals come from the sample. Until this section the loop had only ever run the hashing embedder. Code: `rag/retrieval.py::select_seed_examples`, `engine.py::_column_seed_examples`.
+
+![The yield of every cold build of the catalog's product titles: with centroid seeds between 0.55 and 0.71 whichever embedder chose them, with kcenter seeds between 0.82 and 0.85 for both](assets/llm-requests-retrieval.png)
+
+*Claim: how the seeds are chosen shows in the pool, and who chooses them does not. Seeds that span the column keep more of what the model writes with either embedder; under either strategy the two embedders are within one build's spread of each other.*
+
+<!-- retrieval:begin -->
+| seeds chosen by | strategy | cold builds | rounds | yield | distinct-2 |
+|---|---|---:|---|---|---|
+| hashing | `centroid` | 3 | 7, 7, 6 | 0.65, 0.62, 0.71 | 0.73, 0.73, 0.72 |
+| hashing | `kcenter` | 3 | 6, 6, 5 | 0.82, 0.82, 0.85 | 0.69, 0.65, 0.65 |
+| hashing | `kcenter_rotate` | 1 | 6 | 0.68 | 0.68 |
+| bge-small | `centroid` | 3 | 6, 8, 6 | 0.69, 0.55, 0.68 | 0.66, 0.70, 0.68 |
+| bge-small | `kcenter` | 3 | 5, 5, 5 | 0.84, 0.83, 0.83 | 0.68, 0.65, 0.68 |
+| bge-small | `kcenter_rotate` | 1 | 6 | 0.68 | 0.72 |
+<!-- retrieval:end -->
+
+What the two embedders pick, read without the model (`pool_ladder.py --seeds`), and what else was read:
+
+<!-- seeds:begin -->
+| strategy | seeds in common, of 8 | mean cosine between the seeds: hashing | bge-small | categories spanned, of 26: hashing | bge-small |
+|---|---:|---:|---:|---:|---:|
+| `centroid` | 0 | 0.62 | 0.66 | 5 | 7 |
+| `kcenter` | 0 | 0.52 | 0.40 | 7 | 5 |
+| `kcenter_rotate` | 1 | 0.52 | 0.39 | 8 | 8 |
+
+Yield on the four `people` columns at `centroid`, hashing and bge-small: `city` 0.67 and 0.63; `street_address` 0.38 and 0.29; `first_name` 0.34 and 0.31; `last_name` 0.12 and 0.06. What the evaluator reads of the rows that landed: `catalog` 7 of 77 readings differ, the overall score by 0.0003; `people` 7 of 83 readings differ, the overall score by 0.0014. Embedding the 1,024 row documents on CPU: 6.0 s (median of 8 setups); reading them back from the chunk store in a warm launch: 2.3 s.
+<!-- seeds:end -->
+
+- **The two embedders never choose the same examples**, and it does not matter here. Under `centroid` the real embedder's eight are closer to one another than the hashing one's (the densest region of a semantic space is one kind of product); under `kcenter` they are further apart. Either way the pool, and the evaluator's reading of the rows that landed, come out the same within what one build or one seed varies.
+- **`kcenter` is the finding.** Three cold builds a cell: no `centroid` build reaches the lowest `kcenter` one, with either embedder. A likely reason, not measured here: shown eight titles of one kind the model writes more titles of that kind, and more of them repeat what the pool already holds. The pool fills in a round less. Its variety is no higher (distinct-2 a little lower): the gain is in what is kept, not in how the kept values differ.
+- **What this does not say.** One column, one model, rounds of four lists. With sized rounds (§6) most of a pool comes from the first round, where the seeds matter most, so the gain could be larger or smaller. `--pool_seed_strategy` is a launch flag: a Dataflow launch can set `kcenter` from the DAG, on the image as it is, and `freetext_pool_built` says what it kept. The default stays `centroid` until that has been read.
+- **The real embedder costs seconds, once.** A cold launch embeds its 1,024 row documents twice (the pool branch and the generate step); a warm launch reads the vectors back from the chunk store (`b1_chunks_reused`) and loads neither the embedder nor the model. On an L4 the embedder takes the GPU while it embeds and hands it back before the server starts (ADR 0019).
+- **On a Mac, torch and faiss each bring an OpenMP runtime**, and the second to load aborted every launch that used the real embedder. `run_local.py` now lets it in (`KMP_DUPLICATE_LIB_OK`); with the two loaded, torch must load first, which is the engine's order. A Linux worker's wheels do not clash.
+
+## 13. Figure provenance
 
 ```bash
 uv run --no-sync python3 scripts/doc/make_llm_requests_figures.py           # the figures, with the palette check
@@ -248,5 +286,6 @@ Every number is in the script's `MEASURED` block, with the command and the commi
 | Round sizing | `assets/llm-requests-round-sizing.png` | rounds against yield, fixed and sized: CONCEPT, the engine's rule |
 | Pool and row | `assets/llm-requests-pool-and-row.png` | a pooled title against its row, MEASURED |
 | Row structure | `assets/llm-requests-row-structure.png` | an order no search finds, three settings, MEASURED |
+| Retrieval | `assets/llm-requests-retrieval.png` | the yield of every cold build, by embedder and seed strategy, MEASURED |
 
 Sources: vLLM's metrics ([docs.vllm.ai, production metrics](https://docs.vllm.ai/en/stable/usage/metrics/)) and server arguments ([docs.vllm.ai, `vllm serve`](https://docs.vllm.ai/en/stable/cli/serve/)), retrieved 2026-12-04; distinct-n: Li, Galley, Brockett, Gao and Dolan, "A Diversity-Promoting Objective Function for Neural Conversation Models", [NAACL 2016](https://aclanthology.org/N16-1014/).
