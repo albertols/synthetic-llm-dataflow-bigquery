@@ -504,7 +504,7 @@ export const knobs: KnobsFile = {
       "channel": "generation",
       "group": "Row structure",
       "label": "Row structure",
-      "value": "independent",
+      "value": "coupled",
       "unit": null,
       "settable_via": [
         "config"
@@ -544,7 +544,7 @@ export const knobs: KnobsFile = {
       "channel": "generation",
       "group": "Row structure",
       "label": "Value floor (k)",
-      "value": 0,
+      "value": 10,
       "unit": "rows",
       "settable_via": [
         "config"
@@ -758,7 +758,7 @@ export const knobs: KnobsFile = {
       "channel": "free_text",
       "group": "Free-text routing (b1)",
       "label": "Closed code list (unseen mass)",
-      "value": null,
+      "value": 0.01,
       "unit": "share of rows",
       "settable_via": [
         "config"
@@ -3965,7 +3965,7 @@ export const knobs: KnobsFile = {
     }
   ],
   "exported_from": {
-    "commit": "00280d9b0e8f2fc863e8ecf28722da0756da9b2e",
+    "commit": "13238f08adef770348d8cbd00afd31e14d897d0c",
     "dirty": []
   }
 };

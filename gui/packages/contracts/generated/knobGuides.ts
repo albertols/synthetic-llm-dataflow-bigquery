@@ -258,9 +258,9 @@ export const generatorGuides: Readonly<Record<GeneratorKnobId, GeneratedGuide>> 
   },
   "row_structure": {
     "purpose": "Whether b1_rag draws the columns of a row together: independent draws each from its own marginal, coupled through one Gaussian copula fitted on the reference sample.",
-    "up": "coupled: columns that move together in the source do so in what lands, and columns NULL on the same rows stay NULL together.",
-    "down": "independent (default): every marginal kept, no dependence between columns.",
-    "tip": "Set it in a config file (--config_uri). Coupled, every marginal is unchanged but a temporal column's, which follows its observed instants instead of the anchored and uniform blend. Judge it on pair metrics and on the copying tests together; scripts/local/loop.py compare prints both.",
+    "up": "coupled (default): columns that move together in the source do so in what lands, and columns NULL on the same rows stay NULL together.",
+    "down": "independent: every marginal kept, no dependence between columns.",
+    "tip": "Change it in a config file (--config_uri); independent is every release before 2026-12-04. Coupled, every marginal is unchanged but a temporal column's, which follows its observed instants instead of the anchored and uniform blend. Judge it on pair metrics and on the copying tests together; scripts/local/loop.py compare prints both.",
     "formula": "C(u_1,\\dots,u_k) = \\Phi_{\\Sigma}\\left(\\Phi^{-1}(u_1),\\dots,\\Phi^{-1}(u_k)\\right)",
     "refs": [
       {
@@ -291,8 +291,8 @@ export const generatorGuides: Readonly<Record<GeneratorKnobId, GeneratedGuide>> 
   "min_value_count": {
     "purpose": "b1_rag emits a categorical value, or a non-integer number the sample holds twice, exactly only when at least this many source rows share it.",
     "up": "Rare categories are dropped and rare amounts moved a step off themselves, so no value of a few source rows comes back as it is.",
-    "down": "0 (default): every observed value can be emitted exactly.",
-    "tip": "Set it in a config file (--config_uri); 10 is the floor the validation probes already use. It asks the source where a launch has a source-value store, and otherwise drops only what the sample holds once."
+    "down": "0: every observed value can be emitted exactly.",
+    "tip": "Change it in a config file (--config_uri); 10 is the floor the validation probes already use. It asks the source where a launch has a source-value store, and otherwise drops only what the sample holds once."
   },
   "free_text_pool_max": {
     "purpose": "The most distinct values a free-text pool can hold, shared by both engines' ladders and the launcher's PK-capacity preflight. A PK routed to a pool caps at it.",
@@ -372,7 +372,7 @@ export const generatorGuides: Readonly<Record<GeneratorKnobId, GeneratedGuide>> 
     "purpose": "A string column stays categorical, whatever its distinct count, when at most this share of the sample's rows hold a value seen once.",
     "up": "More long code lists are sampled from their observed values instead of grown from their shape.",
     "down": "Only lists that are nearly saturated in the sample qualify.",
-    "tip": "Set it in a config file (--config_uri); 0.01 keeps a list whose new values have all but stopped appearing. It does not reach a list the sample has not saturated.",
+    "tip": "Change it in a config file (--config_uri); 0.01 keeps a list whose new values have all but stopped appearing. It does not reach a list the sample has not saturated. A launch logs closed_vocabulary for each column it keeps; a repeated identifier among them wants its key declared.",
     "formula": "\\hat{p}_{\\text{unseen}} = N_1 / n",
     "refs": [
       {
