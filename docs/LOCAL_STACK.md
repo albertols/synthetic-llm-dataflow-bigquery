@@ -175,7 +175,7 @@ The catalogue and the taxi fleet are one retailer and one wide table. `scripts/l
 
 ```bash
 uv run python scripts/local/open_data.py list                 # every dataset, its terms and attribution, whether it is here
-uv run python scripts/local/open_data.py fetch housing_es     # the one-off download (fetch all: about 215 MB)
+uv run python scripts/local/open_data.py fetch housing_es     # the one-off download (fetch all: two and a half minutes here, 67 MB kept)
 uv run python scripts/local/open_data.py check                # row counts, unique keys, no orphan foreign key; no emulator
 scripts/local/stack.sh seed --open housing_es                 # source dataset `housing_es`, described landing dataset `housing_es_synthetic`
 scripts/local/stack.sh seed --open all --open_rows 2000       # every dataset, 2,000 rows of each root table
@@ -199,7 +199,9 @@ uv run python scripts/local/loop.py run --table transactions --source_dataset pa
     --relationships scripts/local/relationships/open_payments.yaml
 ```
 
-**In a relational launch `--num_rows` counts the root table**, and the children follow from the source's own fan-out: 60 cards are about 26,000 payments, 2,500 accidents about 5,900 people, 5,000 beneficiaries about 2,900 inpatient and 34,000 outpatient claims. Asking for 5,000 cards asks for more than two million payments, which the GCS emulator does not survive (it stopped answering part of the way through, and the stack had to be reset).
+**In a relational launch `--num_rows` counts the root table**, and the children follow from the source's own fan-out: 60 cards landed 22,000 to 36,000 payments in six launches, 2,500 accidents about 5,900 people, 5,000 beneficiaries about 2,900 inpatient and 34,000 outpatient claims. Asking for 5,000 cards asks for more than two million payments, which the GCS emulator does not survive (it stopped answering part of the way through, and the stack had to be reset).
+
+**What each table is made of, and what `b1_rag` scores on it before any change** (five seeds a dataset, the three pairs checked with `peek.py fk`): [`docs/designs/2026-12-04-open-data-for-the-loop.md`](designs/2026-12-04-open-data-for-the-loop.md).
 
 ## 5. Running the pipeline
 

@@ -241,6 +241,8 @@ The loop's tables were one retailer's catalogue and one taxi fleet. Five more so
 - **Real rows stay on the machine.** Two sources are records of real things: the certificates hold building addresses, the mortgage register coarse demographics of real applicants. Their rows live in `data/` and in the emulator. Tests are written on invented rows; documents and figures show aggregates.
 - **A pin where a file never changes, a floor where it can.** The claims files are pinned by size and MD5 like the first public tables. A slice of a stream or of a live portal is not the same bytes twice: it is recorded in the manifest and checked by its columns, its keys and a floor on its rows, below which the answer is refused and nothing is written. A reading taken on such a slice names the day it was fetched.
 - **Keys are derived where the source has none**, the same way every time: a card is its user and its index, a payment or an application its position, a person their accident and a number within it. A claim that continues on a second row is one row.
+
+What the nine tables are made of and what they score before any change: [`docs/designs/2026-12-04-open-data-for-the-loop.md`](../designs/2026-12-04-open-data-for-the-loop.md).
 - **The landing tables are provisioned empty and described**, as a deployment's Terraform does, because a launch reads its descriptions and constraints from the landing table.
 - **The relationship models of the three pairs live under `scripts/local/relationships/`.** A model under `config/relationships/` ships in the image, in the Solution Guides copy and in the GUI's contracts.
 
