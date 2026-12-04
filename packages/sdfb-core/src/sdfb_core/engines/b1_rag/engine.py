@@ -2340,8 +2340,8 @@ def _pool_llm_yield(
 
     ``max_choices`` (None: every round asks ``n_choices`` lists) sizes each
     round from what the pool still misses (`_round_lists`). The ladder then
-    asks for no more values in all than the fixed one may, but every
-    escalation level still gets its round.
+    stops once it has asked for as many values as the fixed one may, unless
+    an escalation level has not had its round yet.
     """
   # Rejection set: the profiled sample PLUS (when a SourceValueStore is
   # attached) the column's full source domain — a candidate equal to ANY
@@ -2516,7 +2516,8 @@ class _Rounds:
 
     The fixed ladder may ask for ``max_calls`` rounds of ``base`` lists. A
     sized ladder (``cap`` set, `_round_lists`) spends that many values in
-    fewer, wider rounds and is `spent` when it has: never a larger budget.
+    fewer, wider rounds and is `spent` when it has: the round that takes it
+    there is its last, but for an escalation level that has not run.
     """
 
   def __init__(self, target: int, ladder: FreeTextSettings, base: int,

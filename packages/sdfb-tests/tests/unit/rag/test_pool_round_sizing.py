@@ -21,8 +21,8 @@ is pinned:
   - the rule itself (`_round_lists`): the first round on an assumed yield,
     the next on the observed one, the cap above and below the fixed count
   - a ladder fills in one round where the fixed one takes four, in two at
-    half the yield, and asks for no more values in all than the fixed one
-    may, but for every escalation level's round
+    half the yield, and stops once it has asked for as many values as the
+    fixed one may, unless an escalation level has not had its round
   - the share of a ladder is the allowance over the ladders running at once
 
 Design: docs/DESIGN.md §5 Fidelity
@@ -155,7 +155,7 @@ def test_at_half_the_yield_the_second_round_is_sized_on_it():
   assert counts["yield"] == pytest.approx(len(y.pool) / y.asked, abs=1e-3)
 
 
-def test_a_sized_ladder_asks_for_no_more_than_the_fixed_one_may():
+def test_a_sized_ladder_stops_at_the_fixed_ladders_budget():
   """A column that keeps almost nothing: the fixed ladder may ask for
     eight rounds of four lists. The sized one spends that sooner and stops,
     once every escalation level has had its round."""

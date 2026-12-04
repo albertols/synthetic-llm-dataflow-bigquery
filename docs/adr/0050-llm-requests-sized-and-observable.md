@@ -49,7 +49,7 @@ n_r = min(c / ladders, max(n, ceil(1.1 x missing / (v x yield))))
 lists, where `n` is `pool_parallel_choices`, `v` is `pool_values_per_call`, `missing` is the target less what the pool holds, `yield` is kept over asked so far (0.9 before the first round), and `ladders` is how many column ladders run at once (`pool_build_max_workers` at most). `c` is the most completions the ladders may have on the server together: the sequences its KV cache then holds.
 
 - The first round is sized on an assumed yield because none is known; a second, small round corrects it. A fixed wide round cannot: its last round is as wide as its first and over-asks.
-- A sized ladder asks for no more values in all than the fixed one may (`2 x ceil(target / (n x v))` rounds of `n` lists), and every escalation level still gets its round: a column that needs a higher temperature to yield anything is not cut off by a wide first round.
+- A sized ladder stops once it has asked for as many values as the fixed one may (`2 x ceil(target / (n x v))` rounds of `n` lists): the round that takes it there is its last. One exception: every escalation level still gets its round, so a column that needs a higher temperature to yield anything is not cut off by a wide first round.
 - A ladder that has asked and kept nothing is not widened.
 - `c / ladders` binds below `n` too: with many columns at once it narrows the rounds instead of over-committing the cache.
 
@@ -89,7 +89,7 @@ Falsifiable with what exists today.
 On a Mac (`docs/LOCAL_STACK.md` §8):
 
 1. `seed_emulators.py --text all`, then a launch of `catalog`: `prompt_constraints_found columns=name,sku`, `constraint_sampler_active column=sku`, and one `freetext_pool_built column=name` with `rounds`, `asked` and `yield`.
-2. `pool_ladder.py --table catalog --lists 4 --set free_text.pool_max_sequences=25`: the pool fills in fewer rounds than without the key, and `asked` is no more than the fixed ladder's budget.
+2. `pool_ladder.py --table catalog --lists 4 --set free_text.pool_max_sequences=25`: the pool fills in fewer rounds than without the key, and `asked` is no more than without it.
 3. With the default config, `pytest -m "not gpu and not gcp"` is green with the golden rows untouched, and no `freetext_pool_built` field that existed changes.
 4. `serve_llm.py --server_args language-model-only` starts the local server with the flag on its command line.
 
