@@ -173,7 +173,13 @@ def test_a_sized_ladder_stops_at_the_fixed_ladders_budget():
 def test_a_ladders_share_is_the_allowance_over_the_ladders_at_once():
   engine = B1RagEngine()
   engine._ctx = SimpleNamespace(generator_config=DEFAULT_CONFIG)
-  assert DEFAULT_CONFIG.free_text.pool_max_sequences is None
+  assert DEFAULT_CONFIG.free_text.pool_max_sequences == 24
+  assert engine._lists_cap(1) == 24 and engine._lists_cap(4) == 6
+  unset = GeneratorConfig.model_validate(
+      {"free_text": {
+          "pool_max_sequences": None
+      }})
+  engine._ctx = SimpleNamespace(generator_config=unset)
   assert engine._lists_cap(1) is None and engine._lists_cap(4) is None
   config = GeneratorConfig.model_validate(
       {"free_text": {

@@ -102,12 +102,12 @@ def test_a_value_the_caches_were_built_under_can_be_none(monkeypatch):
 
 def test_rows_stored_under_a_value_are_found_when_it_becomes_the_default():
   """The suffix is computed from the value, never from the default: the
-    pools a file with `closed_vocabulary_unseen_mass: 0.01` built while the
+    chunks a file with `closed_vocabulary_unseen_mass: 0.01` built while the
     default was off carry this suffix, and so does the default now."""
-  assert settings_salt(DEFAULT_CONFIG, "freetext_pools") == "1cb5a6fa015c"
+  assert settings_salt(DEFAULT_CONFIG, "rag_chunks") == "1cb5a6fa015c"
   assert settings_salt(
       _old(free_text__closed_vocabulary_unseen_mass=0.01),
-      "freetext_pools") == "1cb5a6fa015c"
+      "rag_chunks") == "1cb5a6fa015c"
 
 
 @pytest.mark.parametrize("cache", CACHES)

@@ -412,7 +412,7 @@ free_text:
   # while it does. · ↓ Smaller rounds and more round trips; below the ladders
   # running at once times the parallel choices, it narrows them too.
   # null = off: every round asks pool_parallel_choices lists
-  pool_max_sequences: null
+  pool_max_sequences: 24
 
   # Stagnation window — Once every escalation level has run, this many
   # consecutive low-yield attempts end a pool ladder.
@@ -697,11 +697,11 @@ serving:
   # vLLM server flags — Flags added to the vLLM server's command line,
   # written flag or flag=value without the leading dashes and separated by
   # spaces. [ADR 0050]
-  # ↑ Set: language-model-only serves a multimodal checkpoint for text alone;
-  # gpu-memory-utilization=0.92 pins the share of the card instead of
-  # deriving it. · ↓ Empty (default): the command the client builds, with the
-  # memory share derived from the free VRAM and capped at 0.85.
-  vllm_server_args: ''
+  # ↑ language-model-only (default) serves a multimodal checkpoint for text
+  # alone; gpu-memory-utilization=0.92 pins the share of the card. · ↓ Empty:
+  # the command the client builds alone, its memory share derived from the
+  # free VRAM and capped at 0.85.
+  vllm_server_args: language-model-only
 
   # Autoscaling — Fleet sizing: auto (pinned when --initial_workers is set),
   # fixed (pinned, workers required) or throughput (Dataflow scales).

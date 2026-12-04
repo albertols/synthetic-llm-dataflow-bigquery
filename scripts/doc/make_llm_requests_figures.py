@@ -243,7 +243,7 @@ class Structure(NamedTuple):
 
 
 ROW_STRUCTURE: dict[str, Structure] = {
-    "independent (default)":
+    "independent":
         Structure(0.27168, 0.00493, 1, 1, 0.9991),
     "coupled":
         Structure(0.00008, 0.00011, 0, 1, 0.9965),
@@ -266,7 +266,8 @@ PROPOSED_SECOND, PROPOSED_SECOND_KEPT = 1, 0
 BROKEN_ROWS_PER_SEED = (1, 0, 1, 0, 0)
 
 
-# The server's start, Gemma 4 E4B, as the client starts it and with
+# The server's start, Gemma 4 E4B, without the flag (how the client started
+# it when this was measured) and with
 # `language-model-only` (`serve_llm.py --model … [--server_args …]`, the
 # weights in the page cache, a clean tree at ac6ce50): seconds from the
 # command to `/v1/models` answering, the image and audio towers the log says
@@ -281,7 +282,7 @@ class Start(NamedTuple):
 
 
 STARTUP: dict[str, Start] = {
-    "as the client starts it":
+    "without the flag":
         Start((30.9, 28.5, 27.5, 27.4), 911.9, (543, 578, 537, 537),
               (0.46, 0.49)),
     "with `language-model-only`":

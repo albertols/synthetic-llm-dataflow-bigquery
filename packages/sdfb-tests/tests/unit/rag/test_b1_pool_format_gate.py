@@ -23,7 +23,7 @@ bucket, stay within the observed charset, and never contain the column
 name. Prose columns (no template) skip the gate entirely.
 
 Design: docs/DESIGN.md §5 Fidelity; §6 Throughput
-(ADR 0033, 0034).
+(ADR 0033, 0034, 0050).
 """
 
 # Test module: pytest fixtures and white-box access are intentional.
@@ -305,10 +305,14 @@ def test_pool_built_milestone_says_what_the_ladder_asked_for_and_kept(caplog):
       if m and m["name"] == "freetext_pool_built"
   ]
   rounds, lists, asked = int(m["rounds"]), int(m["lists"]), int(m["asked"])
-  kept = int(m["llm_values"])
-  assert rounds >= 1 and lists == DEFAULT_CONFIG.free_text.pool_parallel_choices
-  assert asked == rounds * lists * min(
+  kept, widest = int(m["llm_values"]), int(m["lists_max"])
+  per_list = min(
       int(m["target"]), DEFAULT_CONFIG.free_text.pool_values_per_call)
+  assert rounds >= 1 and lists == DEFAULT_CONFIG.free_text.pool_parallel_choices
+  # A round asks for at least the fixed count of lists and at most the
+  # allowance (ADR 0050 D3; sized rounds are the default).
+  assert lists <= widest <= DEFAULT_CONFIG.free_text.pool_max_sequences
+  assert rounds * lists * per_list <= asked <= rounds * widest * per_list
   assert 0 <= kept <= int(m["parsed"]) <= asked
   assert float(m["yield"]) == pytest.approx(kept / asked, abs=1e-3)
   assert int(m["copies"]) >= int(m["echoes"]) >= 0

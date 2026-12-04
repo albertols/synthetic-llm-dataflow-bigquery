@@ -226,13 +226,21 @@ def mean_similarity(values: Sequence[str], seed: int = 0) -> float:
 def with_lists(config: Mapping[str, Any],
                lists: int,
                overrides: Sequence[str] = ()) -> dict[str, Any]:
-  """`config` with `free_text.pool_parallel_choices` set to `lists`, and
-    each `section.key=value` of `overrides` (YAML values)."""
+  """`config` with rounds of exactly `lists` lists, and each
+    `section.key=value` of `overrides` (YAML values).
+
+    `free_text.pool_parallel_choices` is set to `lists` and
+    `free_text.pool_max_sequences` to none: sized rounds are the default
+    (ADR 0050, revised), and a cell that asks for `lists` must ask for no
+    more. An override puts an allowance back."""
   out = {
       key: dict(value) if isinstance(value, dict) else value
       for key, value in config.items()
   }
-  out.setdefault("free_text", {})["pool_parallel_choices"] = lists
+  out.setdefault("free_text", {}).update({
+      "pool_parallel_choices": lists,
+      "pool_max_sequences": None
+  })
   for override in overrides:
     dotted, _, value = override.partition("=")
     section, _, key = dotted.partition(".")

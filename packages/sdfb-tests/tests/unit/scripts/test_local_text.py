@@ -337,13 +337,23 @@ def test_variety_falls_when_values_share_their_wording(ladder):
 def test_a_setting_is_one_key_of_a_copy_of_the_config(ladder):
   base = {"io": {"dlq_table": "t"}, "free_text": {"prompt_debug": "off"}}
   made = ladder.with_lists(base, 18, ["free_text.free_text_pool_max=256"])
+  # A cell asks for rounds of exactly that many lists: the allowance that
+  # sizes a round (the default) is switched off unless a setting gives one.
   assert made["free_text"] == {
       "prompt_debug": "off",
       "pool_parallel_choices": 18,
+      "pool_max_sequences": None,
       "free_text_pool_max": 256
   }
   assert base["free_text"] == {"prompt_debug": "off"}
-  assert ladder.with_lists({}, 4) == {"free_text": {"pool_parallel_choices": 4}}
+  assert ladder.with_lists({}, 4) == {
+      "free_text": {
+          "pool_parallel_choices": 4,
+          "pool_max_sequences": None
+      }
+  }
+  sized = ladder.with_lists({}, 4, ["free_text.pool_max_sequences=25"])
+  assert sized["free_text"]["pool_max_sequences"] == 25
   with pytest.raises(SystemExit, match=r"section\.key=value"):
     ladder.with_lists(base, 4, ["nonsense"])
 

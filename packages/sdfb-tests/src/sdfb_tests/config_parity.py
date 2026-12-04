@@ -576,6 +576,7 @@ MASTERS_VALUES: dict[str, object] = {
     "generation.row_structure": "independent",
     "generation.min_value_count": 0,
     "free_text.closed_vocabulary_unseen_mass": None,
+    "free_text.pool_max_sequences": None,
 }
 
 

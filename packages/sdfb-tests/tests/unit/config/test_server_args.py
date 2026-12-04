@@ -43,9 +43,15 @@ from sdfb_core.config.model import (
 _BOTH = "language-model-only gpu-memory-utilization=0.92"
 
 
-def test_the_default_adds_no_flag():
-  assert DEFAULT_CONFIG.serving.vllm_server_args == ""
+def test_the_default_serves_the_language_model_only():
+  """A multimodal checkpoint is served for text alone; a text-only one
+    ignores the flag. An empty value adds none."""
+  assert DEFAULT_CONFIG.serving.vllm_server_args == "language-model-only"
+  assert server_flags(DEFAULT_CONFIG.serving.vllm_server_args) == {
+      "language-model-only": True
+  }
   assert not server_flags("")
+  # The factory adds what it is given: the launcher passes the config's.
   client = build_model_client("vllm", "gs://b/m/v1/")
   assert not client.server_flags
   assert "language-model-only" not in client.vllm_server_kwargs
