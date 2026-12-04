@@ -52,7 +52,7 @@ import hashlib
 import json
 import math
 import sys
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any, NamedTuple
 from urllib.request import urlopen
@@ -229,9 +229,11 @@ def orphans(tables: Tables, edge: ForeignKey) -> int:
       parents, keys=list(edge.cols), join_type="left anti").num_rows
 
 
-def duplicate_keys(tables: Tables, name: str) -> int:
+def duplicate_keys(tables: Tables,
+                   name: str,
+                   primary_keys: Mapping[str, str] | None = None) -> int:
   """Rows beyond the first for each primary-key value, plus null keys."""
-  column = tables[name].column(PRIMARY_KEYS[name])
+  column = tables[name].column((primary_keys or PRIMARY_KEYS)[name])
   distinct = len(column.drop_null().unique())
   return len(column) - distinct
 
@@ -240,15 +242,22 @@ def _listed(cols: tuple[str, ...]) -> str:
   return ", ".join(cols)
 
 
-def problems(tables: Tables) -> list[str]:
-  """Every duplicate primary key and orphan foreign key, as sentences."""
+def problems(tables: Tables,
+             primary_keys: Mapping[str, str] | None = None,
+             foreign_keys: Sequence[ForeignKey] | None = None) -> list[str]:
+  """Every duplicate primary key and orphan foreign key, as sentences.
+
+    The keys are thelook's unless another source's are given
+    (`scripts/local/open_data.py`)."""
+  primary_keys = PRIMARY_KEYS if primary_keys is None else primary_keys
+  foreign_keys = FOREIGN_KEYS if foreign_keys is None else foreign_keys
   found = []
   for name in tables:
-    duplicates = duplicate_keys(tables, name)
+    duplicates = duplicate_keys(tables, name, primary_keys)
     if duplicates:
-      found.append(f"{name}.{PRIMARY_KEYS[name]}: {duplicates} duplicate or "
+      found.append(f"{name}.{primary_keys[name]}: {duplicates} duplicate or "
                    "null keys")
-  for edge in FOREIGN_KEYS:
+  for edge in foreign_keys:
     missing = orphans(tables, edge)
     if missing:
       found.append(f"{edge.child}({_listed(edge.cols)}) -> {edge.parent}"
@@ -263,17 +272,21 @@ def verify(tables: Tables) -> None:
     raise IntegrityError("; ".join(found))
 
 
-def _drop_orphans(tables: Tables) -> Tables:
+def _drop_orphans(tables: Tables,
+                  primary_keys: Mapping[str, str] | None = None,
+                  foreign_keys: Sequence[ForeignKey] | None = None) -> Tables:
   """Remove child rows with no parent until none is left."""
+  primary_keys = PRIMARY_KEYS if primary_keys is None else primary_keys
+  foreign_keys = FOREIGN_KEYS if foreign_keys is None else foreign_keys
   out = dict(tables)
   changed = True
   while changed:
     changed = False
-    for edge in FOREIGN_KEYS:
+    for edge in foreign_keys:
       child = out[edge.child]
       kept = _semi(child, edge.cols,
                    _keys(out[edge.parent], edge.ref_cols, edge.cols),
-                   PRIMARY_KEYS[edge.child])
+                   primary_keys[edge.child])
       if kept.num_rows != child.num_rows:
         out[edge.child] = kept
         changed = True
@@ -312,6 +325,36 @@ def closed_subset(tables: Tables, users: int | None = DEFAULT_USERS) -> Tables:
     ])
     out["products"] = _semi(out["products"], ("id",), referenced, "id")
   return _drop_orphans(out)
+
+
+def subset_under(tables: Tables, rows: int | None, *, root: str,
+                 primary_keys: Mapping[str, str],
+                 foreign_keys: Sequence[ForeignKey]) -> Tables:
+  """`rows` rows of table `root`, taken evenly across its key, and of
+    every other table the rows that descend from them.
+
+    The general form of `closed_subset`, for a source whose foreign keys
+    all point up to `root`. `None`, or a count the table does not exceed,
+    keeps every row that has its parents. The same input and count always
+    give the same rows, in primary-key order.
+    """
+  out = {
+      name: table.sort_by(primary_keys[name]) for name, table in tables.items()
+  }
+  total = out[root].num_rows
+  if rows is not None and 0 < rows < total:
+    out[root] = out[root].take([index * total // rows for index in range(rows)])
+    reached, pending = {root}, [root]
+    while pending:
+      parent = pending.pop()
+      for edge in foreign_keys:
+        if edge.parent == parent and edge.child not in reached:
+          out[edge.child] = _semi(out[edge.child], edge.cols,
+                                  _keys(out[parent], edge.ref_cols, edge.cols),
+                                  primary_keys[edge.child])
+          reached.add(edge.child)
+          pending.append(edge.child)
+  return _drop_orphans(out, primary_keys, foreign_keys)
 
 
 _BIGQUERY_TYPES: tuple[tuple[Callable[[pa.DataType], bool], str], ...] = (

@@ -232,6 +232,18 @@ One loop run is one seed, and two seeds of the same code do not score the same. 
 
 The curve and the measured spreads are in [the baseline write-up](../designs/2026-12-03-local-inner-loop-baseline.md); the code is `scripts/local/sweeps.py::compare`.
 
+### D17 — more public sources, each with its terms on record
+
+The loop's tables were one retailer's catalogue and one taxi fleet. Five more sources are added on request (`scripts/local/open_data.py`, `seed_emulators.py --open`): synthetic card payments (IBM TabFormer), synthetic Medicare claims (CMS DE-SynPUF), US mortgage applications (HMDA), energy certificates of dwellings in Catalonia and traffic accidents in the city of Madrid. They were chosen for what the first tables lack: a parent with children and signed amounts, very wide rows with blocks of NULLs and ordered dates, sentinels and ratios, a letter that follows a number and a total that is the sum of its parts, and real street text.
+
+- **Downloaded once, without an account, never committed.** Each lands in `data/open/<name>/` as Parquet with a manifest (the URLs, the time, the rows and a digest of each table). The repository's precheck refuses a data file in a commit either way.
+- **The terms are part of the registry.** Every dataset carries its licence, where it is stated and the attribution it asks for, printed by `open_data.py list` and written to the manifest. Two sources publish no licence text (the two US federal files); that is said where they are listed.
+- **Real rows stay on the machine.** Two sources are records of real things: the certificates hold building addresses, the mortgage register coarse demographics of real applicants. Their rows live in `data/` and in the emulator. Tests are written on invented rows; documents and figures show aggregates.
+- **A pin where a file never changes, a floor where it can.** The claims files are pinned by size and MD5 like the first public tables. A slice of a stream or of a live portal is not the same bytes twice: it is recorded in the manifest and checked by its columns, its keys and a floor on its rows, below which the answer is refused and nothing is written. A reading taken on such a slice names the day it was fetched.
+- **Keys are derived where the source has none**, the same way every time: a card is its user and its index, a payment or an application its position, a person their accident and a number within it. A claim that continues on a second row is one row.
+- **The landing tables are provisioned empty and described**, as a deployment's Terraform does, because a launch reads its descriptions and constraints from the landing table.
+- **The relationship models of the three pairs live under `scripts/local/relationships/`.** A model under `config/relationships/` ships in the image, in the Solution Guides copy and in the GUI's contracts.
+
 ## The three `client_type` values
 
 ```mermaid
@@ -304,6 +316,7 @@ Falsifiable, on a set-up Mac (`scripts/local/bootstrap_macos.sh --weights --data
 13. `scripts/local/stack.sh vm` reports a VM of 4 CPU and about 8 GiB; `uv run pytest -m "local_llm or emulator" -q`, with the RAG chunk store named in the local config, passes three sessions in a row and `stack.sh status` reports no container killed for memory (D14).
 14. `loop.py run --table trips --source_dataset nyc_taxi --fresh --source_rows 1200000 --num_rows 1000000 -- --client_type=fake` lands 1,000,000 rows from every trip in the public files, evaluates a uniform sample of 100,000 rows per side with the tables' true counts in the plan, and ends with no container killed; `loop.py run --table order_items --source_dataset thelook_ecommerce --relationships config/relationships/gcp_public_fk_example.yaml --fresh --users 0 --num_rows 100000 -- --client_type=fake` does the same on every row of the public tables, evaluated whole (D15).
 15. `loop.py sweep --seeds 5` writes a mean and a standard deviation per reading; `loop.py compare` of that sweep with itself reports every reading `within noise`, of two sweeps of the same code on different seeds `0 of N readings moved` nineteen times in twenty, and of two single runs `spread unknown` (D16).
+16. `open_data.py fetch all` then `check` prints every table with its rows and no problem; `stack.sh seed --open all` loads each dataset beside a described landing dataset; a launch of one table of each lands and is scored by `loop.py run`, and `peek.py fk` passes on each of the three pairs after a relational launch.
 
 ## Figure provenance
 
