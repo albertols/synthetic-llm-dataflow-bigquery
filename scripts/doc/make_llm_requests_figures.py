@@ -256,6 +256,11 @@ ROW_STRUCTURE: dict[str, Structure] = {
 # column; none named the order between the two amounts, which both of their
 # descriptions state.
 PROPOSED, PROPOSED_KEPT = 3, 0
+# The same request on Qwen 2.5 7B (one loop run, seed 1, ac6ce50;
+# …-catalog-b1_rag-qwen-coupled-llm): one candidate, naming the two amounts
+# but as a value that fixes another, not as an order. Not borne out either;
+# the run breaks the order on the row the coupled sweep's seed 1 does.
+PROPOSED_SECOND, PROPOSED_SECOND_KEPT = 1, 0
 # Of the 5,000 rows of each seed, the rows that break the order: the same in
 # the two coupled sweeps, seed for seed.
 BROKEN_ROWS_PER_SEED = (1, 0, 1, 0, 0)
@@ -692,7 +697,9 @@ def row_structure_table() -> str:
   lines += [
       "", f"Rows that break the order, of {ROWS_PER_SEED:,}, seed by seed, in "
       f"both coupled sweeps: {per_seed}. The model proposed {PROPOSED} "
-      f"relations; the reference rows bore out {PROPOSED_KEPT}."
+      f"relations; the reference rows bore out {PROPOSED_KEPT}. "
+      f"{SECOND_MODEL}, asked the same, proposed {PROPOSED_SECOND}; the "
+      f"reference rows bore out {PROPOSED_SECOND_KEPT}."
   ]
   return "\n".join(lines)
 

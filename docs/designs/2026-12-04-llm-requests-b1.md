@@ -182,13 +182,13 @@ Drawn each on its own, the two amounts are in the wrong order on a quarter of th
 | coupled | 0.008% ± 0.011 | 0 of 1 | 0.9965 |
 | coupled, with the model's proposals | 0.008% ± 0.011 | 0 of 1 | 0.9971 |
 
-Rows that break the order, of 5,000, seed by seed, in both coupled sweeps: 1, 0, 1, 0, 0. The model proposed 3 relations; the reference rows bore out 0.
+Rows that break the order, of 5,000, seed by seed, in both coupled sweeps: 1, 0, 1, 0, 0. The model proposed 3 relations; the reference rows bore out 0. Qwen 2.5 7B, asked the same, proposed 1; the reference rows bore out 0.
 <!-- row-structure:end -->
 
 What this says about the two settings of ADR 0048:
 
 - **`generation.row_structure: coupled` is worth its cost on this table too.** The order holds, the one rank-dependent pair is kept, and the copying tests do not move (no exact or near match in any sweep). It also needs no model. Its measured price is unchanged from the taxi table: about 60 % more launch time at a million rows on the local runner, not yet measured on Dataflow, which is why ADR 0048 keeps the default at `independent` until a Dataflow launch has been evaluated.
-- **`generation.row_structure_llm: on` changed no row.** The model was shown six columns with their descriptions, two of which state the order in words. It proposed three relations, each naming the key as what fixes another column; none was the order, and the reference rows bore out none, so the plan is the coupled one and the two sweeps break the order on the same rows, seed for seed. On the taxi table the same key had proposed only what the search had already found (the row-coherent design, §3). On both tables measured its cost is one request a table and a rebuild of the stored pools when it is switched; its gain is nothing. The check on the data did its work: nothing wrong was applied.
+- **`generation.row_structure_llm: on` changed no row.** The model was shown six columns with their descriptions, two of which state the order in words. It proposed three relations, each naming the key as what fixes another column; none was the order, and the reference rows bore out none, so the plan is the coupled one and the two sweeps break the order on the same rows, seed for seed. A second model, Qwen 2.5 7B, named the right two columns and the wrong relation (the cost as what fixes the retail price, not an order between them); that was discarded too. On the taxi table the same key had proposed only what the search had already found (the row-coherent design, §3). On both tables measured its cost is one request a table and a rebuild of the stored pools when it is switched; its gain is nothing. The check on the data did its work: nothing wrong was applied.
 - **What would change that reading:** a table where the coupled draw still breaks a rule the scoreboard lists, whose columns are described. Neither public table is one.
 
 ## 9. Flags for the server
