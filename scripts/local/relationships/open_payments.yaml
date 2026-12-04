@@ -1,0 +1,43 @@
+#  Copyright 2026 The synthetic-llm-dataflow-bigquery Authors
+#
+#  Licensed under the Apache License, Version 2.0 (the "License");
+#  you may not use this file except in compliance with the License.
+#  You may obtain a copy of the License at
+#
+#      https://www.apache.org/licenses/LICENSE-2.0
+#
+#  Unless required by applicable law or agreed to in writing, software
+#  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#  See the License for the specific language governing permissions and
+#  limitations under the License.
+
+# Local stack only (scripts/local/open_data.py, dataset `payments`): never
+# shipped with the image, which is why it does not live in
+# config/relationships.
+#
+#   cards ──< transactions
+#
+#   uv run python scripts/local/run_local.py --table transactions \
+#       --source_dataset payments \
+#       --relationships scripts/local/relationships/open_payments.yaml
+
+model: open_payments
+description: cards -> transactions, synthetic card payments (IBM TabFormer)
+
+tables:
+
+  cards:
+    pk: [card_id]
+    identity: [card_id]
+    note: root, generated with num_rows rows
+
+  transactions:
+    pk: [transaction_id]
+    identity: [transaction_id]
+    fk:
+      # Widened with user_id, so every payment copies the cardholder of its
+      # card instead of drawing one (ADR 0036).
+      - cols:     [card_id, user_id]
+        ref:      cards
+        ref_cols: [card_id, user_id]

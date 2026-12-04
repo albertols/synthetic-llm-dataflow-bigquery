@@ -12,6 +12,14 @@ Measured numbers behind these releases live in [`docs/releases/`](docs/releases/
 
 - **`b2_library` can fit an `sdgx` model** ([ADR 0049](docs/adr/0049-b2-sdgx-joint-model.md); [design and measurements](docs/designs/2026-12-03-b2-sdgx-backend.md)): `generation.b2_backend: sdgx_copula | sdgx_ctgan` (a file key; default `empirical`, the rows every release has produced). The model, fitted once per worker on the reference rows, decides how the columns of a row go together; the column profiles still decide the values, so marginals, NULL rates, ranges and `similarity` are the same under every backend. Columns that rise and fall together in the source do so in what lands, and columns NULL on the same rows stay NULL together. The fit is in memory, on the CPU and seeded; when it cannot run the table is generated as before and `b2_backend_fallback` says why. Not run on Dataflow yet.
 - `config/generator.local.sdgx.example.yaml`: the local stack's config with the backend on (`uv sync … --extra library` installs `sdgx` and torch).
+- **Five more public sources for the local loop** ([ADR 0047](docs/adr/0047-local-macos-inference-and-emulators.md) D17; [`docs/LOCAL_STACK.md`](docs/LOCAL_STACK.md) §4): [`scripts/local/open_data.py`](scripts/local/open_data.py) downloads each once, without an account, into `data/open/` (never committed), and `seed_emulators.py --open NAME|all` (or `stack.sh seed --open …`) loads it beside a described landing dataset:
+  - `payments`: synthetic card payments, a card and its payments (IBM TabFormer, Apache-2.0);
+  - `claims`: synthetic Medicare claims, a beneficiary and their inpatient and outpatient claims (CMS DE-SynPUF);
+  - `mortgages`: US mortgage applications of one state and year, 100 columns (HMDA);
+  - `housing_es`: energy certificates of dwellings in Catalonia, 68 columns (Generalitat de Catalunya, ICAEN);
+  - `accidents_es`: traffic accidents in the city of Madrid and the people involved (Ayuntamiento de Madrid, CC BY 4.0).
+  Each dataset's licence and the attribution it asks for are in the registry, printed by `open_data.py list` and written to its manifest. `housing_es` and `mortgages` are records of real things: their rows stay in `data/` and the emulator. The three pairs have relationship models under `scripts/local/relationships/`.
+- `public_data.subset_under`: a seeded subset cut from any root table and closed under any set of foreign keys; `problems` and the orphan sweep take another source's keys.
 
 ### 🔧 Changed
 
@@ -28,6 +36,7 @@ Measured numbers behind these releases live in [`docs/releases/`](docs/releases/
 ### 📗 Docs
 
 - The evaluation report prompt's premise P9 (which backend a `b2_library` run used) and its dependence lever follow `generation.b2_backend`; the b2 engine README and [the 2026-11-16 assessment](docs/designs/2026-11-16-b2-library-backend-assessment.md) say what changed.
+- `docs/LOCAL_STACK.md` §7: a tour of a seeded dataset with `peek.py`, the `bq` recipe that needs no sign-in, a Python cell with anonymous credentials, and what is known about GUI clients for the BigQuery emulator.
 
 ## [v0.9.0] — 2026-12-04
 
