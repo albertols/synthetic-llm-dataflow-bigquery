@@ -24,8 +24,8 @@
 #   scripts/local/bootstrap_macos.sh --open_data  also download the open
 #                                                 datasets (card payments,
 #                                                 claims, mortgages, two
-#                                                 Spanish registers; 215 MB
-#                                                 downloaded)
+#                                                 Spanish registers; 67 MB
+#                                                 kept)
 #   scripts/local/bootstrap_macos.sh --weights --data
 #
 # Installs, with Homebrew:
