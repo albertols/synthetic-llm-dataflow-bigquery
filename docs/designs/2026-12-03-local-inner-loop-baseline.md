@@ -1,6 +1,6 @@
 # The engines' baseline on the local loop
 
-**Status:** EVIDENCE, five seeds per cell (second pass, 2026-12-03; the first pass was one run per cell). No engine code changes with this document. It records what `b1_rag` and `b2_library` score on the local inner loop before any change, as the reference the engine work that follows is measured against.
+**Status:** EVIDENCE, five seeds per cell (second pass, 2026-12-03; the first pass was one run per cell). No engine code changes with this document. It records what `b1_rag` and `b2_library` score on the local inner loop before any change, as the reference the engine work that follows is measured against. *Since 2026-12-04 three `b1_rag` defaults have moved ([ADR 0048](../adr/0048-row-coherent-sampling.md), revision): the `b1_rag` readings here are those of [`config/generator.local.independent.example.yaml`](../../config/generator.local.independent.example.yaml), which a sweep must name to reproduce them.*
 Depends on [ADR 0047](../adr/0047-local-macos-inference-and-emulators.md) D10 to D12 (the stores, the skew scenarios and the loop) and D16 (how a difference is judged) and [ADR 0041](../adr/0041-evaluation-standalone-package.md) (the evaluator whose readings these are). Commands: [`docs/LOCAL_STACK.md`](../LOCAL_STACK.md) §8. Companion: [the `b2_library` backend assessment](2026-11-16-b2-library-backend-assessment.md), which explains why `b2_library` samples with its empirical backend here.
 
 ## 1. What was run

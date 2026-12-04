@@ -1,11 +1,11 @@
 # Row-coherent sampling: the columns of a row drawn together
 
-**Status:** ACCEPTED on the local loop, opt-in ([ADR 0048](../adr/0048-row-coherent-sampling.md) owns the decision and its consequences; this document owns the evidence and the mechanism). Not yet run on Dataflow.
+**Status:** ACCEPTED on the local loop; the default since 2026-12-04 ([ADR 0048](../adr/0048-row-coherent-sampling.md) owns the decision, its revision and its consequences; this document owns the evidence and the mechanism). Not yet run on Dataflow.
 Depends on [the baseline](2026-12-03-local-inner-loop-baseline.md) (what both engines score before any change), [ADR 0025](../adr/0025-marginal-fidelity-by-construction.md) (the marginals this keeps) and [ADR 0047](../adr/0047-local-macos-inference-and-emulators.md) D12 (the loop the numbers come from). Commands: [`docs/LOCAL_STACK.md`](../LOCAL_STACK.md) §8.
 
 ## 1. Evidence
 
-Every number below is a reading of `scripts/local/loop.py` on public data: 24,000 real NYC taxi trips per scenario, 5,000 rows generated, the evaluator of [ADR 0041](../adr/0041-evaluation-standalone-package.md) run offline on what landed. *Before* is `b1_rag` at its defaults, the five-seed sweep that is the baseline of each scenario; *after* is a sweep of the same engine over the same five seeds with [`config/generator.local.coupled.example.yaml`](../../config/generator.local.coupled.example.yaml) (`row_structure: coupled`, `closed_vocabulary_unseen_mass: 0.01`, `min_value_count: 10`), judged against that baseline when it ends.
+Every number below is a reading of `scripts/local/loop.py` on public data: 24,000 real NYC taxi trips per scenario, 5,000 rows generated, the evaluator of [ADR 0041](../adr/0041-evaluation-standalone-package.md) run offline on what landed. *Before* is `b1_rag` at the defaults of the day it was measured (every column on its own; [`config/generator.local.independent.example.yaml`](../../config/generator.local.independent.example.yaml) since those defaults moved), the five-seed sweep that is the baseline of each scenario; *after* is a sweep of the same engine over the same five seeds with [`config/generator.local.coupled.example.yaml`](../../config/generator.local.coupled.example.yaml) (`row_structure: coupled`, `closed_vocabulary_unseen_mass: 0.01`, `min_value_count: 10`), judged against that baseline when it ends.
 
 ```bash
 uv run python scripts/local/loop.py sweep --table trips --source_dataset nyc_taxi --num_rows 5000 --seeds 5 \

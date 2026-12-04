@@ -28,6 +28,8 @@ hits, all 21 inside a single two-minute window in one process.
 from __future__ import annotations
 
 import pytest
+from sdfb_core.config.model import DEFAULT_CONFIG
+from sdfb_core.config.salt import pool_store_model_key
 from sdfb_core.contracts import TableSchema
 from sdfb_core.engines.b1_rag.engine import B1RagEngine, clear_free_text_pool_cache
 from sdfb_core.engines.base import GenerationContext
@@ -103,7 +105,9 @@ class _CountingClient:
 def _stored(column: str, **kw) -> FreeTextPool:
   return FreeTextPool(
       reference_digest=kw.pop("digest", _DIGEST),
-      model_uri=kw.pop("model", _MODEL),
+      # Under the key a context at the defaults reads: the model, and the
+      # suffix of the defaults that have moved.
+      model_uri=kw.pop("model", pool_store_model_key(_MODEL, DEFAULT_CONFIG)),
       column=column,
       target=kw.pop("target", 8),
       values=kw.pop("values", tuple(f"{column}-stored-{i}" for i in range(8))),

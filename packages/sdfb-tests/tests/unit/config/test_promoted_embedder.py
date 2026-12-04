@@ -33,6 +33,7 @@ from sdfb_core.engines.b1_rag import engine as b1e
 from sdfb_core.engines.base import GenerationContext
 from sdfb_core.rag import embedding
 from sdfb_core.rag.embedding import HashingEmbedder, embedder_identity
+from sdfb_tests.config_parity import masters_config
 
 _URI = "gs://b/models/embedders/bge/v1/"
 
@@ -80,7 +81,7 @@ def test_auto_device_threshold_is_a_parameter():
 
 def test_chunk_key_salt():
   cfg = _cfg(bge_max_length=256)
-  assert salted("v1", settings_salt(DEFAULT_CONFIG, "rag_chunks")) == "v1"
+  assert salted("v1", settings_salt(masters_config(), "rag_chunks")) == "v1"
   assert salted("v1", settings_salt(cfg, "rag_chunks")).startswith("v1+cfg.")
 
 
@@ -140,11 +141,26 @@ def test_population_dofn_gets_the_config_values():
   assert dofn.min_free_vram == 1234
 
 
-def test_launcher_version_is_unsalted_at_defaults():
+def test_launcher_version_is_unsalted_at_the_values_chunks_were_built_under():
   from sdfb_beam.cli.run_pipeline import resolve_embedder_identity
 
-  args = argparse.Namespace(embedder_uri=_URI)
+  args = argparse.Namespace(
+      embedder_uri=_URI,
+      config_resolution=types.SimpleNamespace(config=masters_config()))
   assert resolve_embedder_identity(args) == embedder_identity(_URI)
+
+
+def test_launcher_version_at_the_defaults_carries_their_suffix():
+  from sdfb_beam.cli.run_pipeline import resolve_embedder_identity
+
+  embedder_id, version = embedder_identity(_URI)
+  args = argparse.Namespace(embedder_uri=_URI)
+  assert resolve_embedder_identity(args) == (embedder_id,
+                                             salted(
+                                                 version,
+                                                 settings_salt(
+                                                     DEFAULT_CONFIG,
+                                                     "rag_chunks")))
 
 
 def test_launcher_version_is_salted_for_a_chunk_shaping_value():

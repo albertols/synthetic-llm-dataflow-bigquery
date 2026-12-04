@@ -524,6 +524,15 @@ defaults finds the original rows. For §6d this means two arms that differ in
 a pool-shaping value no longer mask each other; two arms at the same values
 still share their pools.
 
+**So does a default that moved.** The rows a store holds were built under
+the default of their day. When a release moves the default of a shaping key,
+its first launch is cold on the stores that key shapes, and a `config_uri`
+file that sets the old value finds the old rows
+([ADR 0043](adr/0043-generator-config.md), revision of 2026-12-04). The
+first such move is `free_text.closed_vocabulary_unseen_mass`
+([ADR 0048](adr/0048-row-coherent-sampling.md), revision): `freetext_pools`,
+`rag_chunks` and `fk_fanout_stats` are rebuilt once.
+
 **The chained evaluation follows the file through the generation record.**
 When `validation_runs` has the [ADR 0044](adr/0044-generation-record.md)
 columns, every row carries the launch's resolved config, and the chained
@@ -2445,6 +2454,20 @@ Store / pool lifecycle:
 | `freetext_pool_source_filter size=` (+ `_absent`/`_error`) | the column's FULL source domain is in the pool rejection set (ADR 0023); absent/error = sample-only rejection — check copy_fraction post-run |
 | `pool_taint_rebuild` (WARNING, launcher) | warm pools overlapped the live source → deleted + rebuilt clean (expected ONCE per tainted pre-ADR-0023 digest) |
 | `pool_taint_check_error` / `pool_taint_delete_error` | preflight could not verify/clear — warm pools kept, verify copy_fraction post-run |
+
+Row structure (`b1_rag`, on by default since 2026-12-04; [ADR 0048](adr/0048-row-coherent-sampling.md)):
+
+| Milestone | Reads as |
+|---|---|
+| `row_structure_plan table= mode= fitted= seconds= …` | one per table in `setup()`: `mode=coupled fitted=True` with the latents, NULL groups and derived columns the plan holds; `fitted=False` when the table has fewer than two drawable columns; `mode=independent` when a config file set it back |
+| `categorical_value_floor column= kept= dropped= min_count= source=` | the value floor (`generation.min_value_count`, default 10) dropped `dropped` categories fewer than `min_count` source rows share; `source=store` asked the source table, `source=sample` had only the reference sample and drops what it holds once |
+| `numeric_value_floor column= ties= softened= min_count= source=` | the same floor on a non-integer number: `softened` repeated amounts are moved a step off themselves |
+| `value_floor_skipped column= categories= min_count=` (WARNING) | the floor would have emptied the column (a table of a dozen rows): it keeps what it has |
+| `closed_vocabulary column= distinct= rows=` | a string column above the distinct ceiling kept categorical because the sample has stopped showing new values (`free_text.closed_vocabulary_unseen_mass`, default 0.01). A repeated identifier in a small table qualifies and is then drawn from source values: declare its key in the relationship model or route it (`route: "llm"`) |
+
+The way back for any of the three is a `config_uri` file
+(`generation.row_structure: independent`, `generation.min_value_count: 0`,
+`free_text.closed_vocabulary_unseen_mass: null`), never `sdfb_env.yaml`.
 
 Stats / DDL / build provenance:
 

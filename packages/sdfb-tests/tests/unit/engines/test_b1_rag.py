@@ -26,8 +26,8 @@ Covers the spine pieces that the shared contract suite does not:
 All run on the laptop with a deterministic injected/ default embedder — no
 model download, no GPU, no GCP.
 
-Design: docs/DESIGN.md §4 Relational generation
-(ADR 0036, 0037).
+Design: docs/DESIGN.md §4 Relational generation; §5 Fidelity
+(ADR 0036, 0037, 0048).
 """
 
 # Test module: pytest fixtures and white-box access are intentional.
@@ -43,6 +43,7 @@ from typing import ClassVar
 
 import pytest
 from sdfb_beam.handlers.fake_client import FakeModelClient
+from sdfb_core.config.model import GeneratorConfig
 from sdfb_core.contracts import GeneratedRecord, TableSchema
 from sdfb_core.engines import GenerationConfig, GenerationContext, get_engine
 from sdfb_core.engines.b1_rag import B1RagEngine, ColumnKind, HashingEmbedder
@@ -609,6 +610,13 @@ def _shared_key_ctx():
       reference_rows=rows,
       reference_digest="fb-digest",
       pipeline_run_id="b1-fb",
+      # Every comment is on four rows, so the closed-vocabulary rule (on by
+      # default, ADR 0048) would keep the column categorical; these tests
+      # are about the pool of a column that stays free text.
+      generator_config=GeneratorConfig.model_validate(
+          {"free_text": {
+              "closed_vocabulary_unseen_mass": None
+          }}),
   )
 
 

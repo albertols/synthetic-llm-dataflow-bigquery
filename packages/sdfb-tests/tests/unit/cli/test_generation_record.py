@@ -35,6 +35,8 @@ from sdfb_beam.cli import run_pipeline as rp
 from sdfb_beam.io.local_sinks import WriteToJsonLines
 from sdfb_beam.pipeline import PipelineConfig, TableSpec
 from sdfb_core.config.defaults import defaults_digest
+from sdfb_core.config.model import DEFAULT_CONFIG
+from sdfb_core.config.salt import pool_store_model_key
 from sdfb_core.contracts.relationships import RelationshipRegistry
 from sdfb_core.record import RECORD_COLUMNS, SCHEMA_PATH, config_digest
 from sdfb_core.validation import Thresholds
@@ -163,8 +165,9 @@ def test_a_launch_writes_every_record_column_and_its_values_replay(
   }
   assert snapshot["beam"]["runner"] == "DirectRunner"
   assert snapshot["batch"] is None
-  assert snapshot["derived"]["cache_keys"]["freetext_pools"] == (
-      "gs://b/synthetic/models/m/v1/")
+  assert snapshot["derived"]["cache_keys"][
+      "freetext_pools"] == pool_store_model_key("gs://b/synthetic/models/m/v1/",
+                                                DEFAULT_CONFIG)
   # A null vllm_dtype replays as null; the dtype the launch ran is derived.
   assert snapshot["values"]["serving"]["vllm_dtype"] is None
   assert snapshot["derived"]["serving.vllm_dtype"] == "bfloat16"

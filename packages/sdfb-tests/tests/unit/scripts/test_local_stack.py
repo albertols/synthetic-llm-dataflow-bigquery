@@ -55,8 +55,12 @@ from google.cloud import bigquery, storage
 from google.cloud.bigquery import retry as bq_retry
 from sdfb_beam.cli import run_pipeline as launcher
 from sdfb_beam.handlers.vllm_local_client import SERVER_BIN_ENV
+from sdfb_core.config.catalogue import CACHES
+from sdfb_core.config.model import value_of
 from sdfb_core.config.resolve import parse_config_text, resolve
+from sdfb_core.config.salt import settings_salt
 from sdfb_core.contracts.relationships import parse_relationship_model
+from sdfb_tests.config_parity import MASTERS_VALUES
 
 _REPO = Path(__file__).resolve().parents[5]
 _LOCAL = _REPO / "scripts" / "local"
@@ -569,7 +573,8 @@ def test_compose_pins_its_images_and_binds_loopback_only():
 @pytest.mark.parametrize("name", [
     "config/generator.local.example.yaml",
     "config/generator.local.fixtures.example.yaml",
-    "config/generator.local.coupled.example.yaml"
+    "config/generator.local.coupled.example.yaml",
+    "config/generator.local.independent.example.yaml"
 ])
 def test_local_example_configs_pin_the_environment_not_the_run(name):
   """A key in the file wins over its flag, so a file must not pin what a
@@ -624,6 +629,23 @@ def test_the_coupled_config_is_the_local_one_plus_the_row_structure_keys():
       "min_value_count": 10
   }
   assert coupled["free_text"] == {"closed_vocabulary_unseen_mass": 0.01}
+
+
+def test_the_independent_config_sets_the_three_keys_as_they_were():
+  """The "before" of every comparison with the defaults: master's value for
+    each default that moved, so the caches stored before the move are found
+    again (no cache key takes a suffix)."""
+  name = "config/generator.local.independent.example.yaml"
+  values = parse_config_text((_REPO / name).read_text(), source=name)
+  plain = parse_config_text(
+      (_REPO / "config/generator.local.example.yaml").read_text(),
+      source="plain")
+  assert values["io"] == plain["io"]
+  config = resolve({"run_id": "r"}, values).config
+  assert {
+      dotted: value_of(config, dotted) for dotted in MASTERS_VALUES
+  } == MASTERS_VALUES
+  assert {settings_salt(config, cache) for cache in CACHES} == {""}
 
 
 def test_a_flag_after_the_separator_overrides_the_launcher_defaults():

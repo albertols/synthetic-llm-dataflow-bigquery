@@ -822,7 +822,8 @@ def resolve_embedder_identity(args: argparse.Namespace) -> tuple[str, str]:
   """`embedder_identity` with the version salted by the chunk-shaping config.
 
   Salted ONCE here, so the population branch and the engine's store read see
-  the same `embedder_version`; empty salt (the defaults) leaves it unchanged.
+  the same `embedder_version`; an empty salt (the values the stored chunks
+  were built under) leaves it unchanged.
   """
   embedder_id, version = embedder_identity(args.embedder_uri)
   return embedder_id, salted(version,
@@ -837,7 +838,8 @@ def launch_cache_keys(args: argparse.Namespace,
   """The value of each store's salted key column for this launch (ADR 0044):
     `freetext_pools.model_uri`, `rag_chunks.embedder_version`,
     `source_table_stats.profiler_version`, `fk_fanout_stats.model_sha`.
-    Unchanged from master at the default settings (ADR 0043)."""
+    Unchanged from master at the settings master's rows were built under,
+    which a default that moved has left (ADR 0043, revised 2026-12-04)."""
   config = config_of(args)
   _, embedder_version = resolve_embedder_identity(args)
   sha = (registry or RelationshipRegistry()).sha12()

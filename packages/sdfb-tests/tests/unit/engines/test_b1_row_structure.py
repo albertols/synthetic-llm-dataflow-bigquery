@@ -67,6 +67,11 @@ def _config(text: str = ""):
 
 COUPLED = "generation:\n  row_structure: coupled\n"
 CLOSED = "free_text:\n  closed_vocabulary_unseen_mass: 0.01\n"
+# What the three keys were before they became the defaults (2026-12-04), for
+# the tests whose subject is what a key changes.
+INDEPENDENT = "generation:\n  row_structure: independent\n"
+OPEN = "free_text:\n  closed_vocabulary_unseen_mass: null\n"
+NO_FLOOR = "generation:\n  min_value_count: 0\n"
 
 
 @pytest.fixture(scope="module")
@@ -171,7 +176,7 @@ def _rows(engine, n=3_000, seed=5) -> list[dict]:
 
 @pytest.fixture(scope="module")
 def independent(schema, reference):
-  return _rows(_engine(schema, reference))
+  return _rows(_engine(schema, reference, INDEPENDENT))
 
 
 @pytest.fixture(scope="module")
@@ -211,13 +216,20 @@ def _ks(left, right) -> float:
 
 
 # ---------------------------------------------------------------------------
-# the default is every release before the key
+# independent is every release before the key; the default is coupled
 # ---------------------------------------------------------------------------
-def test_the_default_fits_no_plan(schema, reference):
-  engine = _engine(schema, reference)
+def test_independent_fits_no_plan(schema, reference):
+  engine = _engine(schema, reference, INDEPENDENT)
   assert engine._row_plan is None
-  assert _config().generation.row_structure == "independent"
-  assert _config().free_text.closed_vocabulary_unseen_mass is None
+
+
+def test_the_default_draws_the_columns_of_a_row_together(schema, reference):
+  config = _config()
+  assert config.generation.row_structure == "coupled"
+  assert config.generation.row_structure_llm == "off"
+  assert config.generation.min_value_count == 10
+  assert config.free_text.closed_vocabulary_unseen_mass == 0.01
+  assert _engine(schema, reference)._row_plan is not None
 
 
 def test_each_column_on_its_own_breaks_the_rules_of_the_row(independent):
@@ -323,9 +335,9 @@ def test_teardown_drops_the_plan(schema, reference):
 # closed code lists
 # ---------------------------------------------------------------------------
 def test_a_saturated_code_list_stays_categorical_when_asked(schema, reference):
-  default = profile_columns(schema, reference, config=_config())
+  default = profile_columns(schema, reference, config=_config(OPEN))
   closed = profile_columns(schema, reference, config=_config(CLOSED))
-  # Above 50 distinct values the default sends the list to the shape route.
+  # Above 50 distinct values the list goes to the shape route with the key off.
   assert default["zone"].kind is ColumnKind.FREE_TEXT
   assert closed["zone"].kind is ColumnKind.CATEGORICAL
   assert set(closed["zone"].categories) <= {r["zone"] for r in reference}
@@ -576,7 +588,7 @@ def _floored(schema, rows, config_text, store=None, n=20_000):
 
 def test_without_the_floor_a_rare_value_comes_back_as_it_is(
     rare_schema, rare_rows):
-  rows = _floored(rare_schema, rare_rows, "")
+  rows = _floored(rare_schema, rare_rows, NO_FLOOR)
   assert {"once", "thrice"} <= {r["branch"] for r in rows}
   assert any(r["fee"] == Decimal("777.77") for r in rows)
 

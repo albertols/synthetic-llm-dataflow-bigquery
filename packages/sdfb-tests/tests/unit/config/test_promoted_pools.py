@@ -35,6 +35,7 @@ from sdfb_core.engines.b1_rag import engine as b1e
 from sdfb_core.engines.base import GenerationContext
 from sdfb_core.pools import FreeTextPool, InMemoryFreeTextPoolStore
 from sdfb_core.rag.embedding import HashingEmbedder
+from sdfb_tests.config_parity import masters_config
 
 _URI = "gs://b/m/v1/"
 _DIGEST = "digest-promoted-pools"
@@ -48,8 +49,9 @@ def test_module_constants_are_gone():
     assert not hasattr(b1e, name), name
 
 
-def test_pool_key_is_unchanged_at_defaults():
-  assert pool_store_model_key("gs://b/m/v1/", DEFAULT_CONFIG) == "gs://b/m/v1/"
+def test_pool_key_is_unchanged_at_the_values_the_pools_were_built_under():
+  assert pool_store_model_key("gs://b/m/v1/",
+                              masters_config()) == "gs://b/m/v1/"
 
 
 def test_pool_key_changes_when_the_ladder_does():
@@ -109,7 +111,11 @@ def _cfg(section: str, **kw) -> GeneratorConfig:
 _LADDER = _cfg("free_text", pool_values_per_call=16)
 # (config, the model_uri every pool-store call must carry)
 _KEYS = [
-    pytest.param(DEFAULT_CONFIG, _URI, id="defaults"),
+    pytest.param(masters_config(), _URI, id="built-under"),
+    pytest.param(
+        DEFAULT_CONFIG,
+        pool_store_model_key(_URI, DEFAULT_CONFIG),
+        id="defaults"),
     pytest.param(
         _LADDER, pool_store_model_key(_URI, _LADDER), id="changed-ladder"),
 ]
