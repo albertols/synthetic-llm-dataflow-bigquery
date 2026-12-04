@@ -25,7 +25,7 @@ Measured numbers behind these releases live in [`docs/releases/`](docs/releases/
   - `mortgages`: US mortgage applications of one state and year, 100 columns (HMDA);
   - `housing_es`: energy certificates of dwellings in Catalonia, 68 columns (Generalitat de Catalunya, ICAEN);
   - `accidents_es`: traffic accidents in the city of Madrid and the people involved (Ayuntamiento de Madrid, CC BY 4.0).
-  Each dataset's licence and the attribution it asks for are in the registry, printed by `open_data.py list` and written to its manifest. `housing_es` and `mortgages` are records of real things: their rows stay in `data/` and the emulator. The three pairs have relationship models under `scripts/local/relationships/`.
+  Each dataset's licence and the attribution it asks for are in the registry, printed by `open_data.py list` and written to its manifest. `housing_es` and `mortgages` are records of real things: their rows stay in `data/` and the emulator. The three pairs have relationship models under `scripts/local/relationships/`. What each table is made of and a five-seed baseline per dataset: [`docs/designs/2026-12-04-open-data-for-the-loop.md`](docs/designs/2026-12-04-open-data-for-the-loop.md) (figures from [`scripts/doc/make_open_data_figures.py`](scripts/doc/make_open_data_figures.py)).
 - `public_data.subset_under`: a seeded subset cut from any root table and closed under any set of foreign keys; `problems` and the orphan sweep take another source's keys.
 
 ### 🔧 Changed
