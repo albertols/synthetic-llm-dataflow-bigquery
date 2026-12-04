@@ -320,6 +320,24 @@ settings:
       url: https://docs.vllm.ai/en/stable/design/prefix_caching/
     shapes_cache:
     - freetext_pools
+  free_text.pool_max_sequences:
+    label: Sequences in flight (max)
+    group: Pool ladder
+    purpose: The most completions the pool ladders may have on the model server at once. Set, a round asks
+      for what the pool still misses at the yield seen so far, not for a fixed count.
+    up: A pool fills in one or two round trips; more of the KV cache is held while it does.
+    down: Smaller rounds and more round trips; below the ladders running at once times the parallel
+      choices, it narrows them too.
+    unit: sequences
+    tip: Set it in a config file (--config_uri), from the KV-cache peak the server reports under load
+      (vllm:kv_cache_usage_perc; scripts/local/pool_ladder.py prints it per setting). A ladder's share is
+      this number over the ladders running at once.
+    null_means: 'off: every round asks pool_parallel_choices lists'
+    formula: n_r = \min\left(c,\ \max\left(n,\ \left\lceil 1.1\,\frac{T - |P|}{v\,\hat{y}} \right\rceil\right)\right)
+    adrs:
+    - '0050'
+    shapes_cache:
+    - freetext_pools
   free_text.pool_stagnation_window:
     label: Stagnation window
     group: Pool ladder
@@ -749,6 +767,24 @@ settings:
     down: Less VRAM for KV; 8,192 already dwarfs the synthesis prompts.
     unit: tokens
     null_means: no cap — the checkpoint's native context (the T4 needs a cap)
+  serving.vllm_server_args:
+    label: vLLM server flags
+    group: LLM
+    purpose: Flags added to the vLLM server's command line, written flag or flag=value without the leading
+      dashes and separated by spaces.
+    up: 'Set: language-model-only serves a multimodal checkpoint for text alone; gpu-memory-utilization=0.92
+      pins the share of the card instead of deriving it.'
+    down: 'Empty (default): the command the client builds, with the memory share derived from the free
+      VRAM and capped at 0.85.'
+    tip: Set it in a config file (--config_uri). The model, host, port, dtype and context length have keys
+      or belong to the client, and are refused here. A flag the server does not know stops it at start;
+      the worker log carries its message.
+    adrs:
+    - '0050'
+    refs:
+    - kind: doc
+      label: vLLM serve arguments
+      url: https://docs.vllm.ai/en/stable/cli/serve/
   serving.autoscaling:
     label: Autoscaling
     group: Fleet

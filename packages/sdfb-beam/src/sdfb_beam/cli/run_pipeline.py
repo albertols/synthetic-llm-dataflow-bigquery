@@ -81,7 +81,12 @@ from apache_beam.options.pipeline_options import (
 from google.cloud import bigquery
 from sdfb_core.codegen import derive_bq_load_schema
 from sdfb_core.config.defaults import defaults_digest
-from sdfb_core.config.model import DEFAULT_CONFIG, GeneratorConfig, value_of
+from sdfb_core.config.model import (
+    DEFAULT_CONFIG,
+    GeneratorConfig,
+    server_flags,
+    value_of,
+)
 from sdfb_core.config.resolve import (
     PROVENANCE_FILE,
     PROVENANCE_FLAG,
@@ -1188,12 +1193,16 @@ def build_model_client(
     vllm_dtype: str = "auto",
     vllm_max_model_len: str = "8192",
     cross_process: bool = False,
+    vllm_server_args: str = "",
 ) -> ModelClient:
   """Lazy factory — avoids importing vLLM on machines that don't have it.
 
     ``cross_process`` (ADR 0034) tells the vLLM client that sibling SDK
     PROCESSES on the worker will race it for the one GPU — see
-    `resolve_cross_process`."""
+    `resolve_cross_process`. ``vllm_server_args`` (ADR 0050,
+    `serving.vllm_server_args`) are more flags for the server's command
+    line; one that pins `gpu-memory-utilization` replaces the share the
+    client derives from the free VRAM."""
   if client_type == "fake":
     from sdfb_beam.handlers.fake_client import FakeModelClient
     # Empty pool — caller is expected to override for any real smoke test.
@@ -1214,6 +1223,7 @@ def build_model_client(
         raise ValueError(f"vllm_max_model_len must be a positive integer or "
                          f"empty, got {vllm_max_model_len!r}")
       kwargs["max-model-len"] = max_len
+    kwargs.update(server_flags(vllm_server_args))
     return VLLMModelClient(
         model_uri=model_uri,
         vllm_server_kwargs=kwargs,
@@ -1224,7 +1234,9 @@ def build_model_client(
     # ADR 0047: the production client over a local Apple Silicon server.
     # No dtype flag: the local server runs the checkpoint's own precision.
     return VLLMLocalModelClient(
-        model_uri=model_uri, max_model_len=str(vllm_max_model_len).strip())
+        model_uri=model_uri,
+        max_model_len=str(vllm_max_model_len).strip(),
+        server_flags=server_flags(vllm_server_args))
   raise ValueError(f"Unknown client_type: {client_type}")
 
 
@@ -4472,6 +4484,7 @@ def _run_one_table(
       vllm_dtype=args.vllm_dtype,
       vllm_max_model_len=args.vllm_max_model_len,
       cross_process=cross_process,
+      vllm_server_args=config_of(args).serving.vllm_server_args,
   )
   # pylint: disable-next=protected-access
   args._write_status_reason = status_reason_supported(
@@ -4772,6 +4785,7 @@ def _run_relational_job(
       vllm_dtype=args.vllm_dtype,
       vllm_max_model_len=args.vllm_max_model_len,
       cross_process=cross_process,
+      vllm_server_args=config_of(args).serving.vllm_server_args,
   )
   # ADR 0036: a grandchild's derived row count depends on its parent's
   # RESOLVED count (itself possibly derived), not the launch's flat

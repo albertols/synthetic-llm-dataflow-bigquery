@@ -48,6 +48,7 @@ import os
 import shutil
 import subprocess
 import sys
+from collections.abc import Mapping
 
 from sdfb_beam.handlers.vllm_client import (DEFAULT_PORT,
                                             DEFAULT_STARTUP_TIMEOUT_S,
@@ -80,6 +81,7 @@ class VLLMLocalModelClient(VLLMModelClient):
       port: int = DEFAULT_PORT,
       host: str = "127.0.0.1",
       startup_timeout_s: float = DEFAULT_STARTUP_TIMEOUT_S,
+      server_flags: Mapping[str, str | bool] | None = None,
   ) -> None:
     """Configure the client; nothing starts until the first generation.
 
@@ -93,6 +95,8 @@ class VLLMLocalModelClient(VLLMModelClient):
             gpu_memory_utilization: share of unified memory for the server.
             port / host: where the server listens.
             startup_timeout_s: readiness-poll budget.
+            server_flags: more flags for the server's command line
+                (`serving.vllm_server_args`), which win over the two above.
         """
     if model_uri.startswith("gs://"):
       raise ValueError(
@@ -105,6 +109,7 @@ class VLLMLocalModelClient(VLLMModelClient):
         raise ValueError("vllm_max_model_len must be a positive integer or "
                          f"empty, got {max_model_len!r}")
       server_kwargs["max-model-len"] = max_model_len
+    server_kwargs.update(server_flags or {})
     super().__init__(
         model_uri=model_uri,
         vllm_server_kwargs=server_kwargs,
@@ -134,7 +139,8 @@ class VLLMLocalModelClient(VLLMModelClient):
         str(self.port),
     ]
     for key, value in self.vllm_server_kwargs.items():
-      cmd.extend([f"--{key}", str(value)])
+      # True is a flag that takes no value, as in the production client.
+      cmd.extend([f"--{key}"] if value is True else [f"--{key}", str(value)])
     return cmd
 
   def _spawn_server(self) -> None:
