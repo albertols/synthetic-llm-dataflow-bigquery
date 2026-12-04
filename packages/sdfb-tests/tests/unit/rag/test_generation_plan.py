@@ -31,6 +31,8 @@ from __future__ import annotations
 import json
 
 import pytest
+from sdfb_core.config.model import DEFAULT_CONFIG
+from sdfb_core.config.salt import pool_store_model_key
 from sdfb_core.contracts import TableSchema
 from sdfb_core.engines import get_engine
 from sdfb_core.engines.b1_rag import engine as engine_mod
@@ -191,7 +193,7 @@ def test_pool_sources_distinguish_store_hits_from_fresh_builds(monkeypatch):
   store = InMemoryFreeTextPoolStore([
       FreeTextPool(
           reference_digest=_DIGEST,
-          model_uri=_MODEL,
+          model_uri=pool_store_model_key(_MODEL, DEFAULT_CONFIG),
           column="notes",
           target=40,
           values=tuple(f"stored-{i}" for i in range(40)),

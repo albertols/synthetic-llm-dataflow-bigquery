@@ -14,8 +14,11 @@
 
 # Generator config for the local stack with ROW-COHERENT sampling on
 # (ADR 0048): generator.local.example.yaml plus the keys that make b1_rag
-# draw the columns of a row together. None of them has a flag, which is why
-# they need a file:
+# draw the columns of a row together. They are the defaults since
+# 2026-12-04; this file still pins them, so a measured command that names it
+# means what it meant, whatever the defaults become. Their old values are in
+# generator.local.independent.example.yaml.
+#
 #
 #   uv run python scripts/local/loop.py run --table trips \
 #       --source_dataset nyc_taxi --config config/generator.local.coupled.example.yaml

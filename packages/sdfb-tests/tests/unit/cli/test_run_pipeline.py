@@ -43,6 +43,7 @@ from sdfb_beam.cli.run_pipeline import (
 )
 from sdfb_core.codegen import derive_bq_load_schema
 from sdfb_core.config.model import DEFAULT_CONFIG
+from sdfb_core.config.salt import pool_store_model_key
 from sdfb_core.contracts import TableSchema
 
 
@@ -606,7 +607,7 @@ def test_warm_pools_tainted_deletes_and_rebuilds():
   store = _PreflightPoolStore([_preflight_pool("c", ("real-1", "nov-2"))])
   assert warm_pools_trusted(
       store, _PreflightValueStore(), "d", "m", config=DEFAULT_CONFIG) is False
-  assert store.deleted == [("d", "m")]
+  assert store.deleted == [("d", pool_store_model_key("m", DEFAULT_CONFIG))]
 
 
 def test_warm_pools_overlap_check_error_keeps_warm_path():

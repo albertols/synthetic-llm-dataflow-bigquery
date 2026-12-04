@@ -50,9 +50,24 @@ UNSUFFIXED_AT = {
 }
 
 
-def _config(dotted: str, value: object) -> GeneratorConfig:
-  section, key = dotted.split(".")
-  return GeneratorConfig.model_validate({section: {key: value}})
+def _old(**values: object) -> GeneratorConfig:
+  """Every moved default back at the value its caches were built under
+    (every key of this config is unsuffixed), then `values`, given as
+    `section__key=value`."""
+  nested: dict[str, dict[str, object]] = {}
+  for dotted, value in salt.BUILT_UNDER.items():
+    section, key = dotted.split(".")
+    nested.setdefault(section, {})[key] = value
+  for name, value in values.items():
+    section, key = name.split("__")
+    nested.setdefault(section, {})[key] = value
+  return GeneratorConfig.model_validate(nested)
+
+
+def test_the_values_the_caches_were_built_under_leave_every_key_unchanged():
+  for cache in CACHES:
+    assert settings_salt(_old(), cache) == ""
+  assert salted("v1", "") == "v1"
 
 
 def test_the_values_the_unsuffixed_keys_were_built_under_never_move():
@@ -72,40 +87,35 @@ def test_a_moved_default_takes_a_suffix_and_the_old_value_none(monkeypatch):
   """What `BUILT_UNDER` is for, on a key whose default has not moved: say
     its caches were built under another value, and the default is the one
     that takes a suffix."""
-  moved = "rag.rag_top_k"
-  monkeypatch.setitem(salt.BUILT_UNDER, moved, 4)
-  assert len(settings_salt(DEFAULT_CONFIG, "freetext_pools")) == 12
-  assert settings_salt(_config(moved, 4), "freetext_pools") == ""
+  monkeypatch.setitem(salt.BUILT_UNDER, "rag.rag_top_k", 4)
+  assert len(settings_salt(_old(rag__rag_top_k=8), "freetext_pools")) == 12
+  assert settings_salt(_old(), "freetext_pools") == ""
 
 
 def test_a_value_the_caches_were_built_under_can_be_none(monkeypatch):
   """Looked up by membership: an old value of None ("off") is a value, not
     a missing entry that falls back to the default."""
-  moved = "rag.rag_top_k"
-  monkeypatch.setitem(salt.BUILT_UNDER, moved, None)
-  assert built_under(moved) is None
-  assert len(settings_salt(DEFAULT_CONFIG, "freetext_pools")) == 12
+  monkeypatch.setitem(salt.BUILT_UNDER, "rag.rag_top_k", None)
+  assert built_under("rag.rag_top_k") is None
 
 
-def test_a_suffix_does_not_depend_on_what_the_default_is_now(monkeypatch):
-  """Rows stored under a value keep their key when that value becomes the
-    default: the suffix is computed from the value, never from the default."""
-  moved, value = "free_text.closed_vocabulary_unseen_mass", 0.01
-  before = settings_salt(_config(moved, value), "freetext_pools")
-  monkeypatch.setitem(salt.BUILT_UNDER, moved, None)
-  assert settings_salt(_config(moved, value), "freetext_pools") == before
-  assert len(before) == 12
+def test_rows_stored_under_a_value_are_found_when_it_becomes_the_default():
+  """The suffix is computed from the value, never from the default: the
+    pools a file with `closed_vocabulary_unseen_mass: 0.01` built while the
+    default was off carry this suffix, and so does the default now."""
+  assert settings_salt(DEFAULT_CONFIG, "freetext_pools") == "1cb5a6fa015c"
+  assert settings_salt(
+      _old(free_text__closed_vocabulary_unseen_mass=0.01),
+      "freetext_pools") == "1cb5a6fa015c"
 
 
 @pytest.mark.parametrize("cache", CACHES)
-def test_defaults_leave_every_cache_key_unchanged(cache):
-  """True of a cache while no default that shapes it has moved."""
+def test_the_defaults_suffix_the_caches_a_moved_default_shapes(cache):
   moved = set(salt.BUILT_UNDER) & set(load_catalogue().caches_shaped_by[cache])
   assert bool(settings_salt(DEFAULT_CONFIG, cache)) == bool(moved)
-  assert salted("v1", "") == "v1"
 
 
-def test_a_file_restating_a_default_is_still_unsalted():
+def test_a_file_restating_a_default_changes_no_key():
   cfg = GeneratorConfig.model_validate({
       "rag": {
           "rag_top_k": 8
@@ -114,11 +124,12 @@ def test_a_file_restating_a_default_is_still_unsalted():
           "pool_stagnation_min_novel": 4
       }
   })
-  assert settings_salt(cfg, "freetext_pools") == ""
+  for cache in CACHES:
+    assert settings_salt(cfg, cache) == settings_salt(DEFAULT_CONFIG, cache)
 
 
 def test_a_changed_value_salts_only_the_caches_it_shapes():
-  cfg = GeneratorConfig.model_validate({"rag": {"bge_max_length": 256}})
+  cfg = _old(rag__bge_max_length=256)
   assert len(settings_salt(cfg, "rag_chunks")) == 12
   assert settings_salt(cfg, "freetext_pools") == ""
   assert settings_salt(cfg, "source_stats") == ""

@@ -20,13 +20,14 @@ Design: docs/DESIGN.md §7 Validation and the dead-letter queue
 from __future__ import annotations
 
 from sdfb_beam.cli import run_pipeline as rp
-from sdfb_core.config.salt import salted, settings_salt
+from sdfb_core.config.model import DEFAULT_CONFIG
+from sdfb_core.config.salt import (pool_store_model_key, salted, settings_salt)
 from sdfb_core.contracts.relationships import RelationshipRegistry
 from sdfb_core.engines.b1_rag.engine import B1RagEngine
 from sdfb_core.engines.base import GenerationContext
 from sdfb_core.rag.embedding import embedder_identity
 from sdfb_core.stats.source_stats import PROFILER_VERSION
-from sdfb_tests.config_parity import ARGV_BASE
+from sdfb_tests.config_parity import (ARGV_BASE, masters_config, masters_file)
 from sdfb_tests.fixtures import load_ddl
 
 _MODEL = "gs://b/synthetic/models/m/v1/"
@@ -42,19 +43,39 @@ def _args(tmp_path, file_text: str | None = None):
   return args
 
 
-def test_defaults_are_the_unsalted_keys(tmp_path):
-  keys = rp.launch_cache_keys(_args(tmp_path), RelationshipRegistry())
-  assert keys == {
+def _unsalted() -> dict[str, str]:
+  return {
       "freetext_pools": _MODEL,
       "rag_chunks": embedder_identity("")[1],
       "source_stats": PROFILER_VERSION,
       "fk_fanout_stats": RelationshipRegistry().sha12(),
   }
+
+
+def test_the_values_the_caches_were_built_under_are_the_unsalted_keys(tmp_path):
+  """A file that sets every moved default back finds the rows stored
+    before the default moved."""
+  keys = rp.launch_cache_keys(
+      _args(tmp_path, masters_file()), RelationshipRegistry())
+  assert keys == _unsalted()
   assert tuple(keys) == rp.CACHES
 
 
+def test_the_defaults_salt_the_caches_a_moved_default_shapes(tmp_path):
+  keys = rp.launch_cache_keys(_args(tmp_path), RelationshipRegistry())
+  assert keys == {
+      cache: salted(key, settings_salt(DEFAULT_CONFIG, cache))
+      for cache, key in _unsalted().items()
+  }
+  assert keys["source_stats"] == PROFILER_VERSION
+  assert keys["freetext_pools"] != _MODEL
+
+
 def test_a_pool_shaping_value_salts_the_pool_key_only(tmp_path):
-  args = _args(tmp_path, "free_text: {pool_values_per_call: 16}\n")
+  args = _args(tmp_path,
+               masters_file({"free_text": {
+                   "pool_values_per_call": 16
+               }}))
   keys = rp.launch_cache_keys(args, RelationshipRegistry())
   salt = settings_salt(rp.config_of(args), "freetext_pools")
   assert salt and keys["freetext_pools"] == salted(_MODEL, salt)
@@ -67,7 +88,8 @@ def test_cache_keys_of_reads_what_main_stored(tmp_path):
   args._cache_keys = {"freetext_pools": "stored"}  # pylint: disable=protected-access
   assert rp.cache_keys_of(args) == {"freetext_pools": "stored"}
   del args._cache_keys  # pylint: disable=protected-access
-  assert rp.cache_keys_of(args)["freetext_pools"] == _MODEL
+  assert rp.cache_keys_of(args)["freetext_pools"] == pool_store_model_key(
+      _MODEL, DEFAULT_CONFIG)
 
 
 class _Store:
@@ -97,5 +119,5 @@ def test_the_worker_fetches_under_the_key_the_launcher_carried():
 
 
 def test_a_hand_built_context_derives_the_key():
-  ctx = _ctx()
-  assert ctx.pool_key() == "gs://m/x"
+  assert _ctx().pool_key() == pool_store_model_key("gs://m/x", DEFAULT_CONFIG)
+  assert _ctx(generator_config=masters_config()).pool_key() == "gs://m/x"

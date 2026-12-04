@@ -43,6 +43,7 @@ from sdfb_beam.io.source_values import (
     pool_source_overlap,
 )
 from sdfb_core.config.model import DEFAULT_CONFIG
+from sdfb_core.config.salt import pool_store_model_key
 from sdfb_core.pools import FreeTextPool, SourceValueStore
 
 # The launch-default cap (ADR 0043): the store has none of its own.
@@ -140,7 +141,7 @@ class _FakeValueStore:
 def _pool(column: str, values: tuple[str, ...]) -> FreeTextPool:
   return FreeTextPool(
       reference_digest="d1",
-      model_uri="gs://b/m",
+      model_uri=pool_store_model_key("gs://b/m", DEFAULT_CONFIG),
       column=column,
       target=len(values),
       values=values,

@@ -572,17 +572,38 @@ def _run_relational(tmp: Path, seed: int, generator_config) -> dict:
 # so their scenarios run under these values (`masters_config`); every
 # cache-shaping key among them is also in `sdfb_core.config.salt.BUILT_UNDER`
 # with the same value (tests/unit/config/test_master_goldens.py).
-MASTERS_VALUES: dict[str, object] = {}
+MASTERS_VALUES: dict[str, object] = {
+    "generation.row_structure": "independent",
+    "generation.min_value_count": 0,
+    "free_text.closed_vocabulary_unseen_mass": None,
+}
 
 
-def masters_config():
-  """The default config with master's value for every moved default."""
-  from sdfb_core.config.model import GeneratorConfig  # pylint: disable=import-outside-toplevel  # test-time only
+def masters_sections(
+    extra: dict[str, dict[str, object]] | None = None
+) -> dict[str, dict[str, object]]:
+  """Master's value for every moved default, as config sections, with
+    `extra`'s keys set over them."""
   nested: dict[str, dict[str, object]] = {}
   for dotted, value in MASTERS_VALUES.items():
     section, key = dotted.split(".")
     nested.setdefault(section, {})[key] = value
-  return GeneratorConfig.model_validate(nested)
+  for section, keys in (extra or {}).items():
+    nested.setdefault(section, {}).update(keys)
+  return nested
+
+
+def masters_config(extra: dict[str, dict[str, object]] | None = None):
+  """The default config with master's value for every moved default: the
+    config under which every stored cache key is unsuffixed."""
+  from sdfb_core.config.model import GeneratorConfig  # pylint: disable=import-outside-toplevel  # test-time only
+  return GeneratorConfig.model_validate(masters_sections(extra))
+
+
+def masters_file(extra: dict[str, dict[str, object]] | None = None) -> str:
+  """`masters_sections` as the text of a `--config_uri` file."""
+  import yaml  # pylint: disable=import-outside-toplevel  # test-time only
+  return yaml.safe_dump({"config_version": 1, **masters_sections(extra)})
 
 
 def masters_batch_seed(seed: int, batch_id: int) -> int:

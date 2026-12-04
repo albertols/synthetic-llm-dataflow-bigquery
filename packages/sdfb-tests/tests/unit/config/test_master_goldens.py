@@ -127,6 +127,33 @@ def test_the_hashed_batch_seeds_move_the_draws_and_nothing_else(tmp_path):
   assert all(row["CUST_ID"] in parents for row in now["relational"]["child"])
 
 
+@pytest.mark.slow
+def test_the_moved_defaults_move_b1_rows_and_no_others(tmp_path):
+  """Today's defaults against master's rows, master's batch seeds kept:
+    `b1_rag` now draws the columns of a row together, so its rows and the
+    relational launch's (two b1 tables) are other rows of the same shape;
+    `b2_library` reads none of the moved keys and lands master's rows.
+
+    As many rows are generated. One that repeats an earlier row whole is
+    rejected, as ever, and a three-column table whose columns are functions
+    of each other now yields one."""
+  golden = cp.master_golden("pipelines")
+  now = cp.observe_pipelines(tmp_path, masters_values=False)
+  assert now["b2_library"] == golden["b2_library"]
+  for scenario, sink, dlq in (("b1_rag", "landing",
+                               "dlq"), ("relational", "parent", "dlq_parent"),
+                              ("relational", "child", "dlq_child")):
+    got, rows = now[scenario][sink], golden[scenario][sink]
+    rejected = now[scenario][dlq]
+    assert len(got) + len(rejected) == len(rows) + len(golden[scenario][dlq])
+    assert {
+        row["rule_id"] for row in rejected
+    } <= {"row.duplicate"} | {row["rule_id"] for row in golden[scenario][dlq]}
+    assert {tuple(sorted(row)) for row in got
+           } == {tuple(sorted(row)) for row in rows}, (scenario, sink)
+    assert got != rows, (scenario, sink)
+
+
 def test_every_moved_default_is_declared_once_and_the_same_everywhere():
   """`MASTERS_VALUES` holds master's value of a default that has moved, and
     nothing else; a cache-shaping key whose default moved keeps its stored

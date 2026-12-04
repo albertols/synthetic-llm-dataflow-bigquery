@@ -25,8 +25,8 @@ new default must not be served them. `BUILT_UNDER` keeps the old value of
 every such key, so the new default takes a suffix and a file that sets the
 old value finds the old rows (ADR 0043 D8, revised 2026-12-04).
 
-Design: docs/DESIGN.md §8 Configuration
-(ADR 0043).
+Design: docs/DESIGN.md §5 Fidelity; §8 Configuration
+(ADR 0043, 0048).
 """
 from __future__ import annotations
 
@@ -41,7 +41,10 @@ from sdfb_core.config.model import DEFAULT_CONFIG, GeneratorConfig, value_of
 # here was built under its default. Looked up by membership: an old value
 # can be None. tests/unit/config/test_salt.py pins the value of every
 # shaping key, so a default cannot move without an entry.
-BUILT_UNDER: dict[str, object] = {}
+BUILT_UNDER: dict[str, object] = {
+    # off until 2026-12-04 (ADR 0048 D1, revised)
+    "free_text.closed_vocabulary_unseen_mass": None,
+}
 
 
 def built_under(dotted: str) -> object:
