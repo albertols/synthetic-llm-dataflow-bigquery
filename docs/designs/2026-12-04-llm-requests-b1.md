@@ -73,6 +73,25 @@ Every round of a fixed ladder is as wide as its first. With eighteen lists the f
 *Claim: a pool filled in fewer rounds is less varied, because every round after the first samples at a higher temperature.*
 The ladder's first round keeps the checkpoint's own sampling settings; each later round raises the temperature and lifts the truncation (`base.py::escalating_sampling`), which was built as a retry for a column that echoes its examples. A pool filled in one round takes every value from the first level. The reading is distinct-2, the share of distinct word pairs ([Li et al., *NAACL* 2016](https://aclanthology.org/N16-1014/)); mean cosine between values barely moves (0.09 to 0.11 on character n-gram vectors). **This is the cost of the faster ladder, and it is not solved here**: whether to raise the first round's temperature, or to run the levels side by side in one round, is the next thing to measure.
 
+### A second model
+
+The same column on Qwen 2.5 7B Instruct, at the default size and sized:
+
+<!-- second-model:begin -->
+| a round asks | rounds | seconds | asked | kept | yield | from the shape fallback | peak KV cache | distinct-2 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 4 lists a round | 8 | 898 | 1,024 | 343 | 0.33 | 169 | 7% | 0.78 |
+| sized, at most 25 | 1 | 73 | 640 | 572 | 0.89 | 0 | 16% | 0.34 |
+
+Qwen 2.5 7B. Distinct-2 over the 343 values of the fixed ladder's pool that the model wrote: 0.75.
+<!-- second-model:end -->
+
+- **The rounds after the first are where this model loses its yield.** At four lists a round only 128 values are asked at the first sampling level; the seven rounds after it sample hotter and unclamped, a fifth of what they return is off the column's format, and the ladder ends on its budget with a third of the pool supplied by the shape fallback. Those values are not titles: `Ywabef Men's Nskvsgh Idrrgg`.
+- **Sized, the first round asks for the whole pool at the first level** and keeps nine values in ten: no fallback, a twelfth of the time.
+- **And the variety is the price again, more steeply.** The sized pool reads `Orion Men's Slim Fit Denim Jacket`, `Quincy Men's Slim Fit Dress Shirt`: all plausible, and formulaic. The fixed ladder's 0.78 flatters it: the fallback's made-up words count as distinct pairs, and the model's own 343 values score 0.75.
+
+Which of the two pools is the better synthetic column is a question for the evaluator on a launch, not for a count of word pairs; what the table settles is that the trade is not the same for two models, which is one more reason the key is a setting.
+
 ## 4. The yield belongs to the column
 
 ![What became of the values asked for, per column, at four lists a round: product titles keep 72 %, city names 61 %, street addresses and given names 38 %, family names 10 %; the rest are source values, off the column's format, or repeats](assets/llm-requests-yield.png)

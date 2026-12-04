@@ -116,16 +116,18 @@ class Server(NamedTuple):
 # --- MEASURED (the only place these numbers are typed) -----------------------
 # 2026-12-04, Apple M6 / 32 GB, vllm-metal (vLLM 0.34.0), generator 0.8.0 on
 # branch feat/b1-llm-interactions, clean trees. Every pool has a target of
-# 512 values, 32 a list (`free_text.pool_values_per_call`).
+# 512 values, 32 a list (`free_text.pool_values_per_call`). The commits are
+# named as this branch has them; the local run records name the same trees
+# by the ids they had before the branch was rebased for its first push.
 #
 # One column: `thelook_text.catalog`, `name`, Gemma 4 E4B.
 #   pool_ladder.py --table catalog --lists 4,12,18,25 \
-#       --model models/gemma-4-e4b-it/v1                     (a441abf)
+#       --model models/gemma-4-e4b-it/v1                     (643bdd8)
 #   pool_ladder.py --table catalog --lists 4 --fresh \
-#       --set free_text.pool_max_sequences=25 --model …      (d725f4b)
+#       --set free_text.pool_max_sequences=25 --model …      (6a639b0)
 # `distinct_2` of the fixed 12, 18 and 25 was computed from the same stored
 # pools after the runs (the probe of that commit read back only the default
-# setting's pool; fixed in cbaf964).
+# setting's pool; fixed in 0afa4f3).
 MODEL = "Gemma 4 E4B"
 TARGET = 512
 ROWS_PER_SEED = 5_000
@@ -144,15 +146,31 @@ ONE_COLUMN: dict[str, tuple[Build, Server]] = {
                                 0.551), Server(20, 0.72, 1, 0, 141.7)),
 }
 SIZED = "sized, at most 25"
-# Four columns at once: `thelook_text.people`, Gemma 4 E4B (d725f4b; the
-# last one 586a4c6).
+# The same column on a second model, Qwen 2.5 7B Instruct (ac6ce50):
+#   pool_ladder.py --table catalog --lists 4 --fresh \
+#       --model models/qwen-2.5-7b-instruct/v1
+#   pool_ladder.py --table catalog --lists 4 \
+#       --set free_text.pool_max_sequences=25 --model …
+# The fixed ladder's pool holds 343 values of the model and 169 of the shape
+# fallback, whose made-up words count as variety: QWEN_OWN_DISTINCT_2 is the
+# reading over the model's 343 alone.
+SECOND_MODEL = "Qwen 2.5 7B"
+SECOND_COLUMN: dict[str, tuple[Build, Server]] = {
+    "4 lists a round": (Build(8, 4, 898.2, 1024, 343, 0, 221, 169,
+                              0.776), Server(4, 0.07, 4, 0, 916.8)),
+    "sized, at most 25": (Build(1, 20, 72.9, 640, 572, 0, 15, 0,
+                                0.339), Server(20, 0.16, 0, 0, 101.2)),
+}
+QWEN_OWN_DISTINCT_2 = 0.754
+# Four columns at once: `thelook_text.people`, Gemma 4 E4B (6a639b0; the
+# last one ceeb19f).
 #   pool_ladder.py --table people --lists 4,18 --fresh --model …
 #   pool_ladder.py --table people --lists 4 \
 #       --set free_text.pool_max_sequences=72 --model …
 #   pool_ladder.py --table people --lists 4 --fresh \
 #       --set free_text.pool_max_sequences=24 --model …
 # and, with the server started with `--server_args language-model-only`
-# (1fd7b15), the allowance of 72 again:
+# (ac6ce50), the allowance of 72 again:
 #   pool_ladder.py --table people --lists 4 --fresh \
 #       --set free_text.pool_max_sequences=72 --model …
 # `waiting` is the peak of `vllm:num_requests_waiting` over one-second
@@ -206,7 +224,7 @@ POOL_AND_ROW = {
 
 
 # The row structure on `catalog` (5,000 rows, five seeds each, seeds 1 to 5,
-# Gemma 4 E4B, a clean tree at 586a4c6): mean and sample standard deviation
+# Gemma 4 E4B, a clean tree at ceeb19f): mean and sample standard deviation
 # of the share of rows whose `cost` is above their `retail_price`, and the
 # rank-dependent pairs lost of those dependent in the source.
 #   loop.py sweep --table catalog --source_dataset thelook_text \
@@ -245,7 +263,7 @@ BROKEN_ROWS_PER_SEED = (1, 0, 1, 0, 0)
 
 # The server's start, Gemma 4 E4B, as the client starts it and with
 # `language-model-only` (`serve_llm.py --model … [--server_args …]`, the
-# weights in the page cache, a clean tree at 1fd7b15): seconds from the
+# weights in the page cache, a clean tree at ac6ce50): seconds from the
 # command to `/v1/models` answering, the image and audio towers the log says
 # were loaded (MiB; None: not loaded) and the KV-cache blocks set aside. One
 # start without the flag is left out: the timing script lost track of it.
@@ -605,6 +623,26 @@ def one_column_table() -> str:
   return "\n".join(lines)
 
 
+def second_model_table() -> str:
+  """The one-column measurement on the second model."""
+  lines = [
+      "| a round asks | rounds | seconds | asked | kept | yield | from the "
+      "shape fallback | peak KV cache | distinct-2 |",
+      "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
+  ]
+  for label, (b, s) in SECOND_COLUMN.items():
+    lines.append(f"| {label} | {b.rounds} | {b.seconds:.0f} | {b.asked:,} | "
+                 f"{b.kept} | {b.kept / b.asked:.2f} | {b.topup} | "
+                 f"{s.kv_peak:.0%} | {b.distinct_2:.2f} |")
+  fixed = SECOND_COLUMN["4 lists a round"][0]
+  lines += [
+      "",
+      f"{SECOND_MODEL}. Distinct-2 over the {fixed.kept} values of the fixed "
+      f"ladder's pool that the model wrote: {QWEN_OWN_DISTINCT_2:.2f}."
+  ]
+  return "\n".join(lines)
+
+
 def four_columns_table() -> str:
   """The four-column measurements, one line per setting."""
   lines = [
@@ -742,7 +780,7 @@ FIGURES = {
     "round-sizing": fig_round_sizing,
 }
 TABLES = (one_column_table, four_columns_table, yield_table,
-          row_structure_table, startup_table)
+          row_structure_table, startup_table, second_model_table)
 
 
 def main() -> None:
