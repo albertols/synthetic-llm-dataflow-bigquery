@@ -281,15 +281,17 @@ OSS side to settle, and the report lists the premise as stale.
 | P8 | `b2_library`'s empirical backend interpolates numerics through 11 deciles and, for small pools, blends verbatim reference values at the `similarity` share | `def _decile_points` in `$C/engines/b2_library/fidelity.py`; `_REFERENCE_BLEND_MAX_DISTINCT =` in `$C/engines/b2_library/freetext.py` |
 | P9 | The sdgx backend has not generated; a run labelled `b2_library` ran the empirical backend, and only the worker log says so (`generation_plan … backend=sdgx_fallback_empirical`, `b2_backend_fallback`) — BigQuery records the engine, not the backend | `has never generated in production` in `$C/engines/b2_library/backends.py`; `sdgx_fallback_empirical` in `$C/engines/b2_library/engine.py` |
 
-| P10 | `b1_rag` has four file keys, all off by default (ADR 0048): `generation.row_structure: coupled` draws the columns of a row through one Gaussian copula, computes the columns that are a function of others, decides together the NULLs of columns NULL on the same rows, and draws temporals by inverse transform; `generation.row_structure_llm` adds model-proposed relations, verified on the sample; `free_text.closed_vocabulary_unseen_mass` keeps a saturated code list categorical; `generation.min_value_count` floors what is emitted exactly. `b2_library` has none of them | `def _fit_row_plan` in `$C/engines/b1_rag/engine.py`; `row_structure: independent` in `config/generator.yaml` |
+| P10 | `b1_rag` has four file keys (ADR 0048). Three are on by default since 2026-12-04 and were off in every release before (`row_structure: coupled`, `min_value_count: 10`, `closed_vocabulary_unseen_mass: 0.01`); `row_structure_llm` is off. `generation.row_structure: coupled` draws the columns of a row through one Gaussian copula, computes the columns that are a function of others, decides together the NULLs of columns NULL on the same rows, and draws temporals by inverse transform; `generation.row_structure_llm` adds model-proposed relations, verified on the sample; `free_text.closed_vocabulary_unseen_mass` keeps a saturated code list categorical; `generation.min_value_count` floors what is emitted exactly. `b2_library` has none of them | `def _fit_row_plan` in `$C/engines/b1_rag/engine.py`; `row_structure: coupled` in `config/generator.yaml` |
 
 **P10 and the run's own values.** Whether a run used any of the four keys is
 in its generation record, not in this checkout: read `row_structure`,
 `row_structure_llm`, `min_value_count` and `closed_vocabulary_unseen_mass`
-from the evaluation's knobs in the digest (absent means the default, off), and
+from the evaluation's knobs in the digest (absent means the default of the
+release that ran: off before 2026-12-04, on since for the three above), and
 from the `row_structure_plan` milestone when a launch log is at hand (it lists
 every derived column with its rule). A lever below that names one of them is a
-quick win only for a run that had it off.
+quick win only for a run that had it off; a run at today's defaults has
+already spent the three.
 
 **P9 and the engine label.** With `ENGINE_BACKEND=b2_library=empirical` the
 digest labels those runs `b2_library[empirical]`; without it,

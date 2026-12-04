@@ -1,9 +1,9 @@
 # ADR 0048 — The columns of a row are drawn together: a Gaussian copula over the engine's own marginals, and the columns that are a function of others computed instead of drawn (`generation.row_structure`)
 
-**Status:** ACCEPTED on the local loop (2026-12-03), opt-in. Unit and engine tests are green and the loop's before and after are in the design document. **Not yet run on Dataflow**: the default stays `independent`, and the Dataflow acceptance below decides when it moves.
+**Status:** ACCEPTED on the local loop (2026-12-03). **The default since 2026-12-04** ([revision below](#revision-2026-12-04-the-three-keys-are-the-defaults)): `coupled`, with the value floor and the closed code lists. Unit and engine tests are green and the loop's before and after are in the design document. **Not yet run on Dataflow**: the Dataflow acceptance below now decides whether the default stays.
 **Evidence:** [`docs/designs/2026-12-03-row-coherent-sampling.md`](../designs/2026-12-03-row-coherent-sampling.md) (the loop's readings before and after, per scenario), on top of [the baseline](../designs/2026-12-03-local-inner-loop-baseline.md).
 **Extends:** [ADR 0013](0013-distribution-estimator-spine.md) — the spine it promised "conditionals" and "simple joints" for; the LLM is still called O(1) times per run · [ADR 0025](0025-marginal-fidelity-by-construction.md) — every marginal it fixed stays as it is; one of its interim choices, the temporal blend, is replaced under the new key (D4) · [ADR 0026](0026-measurement-first-mask-integrity.md) — the source-value floor it applies to integer columns reaches categories and decimals (D6).
-**Keeps:** [ADR 0023](0023-source-domain-pool-rejection.md) / [ADR 0028](0028-constraint-router-relational-plan.md) (no reference row is replayed; routed and identifier columns keep their draw) · [ADR 0031](0031-joint-fk-key-draws.md), [0036](0036-parent-driven-fanout-generation.md), [0037](0037-multi-parent-children.md), [0046](0046-driving-key-candidate-keys.md) (key columns are not touched) · [ADR 0034](0034-generation-throughput-single-barrier-shared-engines.md) (fitted state is read-only; one engine serves many threads) · [ADR 0043](0043-generator-config.md) (four catalogued keys, all default off; the golden rows do not change).
+**Keeps:** [ADR 0023](0023-source-domain-pool-rejection.md) / [ADR 0028](0028-constraint-router-relational-plan.md) (no reference row is replayed; routed and identifier columns keep their draw) · [ADR 0031](0031-joint-fk-key-draws.md), [0036](0036-parent-driven-fanout-generation.md), [0037](0037-multi-parent-children.md), [0046](0046-driving-key-candidate-keys.md) (key columns are not touched) · [ADR 0034](0034-generation-throughput-single-barrier-shared-engines.md) (fitted state is read-only; one engine serves many threads) · [ADR 0043](0043-generator-config.md) (four catalogued keys; three are the defaults since the revision, and the golden rows are compared under master's values).
 
 ## Context
 
@@ -47,6 +47,8 @@ flowchart LR
 ### D1 — one opt-in key, and the default is every release before it
 
 `generation.row_structure` takes `independent` (default) or `coupled`. With the default no plan is fitted and every draw is the one it was: the frozen golden rows hold unchanged. The key is a file key (`--config_uri`), not a flag. It is opt-in because it changes every generated row of `b1_rag`, and because its evidence is a laptop's.
+
+*Revised 2026-12-04: `coupled` is the default, and `independent` fits no plan as before. See the revision.*
 
 ### D2 — a Gaussian copula over the engine's own marginals
 
@@ -96,13 +98,15 @@ Measured with the self-hosted model of the local stack (Qwen 2.5 7B, guided JSON
 - `free_text.closed_vocabulary_unseen_mass` (default off): a string column stays categorical, whatever its distinct count, when at most this share of the sample's rows hold a value seen once. That share is the Good-Turing estimate of the mass of values not seen yet ([Good 1953](https://doi.org/10.1093/biomet/40.3-4.237)): near 1 for an identifier, near 0 for a code list the sample has saturated.
 - `generation.min_value_count` (default 0): a categorical value, or a non-integer number the sample holds twice, is emitted exactly only when at least that many source rows share it. Rare categories are dropped; rare amounts are moved a step of their scale off themselves. It asks the source through the store ADR 0026 already uses, and without one drops only what the sample holds once.
 
+*Revised 2026-12-04: the defaults are `0.01` and `10`. See the revision.*
+
 ## Alternatives considered
 
 - **Anchor each generated row on a reference row** and perturb it in rank space (an empirical or Bernstein copula; [Segers, Sibuya and Tsukahara 2017](https://doi.org/10.1016/j.jmva.2016.11.010)). It keeps every kind of dependence, non-monotone ones too, with one dial between copying and independence. It was not built: every generated row would have a source row it came from, which is what the copying tests exist to catch, and the dial would trade them against fidelity run by run. It stays the candidate if the copula's known limit (below) proves to matter.
 - **A learned generator for the bulk** (CTGAN, TVAE, a diffusion model, a language model writing rows). The evidence above puts CTGAN below a copula on pairs and at zero on functional dependencies, at minutes of fit per table; row-writing models are ruled out by ADR 0013 at this row count. The library engine explores that side.
 - **A dependency-discovery library.** [Desbordante](https://github.com/Desbordante/desbordante-core) finds every kind of rule used here and more; it is AGPL-3.0 and cannot ship in an Apache-2.0 image.
 - **Believing the model's proposals**, or letting a vote among its answers stand in for the check. The check is cheap and the data is at hand.
-- **Default on.** Every deployment's rows would change on its next launch, on a laptop's evidence.
+- **Default on.** Every deployment's rows would change on its next launch, on a laptop's evidence. *Taken on 2026-12-04 all the same, for the reason the revision gives.*
 
 ## Consequences
 
@@ -124,6 +128,58 @@ On a Mac (`docs/LOCAL_STACK.md` §8), with `config/generator.local.coupled.examp
 2. Every rule the scoreboard lists is broken on no more rows than the source breaks it, plus half a point.
 3. `row.null_pattern_tvd` passes; the copying tests (`row.exact_match_rate`, `row.near_match_rate`, `row.dcr_train_holdout_share`) still pass.
 4. No `column.*` metric that passed in the baseline fails.
-5. With the default config, `pytest -m "not gpu and not gcp"` is green with the golden rows untouched.
+5. With the default config, `pytest -m "not gpu and not gcp"` is green with the golden rows untouched. *Since the revision: green with the golden rows compared under master's values.*
 
-On Dataflow, before the default moves: one launch of a table with known lost pairs, `coupled`, evaluated with `sdfb-eval`: the pair cell's fail share falls, `row.null_pattern_tvd` passes where it failed, no privacy metric regresses, and the generate stage's CPU time per row stays within a quarter of the independent run's.
+On Dataflow, before the default moves (*since the revision: for the default to stay*): one launch of a table with known lost pairs, `coupled`, evaluated with `sdfb-eval`: the pair cell's fail share falls, `row.null_pattern_tvd` passes where it failed, no privacy metric regresses, and the generate stage's CPU time per row stays within a quarter of the independent run's.
+
+## Revision 2026-12-04: the three keys are the defaults
+
+**Claim:** a launch with no config file draws the columns of a row together, emits no value fewer than ten source rows share, and keeps a saturated code list categorical.
+
+| Key | Was | Is |
+|---|---|---|
+| `generation.row_structure` | `independent` | `coupled` |
+| `generation.min_value_count` | `0` | `10` |
+| `free_text.closed_vocabulary_unseen_mass` | off (`null`) | `0.01` |
+
+`generation.row_structure_llm` stays `off`: on the loop's table the model proposed only what the search had already found (the design document, §3).
+
+**Why now, ahead of the Dataflow acceptance.** The maintainer's decision. None of the three has a flag, so the Composer overlay cannot carry them ([ADR 0043](0043-generator-config.md) R2): an environment that wants them needs a config file on every launch, and the acceptance run is better made on the image as it would ship. The evidence is unchanged and still a laptop's: on the loop's wide table the three together take the pairs that lost their dependence from 18 of 18 to 1, with the copying tests unchanged (the design document, §1). What moved is who has to act: a deployment that wants the old rows now sets three keys.
+
+### R1 — Stored caches stay apart
+
+`closed_vocabulary_unseen_mass` shapes three stores (`freetext_pools`, `rag_chunks`, `fk_fanout_stats`), and a cache key was suffixed only when a value left the *current* default: the rows an environment built with the key off would have been served to the new default. A key is now unsuffixed at the value its rows were built under ([ADR 0043](0043-generator-config.md), revision of 2026-12-04). So:
+
+- the first launch at the new defaults **builds its pools, chunks and fan-out measurements again**, under suffixed keys;
+- a file that sets the key back to `null` finds the rows stored before;
+- pools that the coupled example file built earlier are the ones the default finds (same value, same suffix).
+
+`row_structure` and `min_value_count` shape no store: the plan is fitted after the pools, and the floor acts on the profile.
+
+### R2 — The golden rows are master's, compared under master's values
+
+The pipeline goldens are rows, and a default that moves changes them. Their scenarios run under master's value for each moved key (`sdfb_tests/config_parity.py::MASTERS_VALUES`, which a test ties to the cache-key table). A second test runs them at today's defaults: the two `b1_rag` scenarios land other rows of the same shape, and `b2_library`, which reads none of the three, lands master's.
+
+### R3 — The way back
+
+One key each, in a `config_uri` file (a local path or `gs://`), never in `sdfb_env.yaml`, whose keys become launch parameters and these have none:
+
+```yaml
+generation:
+  row_structure: independent
+  min_value_count: 0
+free_text:
+  closed_vocabulary_unseen_mass: null
+```
+
+In a file `null` now means *off* for the third key: it was the default and is no longer. An environment file that already restates these keys keeps what it says. Locally the file is [`config/generator.local.independent.example.yaml`](../../config/generator.local.independent.example.yaml); the loop's baseline sweeps are measured under it.
+
+### R4 — What a deployment sees on its next launch
+
+- **Every `b1_rag` row changes.** One `row_structure_plan` milestone per table says what was fitted.
+- **`categorical_value_floor` and `numeric_value_floor`** say what the floor dropped or moved, and `source=store|sample` says who was asked. With a source-value store that is one more query per categorical column in `setup()`; its cost on Dataflow is not measured.
+- **`closed_vocabulary column= distinct= rows=`** names each string column kept categorical. A repeated identifier in a small, saturated table qualifies and is then drawn from its source values: declare the key in the relationship model, or route the column (`route: "llm"`).
+- **A narrow table whose columns determine each other** yields more rows that repeat an earlier one whole; the uniqueness step rejects them as before (`row.duplicate`).
+
+If the Dataflow acceptance fails, the three value lines and the two table entries go back in one commit.
+
