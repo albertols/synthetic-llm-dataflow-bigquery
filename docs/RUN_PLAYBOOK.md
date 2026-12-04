@@ -2426,7 +2426,7 @@ Store / pool lifecycle:
 | `rag_population_topup rows_missing=` | the store was written with a smaller `rag_row_docs_limit`: only the missing row docs are populated (§6e) |
 | `rag_row_docs_clamped requested= sample_rows=` | a non-default `rag_row_docs_limit` above the reference sample was clamped to it |
 | `pool_branch_setup_done` / `pool_branch_emitted` | the build branch ran |
-| `freetext_pool_built target=` | per-column pool landed; compare targets across stats tiers for the exact-distinct lift |
+| `freetext_pool_built target= rounds= lists= lists_max= asked= llm_values= yield=` | per-column pool landed; compare targets across stats tiers for the exact-distinct lift. `yield` is the values kept over the values asked for, the number a request is sized from: a pool of `target` values needs about `target / (32 x yield)` lists. `rounds` far above that over `lists` says the rounds are too narrow (`free_text.pool_max_sequences`, [ADR 0050](adr/0050-llm-requests-sized-and-observable.md)); a low `yield` with many `copies=` says the column is a closed list and not text |
 | `freetext_pools_warm columns=` | every pool came from the persisted store / process cache — the designed warm path (ADR 0020/0033), not idle hardware |
 | `engine_shared holders=N` | this generate DoFn reused the process's engine (ADR 0034 D2): N holders share one build — 4 builds per table on the R7 single run instead of 32 |
 | `source_values_arrow_fallback error=` / `source_values_storage_api_disabled` | the Storage Read API attempt failed (`PermissionDenied` = grant `roles/bigquery.readSessionUser`); REST paging serves the process. A following `*_source_filter_error` means the fetch itself failed — the ADR 0023 filters are INACTIVE, treat the run's pools as tainted |
