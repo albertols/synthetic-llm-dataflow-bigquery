@@ -30,7 +30,7 @@ Five parts. None changes a default.
 
 `catalog` also holds an order no search finds: `cost <= retail_price`, whose gap is as wide as the two amounts. That is the case ADR 0048 D5 keeps `row_structure_llm` for.
 
-`thelook_ecommerce` and the taxi scenarios stay as they are. The taxi sources keep their descriptions, which a launch does not read; ADR 0047 D11 said it did.
+`thelook_ecommerce` stays as it is. The taxi scenarios keep their rows, and gain what they lacked: their landing tables are provisioned described too. Their sources were described from the start (ADR 0047 D11), and no launch had read a word of it.
 
 ### D2 — the pool-built milestone carries the ladder's own counts
 

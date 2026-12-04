@@ -134,7 +134,7 @@ Differences from the BigQuery public tables: `users` has no `user_geom` column (
 | a closed code list | `pickup_location_id`: a few hundred codes in a STRING column |
 | a value given another | `tip_amount` is zero on every cash trip |
 
-A **scenario** is a seeded choice of those rows, never an invented one. Each is a table of `nyc_taxi`, partitioned by day on `pickup_datetime`, with described columns:
+A **scenario** is a seeded choice of those rows, never an invented one. Each is a table of `nyc_taxi`, partitioned by day on `pickup_datetime`, with described columns. The seed step also provisions its landing table (`nyc_taxi_synthetic`) empty and described: that is where a launch reads descriptions from (see the text scenarios below).
 
 | Scenario | What is skewed |
 |---|---|
@@ -159,6 +159,25 @@ scripts/local/stack.sh seed --scenario trips --rows 250000       # replaces the 
 uv run python scripts/local/loop.py run --table trips --source_dataset nyc_taxi \
     --fresh --source_rows 1200000 --num_rows 1000000 -- --client_type=fake   # the whole run, seeded for it
 ```
+
+### Text scenarios: columns the model writes
+
+At the product's defaults no launch on the tables above calls the model: the taxi tables hold numbers, codes and instants, and the text of `thelook_ecommerce` is grown from its shape. The pool ladder, the constraint router and the model's proposals run where a column description carries an `llm_prompt_constraint` ([`DDL_CONTRACT_GUIDE.md`](DDL_CONTRACT_GUIDE.md)). Two scenarios supply that, built from the `thelook_ecommerce` files already on disk:
+
+| Scenario (`thelook_text`) | Rows | The model writes | The router samples | Also |
+|---|---:|---|---|---|
+| `catalog` | every `products` row (29,120) | `name` | `sku`, from its pattern | `cost` is never above `retail_price`, with a gap as wide as the amounts |
+| `people` | 30,000 `users` rows | `first_name`, `last_name`, `street_address`, `city`: four ladders at once | `email`, from its pattern | in the source the city fixes the state and the email is built from the names |
+
+```bash
+scripts/local/stack.sh seed --text all                  # or --text catalog
+uv run python scripts/local/text_scenarios.py check     # sizes, and who writes what
+uv run python scripts/local/loop.py run --table catalog --source_dataset thelook_text --label first
+```
+
+**Descriptions are read from the landing table.** A launch takes its column descriptions, and so every constraint, from the LANDING table, and strips the source's (`run_pipeline.py::overlay_target_metadata`: a source's prose belongs to another team). A deployment provisions that table, described, before its first launch. Left to `create_if_not_exists`, the first launch creates it with no description and the log says `prompt_constraints_none`. So the seed step provisions `thelook_text_synthetic.<scenario>` (and `nyc_taxi_synthetic.<scenario>`) empty and described; the log of a launch then says `target_metadata_overlaid` and `prompt_constraints_found`.
+
+The first launch of a text scenario builds its pools, which takes minutes with a real model on a laptop; the pools are stored, and later launches on the same sample and model read them (`freetext_pool_store_hit`) until the emulators are reset.
 
 ## 5. Running the pipeline
 
@@ -255,7 +274,18 @@ uv run python scripts/local/run_local.py --table order_items --num_rows 40 \
     -- --freetext_expansion=off
 ```
 
-The `customers` fixture always reaches the model: its config (`config/generator.local.fixtures.example.yaml`) sets the two free-text keys that its ten rows need.
+The `customers` fixture always reaches the model: its config (`config/generator.local.fixtures.example.yaml`) sets the two free-text keys that its ten rows need. The text scenarios (§4) reach it the way a deployment's tables do, through the constraints in their descriptions.
+
+**Another model.** A flag after `--` wins over the launcher's own, so `-- --model_uri=<directory>` runs a launch, a loop run or a sweep on other weights. The directory is a checkpoint downloaded once, like the default one:
+
+```bash
+uvx --from huggingface_hub hf download google/gemma-4-E4B-it --local-dir models/gemma-4-e4b-it/v1      # 15 GiB
+uvx --from huggingface_hub hf download BAAI/bge-small-en-v1.5 --local-dir models/bge-small-en-v1.5/v1  # the embedder, 137 MB
+uv run python scripts/local/loop.py run --table catalog --source_dataset thelook_text \
+    -- --model_uri=models/gemma-4-e4b-it/v1
+```
+
+Nothing reaches for a model hub at run time: the server is started offline on the directory it is given.
 
 ## 6. Running the model server yourself
 
@@ -266,6 +296,14 @@ scripts/local/stack.sh llm        # foreground; Ctrl-C stops it
 ```
 
 It runs the client's own command and environment, so it is the server a launch would have started. The next `run_local.py` finds it on the port, logs `vllm_reuse` instead of `vllm_ready`, and leaves it running.
+
+```bash
+scripts/local/stack.sh llm --model models/gemma-4-e4b-it/v1                                    # other weights
+scripts/local/stack.sh llm --model models/gemma-4-e4b-it/v1 --server_args language-model-only  # with a server flag
+curl -s http://127.0.0.1:8000/metrics | grep -E '^vllm:(kv_cache_usage_perc|num_requests_waiting|num_preemptions_total)'
+```
+
+`--server_args` is the launch's `serving.vllm_server_args` ([ADR 0050](adr/0050-llm-requests-sized-and-observable.md)): flags for the server's command line, written `flag` or `flag=value` without the dashes. The server exposes vLLM's own metrics at `/metrics`, under the names a CUDA server uses.
 
 | Terminal | Command | Shows |
 |---|---|---|
@@ -454,6 +492,28 @@ A sweep keeps a mean and a sample standard deviation per reading (`runs/local_lo
 The margin's level is 95 % **for the comparison as a whole**, shared out over the readings judged (Bonferroni). A scoreboard has some thirty readings; at 95 % each, one or two would be called moved between two sweeps of the same code. As it is, `0 of 30 readings moved` is what unchanged code prints nineteen times in twenty, and a reading that is called moved has cleared a stricter bar than its own 95 %. Five seeds a side is the size the margins were sized for: with three, a reading has to move a long way to clear them.
 
 Two single runs are still printed side by side, with no verdict.
+
+### Sizing a pool request
+
+A free-text pool is filled by a ladder of round trips. Each asks for `free_text.pool_parallel_choices` completions ("lists") of `pool_values_per_call` values, and `freetext_pool_built` says in every launch log what that cost: `rounds`, `asked`, `llm_values` (kept) and `yield` (kept over asked). `pool_ladder.py` measures the trade between few lists a round (many rounds) and many (more sequences in flight on the server at once), one cold pool build per setting:
+
+```bash
+scripts/local/stack.sh llm --model models/gemma-4-e4b-it/v1 &       # one server for every setting
+uv run python scripts/local/pool_ladder.py --table catalog --lists 4,12,18,25 \
+    --model models/gemma-4-e4b-it/v1 --fresh
+uv run python scripts/local/pool_ladder.py --table people --lists 4 \
+    --set free_text.pool_max_sequences=24 --model models/gemma-4-e4b-it/v1 --fresh
+```
+
+| Column | From | Reads |
+|---|---|---|
+| `rounds`, `seconds`, `asked`, `kept`, `yield`, `topup` | the launch log | round trips, seconds to fill, values asked and kept, values the shape fallback added when the model fell short |
+| `kv peak`, `waiting`, `preempt` | the server's `/metrics`, once a second | peak KV-cache usage, peak requests waiting, preemptions |
+| `distinct-2`, `similarity` | the pool that landed | distinct word pairs over all word pairs; mean cosine between values |
+
+`--set section.key=value` adds a key to every launch. With `free_text.pool_max_sequences` set, a round is sized from what the pool still misses instead of a fixed count, and the lists of all the ladders running at once stay under that number (ADR 0050 D3). `--fresh` resets the emulators first: the BigQuery emulator keeps every query result, and a few dozen launches into one it stops answering.
+
+What a laptop says: rounds, yield and variety, which belong to the model and the prompt, and the shape of the trade. What it does not: seconds and KV-cache pressure on an L4. What was measured here is in [the design document](designs/2026-12-04-llm-requests-b1.md).
 
 ### Large tables
 
