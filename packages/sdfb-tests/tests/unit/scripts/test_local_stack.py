@@ -794,6 +794,42 @@ def test_a_stopped_emulator_is_reported_in_one_line(shims, monkeypatch):
   assert "scripts/local/stack.sh up" in message
 
 
+def _stack_with_stubs(tmp_path, *argv):
+  """Run `stack.sh` with `docker-compose`, `docker`, `curl` and `uv`
+    replaced by stubs that note how they were called: the calls, in order."""
+  calls = tmp_path / "calls"
+  for name in ("docker-compose", "docker", "curl", "uv"):
+    stub = tmp_path / name
+    stub.write_text(f'#!/bin/sh\necho "{name} $*" >> "{calls}"\n')
+    stub.chmod(0o755)
+  done = subprocess.run(["bash", str(_LOCAL / "stack.sh"), *argv],
+                        env={"PATH": f"{tmp_path}:/usr/bin:/bin"},
+                        capture_output=True,
+                        text=True,
+                        check=False)
+  assert done.returncode == 0, done.stderr
+  return calls.read_text().splitlines()
+
+
+def test_a_history_rebuild_starts_from_an_empty_emulator(tmp_path):
+  """The emulator does not give back the memory of a dropped table:
+    rebuilt in place at its memory limit, the history did not finish in ten
+    minutes; from an empty emulator a hundred entries took 73 seconds."""
+  calls = _stack_with_stubs(tmp_path, "history", "rebuild", "--last", "7")
+  removed = next(i for i, call in enumerate(calls)
+                 if call.endswith("rm --stop --force history"))
+  started = next(i for i, call in enumerate(calls) if call.endswith("up -d"))
+  rebuilt = calls.index("uv run python scripts/local/history.py rebuild "
+                        "--last 7")
+  assert removed < started < rebuilt
+  assert any(call.startswith("curl ") for call in calls[started:rebuilt])
+
+
+def test_the_other_history_commands_leave_the_emulator_running(tmp_path):
+  calls = _stack_with_stubs(tmp_path, "history", "list")
+  assert calls == ["uv run python scripts/local/history.py list"]
+
+
 def test_the_stack_script_parses_and_names_its_commands():
   script = str(_LOCAL / "stack.sh")
   assert subprocess.run(["bash", "-n", script], check=False).returncode == 0

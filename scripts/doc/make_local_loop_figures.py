@@ -114,7 +114,10 @@ class Cell(NamedTuple):
 # --- MEASURED (the only place these numbers are typed) -----------------------
 # Eight baseline sweeps of 2026-12-03 on an Apple M6 / 32 GB, generator 0.8.0
 # on branch feat/local-inner-loop at 1e57366 (a clean tree; no engine
-# change):
+# change). They predate the fix of the batch seeds (NEIGHBOUR_* below): the
+# seeds were spaced so that no two shared a batch, which is what the fix
+# gives any two seeds, and the sweep made after it moved no reading against
+# them.
 #   loop.py sweep --table <scenario> --source_dataset nyc_taxi \
 #       --engine <engine> --num_rows 5000 --seeds 5 --label baseline \
 #       --fresh -- --client_type=fake
@@ -185,6 +188,25 @@ SAME_CODE_MOVED, SAME_CODE_JUDGED = 0, 26
 # How many readings one scoreboard of one table holds: what the comparison's
 # 5 % is shared over when the margins of `--table` are computed.
 READINGS_PER_SCOREBOARD = SAME_CODE_JUDGED
+# Neighbouring seeds, before and after the pipeline stopped adding a batch's
+# id to an explicit seed (`sdfb_core.seeding.derive_seeded_batch_seed`,
+# commit fa66258 of 2026-12-04). `trips`, `b1_rag`, the fake client, 5,000
+# rows a launch, seeds 1 and 2:
+#   summed  the first sweeps of 2026-12-03, on seeds 1 to 5. They were one
+#           run five times and were not kept; the count is what remains.
+#   hashed  the runs seeded 1 and 2 of the sweep NEIGHBOUR_SWEEP (seeds 1 to
+#           5, a clean tree at 770fc52), counted row for row in their
+#           `fixture/trips.synthetic.json`. No two of its five launches
+#           share a row.
+NEIGHBOUR_ROWS = 5_000
+NEIGHBOURS_SHARED_SUMMED = 4_976
+NEIGHBOURS_SHARED_HASHED = 0
+# That sweep: its mean and spread on the ordered-pair rule, and what
+# `loop.py sweep --against baseline` printed for it against the baseline
+# sweep of the same cell (other seeds, the commit before the fix).
+NEIGHBOUR_SWEEP = "20261203T232106Z-trips-b1_rag-hashed-seeds"
+NEIGHBOUR_ORDERED = R(0.4982, 0.0046)
+NEIGHBOUR_MOVED, NEIGHBOUR_JUDGED = 0, 26
 
 # --- COUPLED (design 2026-12-03, row-coherent sampling; ADR 0048) -----------
 # b1_rag with config/generator.local.coupled.example.yaml (row_structure
@@ -874,6 +896,27 @@ def noise_table() -> str:
   return "\n".join(lines)
 
 
+def seeds_table() -> str:
+  """Neighbouring seeds before and after the pipeline's fix: the rows two
+    launches share, and the sweep on seeds 1 to 5 against the baseline."""
+  baseline = MEASURED[("b1_rag", "trips")]
+  lines = [
+      "| a batch's seed, in a launch with an explicit seed | rows the "
+      "launches seeded 1 and 2 landed the same | pickup after drop-off, "
+      "seeds 1 to 5 | readings moved against the baseline |",
+      "|---|---:|---:|---:|",
+      f"| `seed + batch id` (until 2026-12-04) | {NEIGHBOURS_SHARED_SUMMED:,} "
+      f"of {NEIGHBOUR_ROWS:,} | not kept | not judged |",
+      f"| a hash of the pair (now) | {NEIGHBOURS_SHARED_HASHED:,} of "
+      f"{NEIGHBOUR_ROWS:,} | {_spread(NEIGHBOUR_ORDERED, 1, True)} | "
+      f"{NEIGHBOUR_MOVED} of {NEIGHBOUR_JUDGED} |",
+      "",
+      "The baseline of that cell (`trips`, `b1_rag`), on seeds 1,000,003 "
+      f"apart: {_spread(baseline.ordered, 1, True)}.",
+  ]
+  return "\n".join(lines)
+
+
 def _srgb_to_oklab(hexstr):
   r, g, b = (int(hexstr[i:i + 2], 16) / 255 for i in (1, 3, 5))
 
@@ -912,6 +955,8 @@ def main() -> None:
     print(baseline_table())
     print()
     print(noise_table())
+    print()
+    print(seeds_table())
     return
   if "--table-coupled" in sys.argv[1:]:
     print(coupled_table())

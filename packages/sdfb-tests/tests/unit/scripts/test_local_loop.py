@@ -49,6 +49,7 @@ from pathlib import Path
 import numpy as np
 import pyarrow as pa
 import pytest
+from sdfb_core import seeding
 
 _REPO = Path(__file__).resolve().parents[5]
 _LOCAL = _REPO / "scripts" / "local"
@@ -1024,21 +1025,19 @@ def test_a_sweep_runs_each_seed_and_keeps_their_spread(loop, tmp_path,
 
 
 def test_a_sweeps_seeds_do_not_replay_each_others_batches(loop):
-  """With an explicit seed the pipeline draws batch `b` from `seed + b`,
-    so seeds 1 and 2 land the same rows but for a batch at each end
-    (measured: 4,976 of 5,000). A sweep's seeds are further apart than a
-    launch of a million rows, sixteen to a batch, has batches."""
+  """A sweep's seeds follow one another, and the pipeline derives a
+    batch's seed from the pair (seed, batch id). When it added the two,
+    seeds 1 and 2 landed the same rows but for a batch at each end
+    (measured: 4,976 of 5,000) and a sweep read a spread a tenth of the
+    real one."""
   seeds = loop.sweep_seeds(1, 5)
-  assert seeds[0] == 1 and len(set(seeds)) == 5
+  assert seeds == [1, 2, 3, 4, 5]
+  # A launch of a million rows, sixteen to a batch.
   batches = 1_000_000 // 16
-  drawn = [set(range(seed, seed + batches)) for seed in seeds]
+  drawn = [{
+      seeding.derive_seeded_batch_seed(seed, batch) for batch in range(batches)
+  } for seed in seeds]
   assert not any(a & b for i, a in enumerate(drawn) for b in drawn[i + 1:])
-  # A second sweep started elsewhere shares no batch with the first.
-  other = loop.sweep_seeds(500_001, 5)
-  assert not any(
-      set(range(seed, seed + batches)) & mine
-      for seed in other
-      for mine in drawn)
 
 
 def _fake_runs(loop, monkeypatch, value):

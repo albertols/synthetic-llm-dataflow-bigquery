@@ -156,6 +156,6 @@ uv run --no-sync python3 scripts/doc/make_local_loop_figures.py                 
 uv run --no-sync python3 scripts/doc/make_local_loop_figures.py --table-coupled  # the table of §1
 ```
 
-Raw evidence: `runs/local_loop/_sweeps/<SWEEP>/sweep.json` of the sweeps named in the script and the scoreboards of their runs (local, gitignored). Before and after are sweeps over the same five seeds, 1,000,003 apart. The ladder is the exception: its four stages are single runs, the two middle ones of intermediate builds of this change (the copula alone; the copula with relations), recorded when they were made, and its first and last are the single runs of the first pass.
+Raw evidence: `runs/local_loop/_sweeps/<SWEEP>/sweep.json` of the sweeps named in the script and the scoreboards of their runs (local, gitignored). Before and after are sweeps over the same five seeds, 1,000,003 apart; they were made before the pipeline's batch seeds were fixed ([the baseline](2026-12-03-local-inner-loop-baseline.md) §3), and seeds that far apart shared no batch then either. The ladder is the exception: its four stages are single runs, the two middle ones of intermediate builds of this change (the copula alone; the copula with relations), recorded when they were made, and its first and last are the single runs of the first pass.
 
 Palette: BLUE = the source, ORANGE = a defect, AQUA = healthy, as in the rest of the asset set; the script prints their OKLab separation on every run. External sources are linked where they are used and listed in ADR 0048, retrieved 2026-12-02.

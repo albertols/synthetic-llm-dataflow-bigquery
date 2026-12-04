@@ -111,9 +111,33 @@ How to read it:
 *Claim: asked of thirty readings at 95 % each, unchanged code is usually accused of a change; asked of the comparison as a whole, one time in twenty.*
 Ask thirty questions and accept a one-in-twenty error on each, and a wrong "yes" somewhere is the likely outcome. Formally, for `m` independent readings each tested at level `α` the chance of at least one false call is `1 − (1 − α)^m`; testing each at `α / m` bounds it by `α` whatever the dependence between the readings (the Bonferroni bound; [Dunn, *JASA* 1961](https://doi.org/10.1080/01621459.1961.10482090)). `scripts/local/sweeps.py::compare` shares its 5 % over the readings it can judge, with Welch's interval for each ([Welch, *Biometrika* 1947](https://doi.org/10.1093/biomet/34.1-2.28)), which is why the margins above are wider than twice the spread.
 
-### Neighbouring seeds are not two samples
+### Neighbouring seeds were not two samples; now any two are
 
-The first sweeps of this pass ran seeds 1 to 5 and reported a spread a tenth of the one above. They were nearly the same run five times: with an explicit seed the pipeline draws batch `b` from `seed + b` (`GenerateBatchDoFn._batch_seeds`, `sdfb_beam/dofns/generate.py`), so seed 2 is seed 1 moved along by one batch, and the two landed 4,976 of 5,000 rows the same. A sweep now spaces its seeds by 1,000,003, more than any launch here has batches, and its five launches share no row. The pipeline is unchanged; anyone choosing two seeds by hand for an A/B pair should choose them as far apart.
+The first sweeps of this pass ran seeds 1 to 5 and reported a spread a tenth of the one above. They were nearly the same run five times: with an explicit seed the pipeline drew batch `b` from `seed + b`, so seed 2 was seed 1 moved along by one batch:
+
+| batch | 0 | 1 | 2 | … | the last, `n` |
+|---|---:|---:|---:|---|---:|
+| the launch seeded 1 drew it from seed | 1 | 2 | 3 | … | `n + 1` |
+| the launch seeded 2 drew it from seed | 2 | 3 | 4 | … | `n + 2` |
+
+Every seed but the first of one launch and the last of the other is in both rows. The baseline above was therefore measured on seeds 1,000,003 apart, more than any launch here has batches.
+
+The cause is fixed in the pipeline since (2026-12-04). A batch's seed is a hash of the pair (seed, batch id), the way it already was for the pair (run id, batch id) when no seed is given (`sdfb_core.seeding.derive_seeded_batch_seed`, called by `GenerateRecordsDoFn._batch_seeds` in `sdfb_beam/dofns/generate.py`). A sweep's seeds now follow one another, and one was made on seeds 1 to 5 to check it:
+
+<!-- seeds-table:begin -->
+| a batch's seed, in a launch with an explicit seed | rows the launches seeded 1 and 2 landed the same | pickup after drop-off, seeds 1 to 5 | readings moved against the baseline |
+|---|---:|---:|---:|
+| `seed + batch id` (until 2026-12-04) | 4,976 of 5,000 | not kept | not judged |
+| a hash of the pair (now) | 0 of 5,000 | 49.8% ± 0.5 | 0 of 26 |
+
+The baseline of that cell (`trips`, `b1_rag`), on seeds 1,000,003 apart: 49.8% ± 0.3.
+<!-- seeds-table:end -->
+
+How to read it:
+
+- **Two neighbouring seeds share no row any more**, and neither do any two of the sweep's five launches. A batch is one stream of draws, named by its seed; hashed, the pair (1, 1) and the pair (2, 0) are two names.
+- **The baseline did not need to be measured again.** Its seeds shared no batch under the sum, which is all the hash changes for them, and the sweep made after the fix sits inside its spread on every reading judged. A launch with the seeds of a baseline sweep does land other rows today than it did then: a seed names a stream, and the streams were renamed.
+- **The engines are not involved.** They take a batch's seed and draw from it as before; what changed is which seed a batch is given (`_batch_seeds`), and only when the launch names one.
 
 ## 4. What the baseline is for
 
@@ -164,6 +188,6 @@ uv run --no-sync python3 scripts/doc/make_local_loop_figures.py           # the 
 uv run --no-sync python3 scripts/doc/make_local_loop_figures.py --table   # the tables of §2 and §3
 ```
 
-Raw evidence: `runs/local_loop/_sweeps/<SWEEP>/sweep.json` of the sweeps named in the `MEASURED` block and the scoreboards of their runs (local, gitignored). Five seeds per cell, 1,000,003 apart.
+Raw evidence: `runs/local_loop/_sweeps/<SWEEP>/sweep.json` of the sweeps named in the `MEASURED` block and the scoreboards of their runs (local, gitignored). Five seeds per cell, 1,000,003 apart for the baseline (made before the batch seeds were fixed, §3) and 1 to 5 for the sweep made after.
 
 Palette: BLUE = the source, ORANGE = a defect, as in the rest of the asset set; the script prints their OKLab separation on every run. The data is public: NYC taxi trips from `bigquery-public-data.new_york_taxi_trips`, as published in the bucket of Google's [Analytics Lakehouse solution](https://github.com/GoogleCloudPlatform/terraform-google-analytics-lakehouse) (read 2026-12-03).
