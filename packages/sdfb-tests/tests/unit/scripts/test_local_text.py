@@ -43,6 +43,7 @@ from sdfb_core.contracts.prompt_constraint import (
     parse_prompt_constraint,
 )
 from sdfb_core.observability import format_milestone
+from sdfb_core.rag.embedding import HashingEmbedder
 
 _LOCAL = Path(__file__).resolve().parents[5] / "scripts" / "local"
 _PRODUCTS = 40
@@ -356,6 +357,58 @@ def test_a_setting_is_one_key_of_a_copy_of_the_config(ladder):
   assert sized["free_text"]["pool_max_sequences"] == 25
   with pytest.raises(SystemExit, match=r"section\.key=value"):
     ladder.with_lists(base, 4, ["nonsense"])
+
+
+def test_the_values_embedded_for_a_column_are_its_distinct_ones(ladder):
+  rows = [{"name": name} for name in ("b", "a", "b", None, "", "c", "a")]
+  assert ladder.column_values(rows, "name") == ["b", "a", "c"]
+  assert ladder.column_values(rows, "name", limit=2) == ["b", "a"]
+
+
+def test_rows_are_shuffled_the_same_way_every_time(ladder):
+  rows = [{"id": i, "category": "a" if i < 50 else "b"} for i in range(100)]
+  mixed = ladder.shuffled(rows)
+  assert mixed == ladder.shuffled(list(reversed(rows)))
+  assert sorted(row["id"] for row in mixed) == list(range(100))
+  # Key order was one category after the other; the first rows now hold both.
+  assert {row["category"] for row in mixed[:10]} == {"a", "b"}
+
+
+def test_seeds_are_compared_per_strategy_without_a_launch(ladder):
+  """Two embedders see the same values and each picks eight per strategy;
+    the readings say how many they share, how many groups each spans and
+    how close each set is. Invented values, the hashing embedder twice."""
+  values = [
+      f"{style} {item} number {i}" for i in range(6)
+      for style in ("Slim", "Relaxed", "Vintage")
+      for item in ("Oxford Shirt", "Denim Jacket", "Wool Scarf")
+  ]
+  groups = {value: value.split()[1] for value in values}
+  embedders = {
+      "one": HashingEmbedder(dim=64, seed=1),
+      "two": HashingEmbedder(dim=64, seed=2)
+  }
+  picks = ladder.seed_picks(values, embedders)
+  assert set(picks) == {"one", "two"}
+  for by_strategy in picks.values():
+    assert set(by_strategy) == set(ladder.SEED_STRATEGIES)
+    for chosen in by_strategy.values():
+      assert len(chosen) == ladder.SEEDS and set(chosen) <= set(values)
+  same = ladder.seed_picks(values, {"one": embedders["one"]})
+  assert same["one"] == picks["one"]  # deterministic
+  lines = ladder.seed_readings(picks, embedders["one"], groups)
+  assert [line["strategy"] for line in lines] == list(ladder.SEED_STRATEGIES)
+  for line in lines:
+    assert 0 <= line["common"] <= ladder.SEEDS
+    assert 1 <= line["one_groups"] <= 3 and 1 <= line["two_groups"] <= 3
+    assert -1.0 <= line["one_closeness"] <= 1.0
+    assert line["one_seeds"] == picks["one"][line["strategy"]]
+  text = ladder.seed_table("name", lines)
+  assert text.splitlines()[0] == "name: of 8 seeds"
+  assert len(text.splitlines()) == 1 + len(ladder.SEED_STRATEGIES)
+  assert "one: closeness" in text and "groups" in text
+  # Without groups the reading is left out, not guessed.
+  assert "one_groups" not in ladder.seed_readings(picks, embedders["one"])[0]
 
 
 def test_the_table_has_a_line_per_setting_and_column(ladder):

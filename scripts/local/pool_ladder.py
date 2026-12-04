@@ -46,12 +46,24 @@ emulator keeps every query result it ever computed: after a few dozen
 launches it stops answering, and a measurement should not start in one that
 is about to.
 
+`--seeds` asks an earlier question and launches nothing: which examples
+would seed each column's prompt? Retrieval's one job in `b1_rag` is to pick
+them (`rag.rag_top_k`, 8) among the column's values, by embedder and by
+`--pool_seed_strategy`. For each text column of the table it prints, per
+strategy, how many seeds the hashing embedder and the one at
+`--embedder_uri` have in common, how many groups of `--group_by` each set
+spans, and how close the seeds of each set are to one another:
+
+    uv run python scripts/local/pool_ladder.py --table catalog --seeds \
+        --embedder_uri models/bge-small-en-v1.5/v1 --group_by category
+
 Design: docs/DESIGN.md §1 Architecture (ADR 0047).
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import itertools
 import json
 import subprocess
@@ -66,11 +78,15 @@ from urllib.request import urlopen
 
 import emulator_shims
 import numpy as np
+import public_data
+import run_local
 import seed_emulators
+import text_scenarios
 import yaml
 from google.cloud import bigquery
 from sdfb_core.observability import parse_milestone
-from sdfb_core.rag.embedding import HashingEmbedder
+from sdfb_core.rag.embedding import BgeEmbedder, Embedder, HashingEmbedder
+from sdfb_core.rag.retrieval import select_seed_examples
 
 REPO = Path(__file__).resolve().parents[2]
 RUNS = REPO / "runs" / "local_pool_ladder"
@@ -94,6 +110,12 @@ _COUNTERS = {
 # Pairs compared for `mean_similarity`: every pair of a pool of 512 is
 # 130,816 dot products, more than the reading needs.
 _MAX_PAIRS = 20_000
+# `--seeds`: the strategies of `--pool_seed_strategy`, the seeds a prompt
+# takes (`rag.rag_top_k`), and the rows whose values are embedded
+# (`rag.rag_row_docs_limit`).
+SEED_STRATEGIES = ("centroid", "kcenter", "kcenter_rotate")
+SEEDS = 8
+SEED_ROWS = 1_024
 
 
 def milestones(log: str, name: str) -> list[dict[str, str]]:
@@ -205,13 +227,16 @@ def distinct_n(values: Sequence[str], n: int = 2) -> float:
   return len(set(grams)) / len(grams) if grams else 0.0
 
 
-def mean_similarity(values: Sequence[str], seed: int = 0) -> float:
-  """Mean cosine between pairs of `values`, on the hashing embedder's
-    character n-gram vectors: toward 1 when the values are near copies of
-    one another."""
+def mean_similarity(values: Sequence[str],
+                    seed: int = 0,
+                    embedder: Embedder | None = None) -> float:
+  """Mean cosine between pairs of `values`, on `embedder`'s vectors (the
+    hashing embedder's character n-grams unless one is given): toward 1
+    when the values are near copies of one another."""
   if len(values) < 2:  # noqa: PLR2004 - a pair is two
     return 0.0
-  vectors = np.asarray(HashingEmbedder().embed(list(values)), dtype=float)
+  vectors = np.asarray(
+      (embedder or HashingEmbedder()).embed(list(values)), dtype=float)
   norms = np.linalg.norm(vectors, axis=1, keepdims=True)
   vectors = vectors / np.where(norms == 0, 1.0, norms)
   pairs = list(itertools.combinations(range(len(values)), 2))
@@ -221,6 +246,131 @@ def mean_similarity(values: Sequence[str], seed: int = 0) -> float:
     pairs = [pairs[i] for i in picked]
   left, right = (np.asarray(side) for side in zip(*pairs, strict=True))
   return float(np.mean(np.sum(vectors[left] * vectors[right], axis=1)))
+
+
+def column_values(rows: Sequence[Mapping[str, Any]],
+                  column: str,
+                  limit: int = SEED_ROWS) -> list[str]:
+  """The distinct values of `column` in the first `limit` rows, in order:
+    what `B1RagEngine._column_seed_examples` embeds to pick a column's
+    seeds when no chunk is stored."""
+  seen: dict[Any, None] = {}
+  for row in rows[:limit]:
+    value = row.get(column)
+    if value not in (None, ""):
+      seen.setdefault(value)
+  return [str(value) for value in seen]
+
+
+def shuffled(rows: Sequence[Mapping[str, Any]],
+             key: str = "id") -> list[Mapping[str, Any]]:
+  """`rows` in an order that does not follow `key`, the same every time: a
+    launch's reference sample is ordered by a fingerprint of the row, while
+    a public table read in key order is one category after another."""
+  return sorted(
+      rows,
+      key=lambda row: hashlib.blake2b(
+          str(row[key]).encode("utf-8"), digest_size=8).digest())
+
+
+def seed_picks(values: Sequence[str],
+               embedders: Mapping[str, Embedder],
+               k: int = SEEDS) -> dict[str, dict[str, list[str]]]:
+  """embedder name -> strategy -> the `k` values a pool prompt would be
+    seeded with on its first attempt (`retrieval.select_seed_examples`).
+
+    Every embedder embeds before any index is built, as the engine does: on
+    macOS, torch loading after faiss has started its threads takes the
+    process down."""
+  vectors = {
+      name: embedder.embed(list(values)) for name, embedder in embedders.items()
+  }
+  return {
+      name: {
+          strategy:
+              select_seed_examples(vectors[name], values, k, strategy=strategy)
+          for strategy in SEED_STRATEGIES
+      } for name in embedders
+  }
+
+
+def seed_readings(
+    picks: Mapping[str, Mapping[str, Sequence[str]]],
+    judge: Embedder,
+    groups: Mapping[str, Any] | None = None) -> list[dict[str, Any]]:
+  """One line per strategy: the seeds the embedders have in common, and
+    per embedder how close its seeds are in `judge`'s space (`closeness`,
+    a mean cosine: lower is a wider spread) and how many of `groups` (value
+    -> group) they span."""
+  lines = []
+  for strategy in SEED_STRATEGIES:
+    sets = {name: list(by[strategy]) for name, by in picks.items()}
+    line: dict[str, Any] = {
+        "strategy": strategy,
+        "common": len(set.intersection(*(set(s) for s in sets.values())))
+    }
+    for name, chosen in sets.items():
+      line[f"{name}_closeness"] = round(
+          mean_similarity(chosen, embedder=judge), 3)
+      if groups is not None:
+        line[f"{name}_groups"] = len({groups[seed] for seed in chosen})
+      line[f"{name}_seeds"] = chosen
+    lines.append(line)
+  return lines
+
+
+def seed_table(column: str, lines: Sequence[Mapping[str, Any]]) -> str:
+  """`seed_readings` as text: a line per strategy, a block per embedder."""
+  names = [key[:-6] for key in lines[0] if key.endswith("_seeds")]
+  out = [f"{column}: of {SEEDS} seeds"]
+  for line in lines:
+    strategy, common = line["strategy"], line["common"]
+    parts = [f"{strategy:<15}", f"common {common}"]
+    for name in names:
+      closeness = line[f"{name}_closeness"]
+      parts.append(f"{name}: closeness {closeness:.3f}")
+      spanned = line.get(f"{name}_groups")
+      if spanned is not None:
+        parts.append(f"groups {spanned}")
+    out.append("  " + "  ".join(parts))
+  return "\n".join(out)
+
+
+def compare_seeds(args: argparse.Namespace) -> int:
+  """`--seeds`: the seeds of every text column of the table, per embedder
+    and strategy. No launch, no emulator, no model server."""
+  run_local.allow_two_openmp_runtimes()
+  source = text_scenarios.build(args.table, public_data.read())
+  rows = shuffled(source.to_pylist())[:SEED_ROWS]
+  real = BgeEmbedder(args.embedder_uri)
+  # The fallback embedder of the engine, at the size it builds it with
+  # (`engine.py::setup`).
+  embedders = {"hashing": HashingEmbedder(dim=384), "bge": real}
+  stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+  out = RUNS / f"{stamp}-{args.table}-seeds"
+  out.mkdir(parents=True, exist_ok=True)
+  results = {}
+  for column, constraint in text_scenarios.constrained(args.table).items():
+    if constraint.get("route") != "llm":
+      continue
+    values = column_values(rows, column)
+    groups = None
+    if args.group_by:
+      groups = {
+          str(row[column]): row[args.group_by]
+          for row in rows
+          if row.get(column) not in (None, "")
+      }
+    lines = seed_readings(seed_picks(values, embedders), real, groups)
+    results[column] = {"values": len(values), "strategies": lines}
+    if groups is not None:
+      spanned = len(set(groups.values()))
+      results[column]["groups"] = spanned
+      print(f"{len(values)} values in {spanned} groups")
+    print(seed_table(column, lines), flush=True)
+  (out / "seeds.json").write_text(json.dumps(results, indent=1), "utf-8")
+  print(f"written to {out.relative_to(REPO)}")
+  return 0
 
 
 def with_lists(config: Mapping[str, Any],
@@ -390,8 +540,24 @@ def main(argv: list[str] | None = None) -> int:
       action="store_true",
       help="reset the emulators and seed the table before the first launch")
   parser.add_argument(
+      "--seeds",
+      action="store_true",
+      help="launch nothing: print which examples would seed each text "
+      "column's prompt, per embedder and seed strategy")
+  parser.add_argument(
+      "--embedder_uri",
+      default="models/bge-small-en-v1.5/v1",
+      help="--seeds: the embedder compared with the hashing one "
+      "(default: %(default)s)")
+  parser.add_argument(
+      "--group_by",
+      help="--seeds: a column of the table; how many of its values the "
+      "seeds' rows span")
+  parser.add_argument(
       "passthrough", nargs="*", help="flags for the launcher, after `--`")
   args = parser.parse_args(sys.argv[1:] if argv is None else argv)
+  if args.seeds:
+    return compare_seeds(args)
   emulator_shims.install()
   if args.fresh:
     for step in ([str(STACK),
