@@ -35,6 +35,7 @@ Design: docs/DESIGN.md §5 Fidelity; §6 Throughput
 
 from __future__ import annotations
 
+import pytest
 from sdfb_core.config.model import DEFAULT_CONFIG
 from sdfb_core.contracts import TableSchema
 from sdfb_core.engines.b1_rag.engine import B1RagEngine, _pool_llm_yield
@@ -289,6 +290,28 @@ def test_clean_pool_build_logs_per_column_milestone_with_counts(caplog):
   assert "format_rejected" in m
   assert m["pattern_guided"] == "True"
   assert float(m["seconds"]) >= 0.0
+
+
+def test_pool_built_milestone_says_what_the_ladder_asked_for_and_kept(caplog):
+  """A request is sized from the yield: the values the pool kept over the
+    values the ladder asked the model for. The milestone carries both, with
+    the round trips and the lists a round, so that number can be read off
+    any launch log."""
+  client = _SchemaRecordingClient()
+  with caplog.at_level("INFO"):
+    B1RagEngine().setup(client, _gate_ctx())
+  (m,) = [
+      m for m in (parse_milestone(r.getMessage()) for r in caplog.records)
+      if m and m["name"] == "freetext_pool_built"
+  ]
+  rounds, lists, asked = int(m["rounds"]), int(m["lists"]), int(m["asked"])
+  kept = int(m["llm_values"])
+  assert rounds >= 1 and lists == DEFAULT_CONFIG.free_text.pool_parallel_choices
+  assert asked == rounds * lists * min(
+      int(m["target"]), DEFAULT_CONFIG.free_text.pool_values_per_call)
+  assert 0 <= kept <= int(m["parsed"]) <= asked
+  assert float(m["yield"]) == pytest.approx(kept / asked, abs=1e-3)
+  assert int(m["copies"]) >= int(m["echoes"]) >= 0
 
 
 def test_pool_built_milestone_reports_pattern_guided_false_by_default(caplog):

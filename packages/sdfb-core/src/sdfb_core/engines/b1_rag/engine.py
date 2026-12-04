@@ -1940,6 +1940,7 @@ class B1RagEngine(GenerationEngine):
       )
       pool = []
       format_rejected = 0
+      ladder_counts = _ladder_counts(None, per_call, ladder)
       self._pool_build_info[prof.name] = {
           "target": target,
           "attempts": 0,
@@ -1948,6 +1949,7 @@ class B1RagEngine(GenerationEngine):
     else:
       pool = self._resolve_pool_yield(prof, y, per_call, target, source_values)
       format_rejected = y.format_rejected
+      ladder_counts = _ladder_counts(y, per_call, ladder)
       self._pool_build_info[prof.name] = {
           "target": target,
           "attempts": y.attempts,
@@ -1981,7 +1983,10 @@ class B1RagEngine(GenerationEngine):
     # format_rejected on a CLEAN build (stagnated/undersized/fallback
     # cover the unhealthy paths), and per-ladder seconds that
     # disaggregate b1_pools_built (whose total absorbs the lazy vLLM
-    # ignition inside the first column's first call).
+    # ignition inside the first column's first call). The ladder's own
+    # counts ride along (`_ladder_counts`): how many round trips it made,
+    # how many values it asked for and how many of them the pool kept is
+    # what a request is sized from.
     log_milestone(
         "freetext_pool_built",
         column=prof.name,
@@ -1990,6 +1995,7 @@ class B1RagEngine(GenerationEngine):
         format_rejected=format_rejected,
         pattern_guided=pattern_guided,
         seconds=round(time.monotonic() - t_column, 1),
+        **ladder_counts,
     )
     return final
 
@@ -2419,6 +2425,43 @@ def _pool_llm_yield(
       n_format_rejected,
       hit_stagnation,
   )
+
+
+def _ladder_counts(y: _PoolYield | None, per_call: int,
+                   ladder: FreeTextSettings) -> dict[str, Any]:
+  """What one column's ladder asked the model for and what it kept, for
+    the `freetext_pool_built` milestone.
+
+    ``rounds`` round trips of ``lists`` completions each, ``asked`` values
+    requested in all, ``parsed`` returned, ``llm_values`` kept (novel, in
+    format, not a source value), ``copies`` rejected as source values and
+    ``echoes`` among them shown in the prompt. ``yield`` is kept over asked:
+    the number a first round is sized from. All zero when the client failed
+    before a single round (``y`` is None).
+    """
+  lists = max(1, ladder.pool_parallel_choices)
+  if y is None:
+    return {
+        "rounds": 0,
+        "lists": lists,
+        "asked": 0,
+        "parsed": 0,
+        "llm_values": 0,
+        "copies": 0,
+        "echoes": 0,
+        "yield": 0.0
+    }
+  asked = y.attempts * lists * per_call
+  return {
+      "rounds": y.attempts,
+      "lists": lists,
+      "asked": asked,
+      "parsed": y.parsed,
+      "llm_values": len(y.pool),
+      "copies": y.copies,
+      "echoes": y.prompt_echoes,
+      "yield": round(len(y.pool) / asked, 3) if asked else 0.0,
+  }
 
 
 def _absorb_round(
