@@ -254,6 +254,12 @@ export const ADRS: readonly AdrRef[] = [
     title: "A local Apple Silicon stack: the production client over vllm-metal, BigQuery and GCS emulators",
     file: "0047-local-macos-inference-and-emulators.md",
   },
+  {
+    number: "0049",
+    section: 2,
+    title: "`b2_library` fits an `sdgx` model for how the columns of a row go together; the profiles keep the values",
+    file: "0049-b2-sdgx-joint-model.md",
+  },
 ];
 
 const BY_NUMBER = new Map(ADRS.map((adr) => [adr.number, adr]));

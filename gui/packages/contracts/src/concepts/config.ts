@@ -69,6 +69,7 @@ export const ADRS: Readonly<Record<string, { file: string; title: string }>> = {
     file: "0047-local-macos-inference-and-emulators.md",
     title: "A local Apple Silicon stack: the production client over vllm-metal, BigQuery and GCS emulators",
   },
+  "0049": { file: "0049-b2-sdgx-joint-model.md", title: "b2_library fits an sdgx model for how columns go together" },
 };
 
 export const adrLink = (number: string): ConceptLink | null => {
