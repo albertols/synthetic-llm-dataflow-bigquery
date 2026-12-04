@@ -226,7 +226,7 @@ It is safe to re-run and does five things:
 | LLM server | `brew tap vllm-project/vllm-metal https://github.com/vllm-project/vllm-metal` then `brew install vllm-project/vllm-metal/vllm-metal` | a private Python 3.12; about 2.3 GB and 6 minutes. It does not support Python 3.14, which is why it is not a project dependency |
 | Python client | `uv sync --all-packages --group dev --extra local` | adds `openai`, the client library production also uses |
 | Weights (`--weights`) | `Qwen/Qwen2.5-7B-Instruct` → `models/qwen-2.5-7b-instruct/v1` | 14.2 GiB, once; `models/` is gitignored |
-| Public tables (`--data`) | six `thelook_ecommerce` tables → `data/thelook_ecommerce/` | 47 MB, once, from a public bucket that needs no account; checksums pinned; `data/` is gitignored |
+| Public tables (`--data`) | six `thelook_ecommerce` tables → `data/thelook_ecommerce/`; two months of NYC taxi trips → `data/nyc_taxi/` | 65 MB, once, from a public bucket that needs no account; checksums pinned; `data/` is gitignored |
 
 The weights are the unconverted Hugging Face checkpoint (bf16 safetensors), the same files a
 Dataflow launch reads from GCS. This download is the only time the Hub is contacted: the
@@ -256,7 +256,7 @@ how to keep the model server running between runs are in one place:
 **[`docs/LOCAL_STACK.md`](docs/LOCAL_STACK.md)**. The shortest loop:
 
 ```bash
-scripts/local/stack.sh up        # Colima (if stopped) + both emulators + seed
+scripts/local/stack.sh up        # Colima (if stopped, 4 CPU / 8 GiB) + the emulators + seed
 uv run python scripts/local/run_local.py --table customers          # one table, real model
 uv run python scripts/local/run_local.py --table order_items \
     --source_dataset thelook_ecommerce \
@@ -298,7 +298,7 @@ uv run pytest -m "local_llm or emulator" -q   # all of it, including a real-mode
 | BigQuery / GCS | the real services | emulators; see the limits below |
 
 The emulator is an approximation and has to be reset now and then; its limits are listed in
-[`docs/LOCAL_STACK.md`](docs/LOCAL_STACK.md) §9. Speed and memory on a laptop say nothing
+[`docs/LOCAL_STACK.md`](docs/LOCAL_STACK.md) §10. Speed and memory on a laptop say nothing
 about L4/T4 throughput: for that, see [`docs/RUN_PLAYBOOK.md`](docs/RUN_PLAYBOOK.md).
 
 Why vllm-metal and not vllm-mlx, with the measurements:
@@ -310,9 +310,9 @@ Why vllm-metal and not vllm-mlx, with the measurements:
 |---|---|---|
 | `no vllm executable on PATH` | server not installed, or a shell opened before the install | `scripts/local/bootstrap_macos.sh`; open a new shell |
 | `docker: unknown shorthand flag: 'f'` | Homebrew ships compose as `docker-compose`, not the `docker compose` plugin | use `scripts/local/stack.sh`, which handles both |
-| Server starts, then the Mac swaps heavily | not enough free unified memory for a 14 GiB checkpoint | close memory-heavy apps; `stack.sh stop-vm` returns the VM's 2 GB |
+| Server starts, then the Mac swaps heavily | not enough free unified memory for a 14 GiB checkpoint | close memory-heavy apps; `stack.sh stop-vm` returns the VM's memory (8 GiB by default, `docs/LOCAL_STACK.md` §10) |
 
-Everything that can go wrong once it is installed: [`docs/LOCAL_STACK.md`](docs/LOCAL_STACK.md) §10.
+Everything that can go wrong once it is installed: [`docs/LOCAL_STACK.md`](docs/LOCAL_STACK.md) §11.
 
 ---
 

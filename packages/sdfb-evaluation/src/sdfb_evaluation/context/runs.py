@@ -58,7 +58,7 @@ from sdfb_evaluation.context.jobs import iso_timestamp, parse_timestamp
 
 __all__ = [
     "RECORD_READ_COLUMNS", "of_job", "rows_of_jobs", "runs_for", "runs_of_job",
-    "split_run_id"
+    "shaped", "split_run_id"
 ]
 
 _DATASET_RE = re.compile(
@@ -99,7 +99,12 @@ def _source(quality_dataset: str, table_name: str) -> str:
   return f"`{match.group(1)}.{match.group(2)}.{table_name}`"
 
 
-def _shaped(rows: Any) -> list[dict]:
+def shaped(rows: Any) -> list[dict]:
+  """`validation_runs` rows as every reader here returns them: the columns
+  this module reads (absent ones None), timestamps as RFC 3339 text, the
+  launch's base run id and the table's index split out of `run_id`, in
+  table order. Also what an offline fixture's rows go through
+  (`cli.fixture`), so a launch is described the same way either route."""
   out = []
   for row in rows:
     record = {
@@ -188,7 +193,7 @@ def runs_for(bq: Any,
          f"FROM {source}\n"
          f"WHERE {where}\n"
          "ORDER BY created_at, run_id")
-  return _shaped(bq.query(sql, params))
+  return shaped(bq.query(sql, params))
 
 
 def runs_of_job(bq: Any,
@@ -218,7 +223,7 @@ def runs_of_job(bq: Any,
       row for row in bq.query(sql, params)
       if of_job(row.get("job_id"), row.get("job_name"), job_id, job_name)
   ]
-  return _shaped(own)
+  return shaped(own)
 
 
 def rows_of_jobs(rows: Sequence[Mapping[str, Any]], job_ids: Sequence[str],

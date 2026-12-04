@@ -20,6 +20,15 @@ config_version: 1
 io:
   dlq_table: sdfb-local.synthetic_data_quality.dlq
   validation_runs_table: sdfb-local.synthetic_data_quality.validation_runs
+  # Stores a deployment provisions from config/bq_schema/, which the seed
+  # step creates too. With them a local launch runs the branches a Dataflow
+  # launch runs: the free-text pool branch and its barrier, the source
+  # statistics and the fan-out cache.
+  freetext_pools_table: sdfb-local.synthetic_rag.freetext_pools
+  source_stats_table: sdfb-local.synthetic_rag.source_table_stats
+  fk_fanout_stats_table: sdfb-local.synthetic_data_quality.fk_fanout_stats
+  # The RAG chunks: as in generator.local.example.yaml.
+  rag_chunks_table: sdfb-local.synthetic_rag.rag_chunks
   create_if_not_exists: 'true'
 free_text:
   # Both lines exist so that a run on the `customers` fixture really calls

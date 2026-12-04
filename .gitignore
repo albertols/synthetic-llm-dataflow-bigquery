@@ -88,3 +88,4 @@ gui/apps/web/src/brands/local/
 # Public sample data for the local stack (scripts/local/public_data.py):
 # downloaded once per machine, never committed.
 /data/
+/issues/

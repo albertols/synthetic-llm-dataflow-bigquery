@@ -109,6 +109,47 @@ runs/evaluation_reports/<REPORT_ID>/
           [evaluation_probes.json] [row_review.json]
 ```
 
+### Local stack variant (no GCP: `scripts/local/loop.py`)
+
+On the Apple Silicon local stack ([`docs/LOCAL_STACK.md`](../../docs/LOCAL_STACK.md)
+§8) there is no project, no Dataflow job and no `evaluation_*` table:
+`loop.py` runs the evaluator offline on what a local launch landed and writes
+the digest itself. Give `LOCAL_RUNS` (folder names under `runs/local_loop/`,
+listed by `loop.py list`) instead of `EVALUATION_IDS`, and read the steps with
+the substitutions below. Everything not named here applies unchanged, the
+judge's rules first of all.
+
+| Step | With GCP | On the local stack |
+| :-- | :-- | :-- |
+| 0 | ADC | nothing to authenticate; a finished run is files, the stack need not be up |
+| 1 | `digest --project …` | one run: its digest is already `runs/local_loop/<RUN>/digest/{real,oss}/evaluation_digest.json`. Several runs (two engines, or before and after a change): `digest --report-json runs/local_loop/<A>/report.json --report-json runs/local_loop/<B>/report.json --report-id <REPORT_ID>` |
+| 3 | read the digest | the same, then `runs/local_loop/<RUN>/scoreboard.md`: its *rules* and *partitions* blocks measure, on every run, what Step 5's probes measure on request |
+| 4 | `validation_runs`, `runs/<JOB_ID>/real/` | the launch's log, `runs/local_loop/<RUN>/launch.log`, carries the same `SDFB_MILESTONE name=…` lines the table of Step 4 names (`grep -o 'SDFB_MILESTONE name=[a-z_0-9]*' launch.log \| sort \| uniq -c`); the gate's row is `peek.py runs` |
+| 5 | SQL probes, billed | not run. `scoreboard.json` → `tables.<table>.rules` holds the same readings: an `ordered` rule is `temporal_order`, a `determines` rule is `combination` for a pair that is a function, and `null_together` and `calendar_part` have no probe. A one-off aggregate: `peek.py sql "<query>"` |
+| 6 | sample rows from BigQuery | `runs/local_loop/<RUN>/fixture/<table>.synthetic.json` (and `.source.json`), same rubric |
+| 8 to 10 | `runs/evaluation_reports/<REPORT_ID>/` | the same folder and the same three files |
+
+A change to an engine is read as a pair: the run before and the run after,
+same table, same `--num_rows`, same seed flags. `loop.py compare <A> <B>`
+prints the two scoreboards line by line; the report states the change against
+the evaluator's noise floor, never against the eye.
+
+What a local run cannot say, to be written in the report and not left out:
+
+- **Cost and throughput.** One machine, `FnApiRunner`, no GPU billing. The
+  cost and execution levers of Step 7 are out of reach.
+- **Scale.** The scenario tables hold 24,000 rows and the reference sample is
+  the same 10,000 rows a deployment takes, so the sample is a far larger share
+  of the source than on a warehouse table: readings that are limited by the
+  sample (`baseline_limited_share`) look better here than they will there.
+- **The model, by default.** With the product's defaults the public tables
+  need no LLM call (`llm_route_unused`). A finding about free-text quality
+  needs a run with `-- --freetext_expansion=off` and the real client.
+
+The local sources are public (`thelook_ecommerce`, NYC taxi trips), so their
+real names are not sensitive. The `oss/` side is aliased all the same, and a
+report that sets a local run beside a deployment's stays in alias space.
+
 ---
 
 ## The judge's rules (they bind every step)

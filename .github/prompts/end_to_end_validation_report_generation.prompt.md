@@ -109,6 +109,42 @@ report itself stays under `output/`. (Bundles land in the gitignored local
 `docs/releases/<version>/evidence/<JOB_ID>/` — the layout is identical, and it
 stays out of the public repo: `scripts/dsg/precheck.py` rejects `**/evidence/**`.)
 
+### Local stack variant (no GCP: emulators and `scripts/local/loop.py`)
+
+A launch on the Apple Silicon local stack
+([`docs/LOCAL_STACK.md`](../../docs/LOCAL_STACK.md)) has no Dataflow job, no
+region and no Cloud Logging. It has everything else this report reads: a
+source and a landing table, `validation_runs`, the DLQ, and the launch's own
+log with every `SDFB_MILESTONE` line. The scripts below build their clients
+from ADC; `scripts/local/on_emulators.py <script> <its arguments>` runs each
+one unchanged against the emulators. Verified on the emulators (2026-12-03):
+`e2e_fetch_samples.py`, `e2e_gcp_probe.py`, `freetext_crosscheck.py` and
+`source_synthetic_stats_diff.py` complete and read the tables they name.
+
+Use `PROJECT=sdfb-local`, the emulator's datasets (`peek.py tables`), and for
+`<JOB_ID>` the launch's run id (`peek.py runs`; a loop run prints it in
+`scoreboard.json` → `run_id`): the bundle folder is then `runs/<RUN_ID>/`.
+
+| Step | With GCP | On the local stack |
+|---|---|---|
+| 0 | ADC, mandatory | skip: `scripts/local/stack.sh status` must show both emulators up, nothing else |
+| 1.5 | `e2e_fetch_samples.py` | `on_emulators.py scripts/e2e/e2e_fetch_samples.py --project sdfb-local --landing-fqn <LANDING_FQN> --job-id <RUN_ID> …` |
+| 2 | offline, on the CSVs | unchanged. `SCHEMA`: the source table's schema (`peek.py schema <dataset>.<table>`); a public table has no `config/bq_schema/` file |
+| 3, BigQuery part | `e2e_gcp_probe.py` | `on_emulators.py scripts/e2e/e2e_gcp_probe.py --project sdfb-local --source-fqn … --landing-fqn … --quality-dataset sdfb-local.synthetic_data_quality --pk <PK> --run-id <RUN_ID> --out …` with **no** `--job-id`: memorization, repetition, the PK analysis and the quality tables are computed; the `dataflow` section stays empty |
+| 3, Dataflow part | job metrics, phase markers, worker logs | **not available, say so.** No wall-clock per stage, no vCPU or GPU seconds, no accelerator, no batch re-execution. What replaces the worker logs: the launch log (`runs/local_loop/<RUN>/launch.log`, or the terminal output of `run_local.py`), where the same milestones are printed. `grep -o 'SDFB_MILESTONE name=[a-z_0-9]*' launch.log \| sort \| uniq -c` is the milestone census, and the LLM-lifecycle forensics read `vllm_spawn`, `vllm_ready` or `vllm_reuse`, `freetext_llm_fallback … error=` from it. A local log is never truncated |
+| 3.5 | crosscheck, stats diff | `on_emulators.py scripts/e2e/freetext_crosscheck.py …` and `on_emulators.py scripts/e2e/source_synthetic_stats_diff.py …`, same arguments |
+| 3.6 | `sdfb-eval --job_id --region` | `uv run python scripts/local/loop.py eval --table <TABLE> --source_dataset <DATASET>` (or `run`, which launches first): the evaluator offline, with the scoreboard's rules and partitions beside it. Read the evaluation with the evaluation prompt's own local variant |
+| 4, 5 | defects traced to code; the report | unchanged. Under *Execution* write what a local run cannot measure instead of leaving the section empty |
+| 5.5 | relationship card from the launcher log | unchanged: the `relationship_model … sha=` milestone is in the launch log |
+| 6 | `e2e_bundle_export.py` | unchanged, with `--job-id <RUN_ID>` |
+
+None of these scripts takes a quantile from SQL, which matters because the
+emulator returns `APPROX_QUANTILES` unsorted; they do use `APPROX_TOP_COUNT`,
+which it answers. A script that fails there fails on SQL the emulator does not
+speak: report the statement, do not work around it by hand. Keep the tables
+small enough for the emulator (`docs/LOCAL_STACK.md` §10) and reset it between
+long sessions.
+
 ---
 
 ## Step 0 — PREREQUISITE: verify GCP access (ADC), fail fast otherwise
@@ -146,7 +182,8 @@ Read these and summarise what each engine is *designed* to do (ground
 1. `packages/sdfb-beam/src/sdfb_beam/pipeline.py` — DAG wiring, `PipelineConfig`
    (`seed` default), batch specs, the validation-run gate.
 2. `packages/sdfb-beam/src/sdfb_beam/dofns/generate.py` — per-batch `seed`
-   threading (`base_seed + batch_id`), engine lifecycle, embedder warm-pull.
+   threading (a hash of the seed, or of the run id, and the batch id),
+   engine lifecycle, embedder warm-pull.
 3. `packages/sdfb-core/src/sdfb_core/engines/b1_rag/engine.py` +
    `profile.py` — `_mix_seed` (None→fixed default), free-text pool bound,
    column-kind thresholds.

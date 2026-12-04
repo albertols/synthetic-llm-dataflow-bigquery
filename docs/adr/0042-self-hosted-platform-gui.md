@@ -95,6 +95,8 @@ like any other path.
   - a pipeline or DSG dependency on `gui/`;
   - Looker, Looker Studio / Data Studio and Dataplex, as before.
 
+- **Extended by [ADR 0047](0047-local-macos-inference-and-emulators.md) D13 (2026-12-03):** the same server can read a BigQuery emulator on this machine (`BQ_EMULATOR_HOST`, loopback only, no credentials), which is how the local inner loop's run history is browsed. Nothing above is relaxed: the queries, the read-only assertion, the dry run and the contract validation are the ones BigQuery gets, and the GUI still writes nothing. The one difference is in emulator mode only: query parameters are written into the SQL as typed literals, because that emulator does not implement typed parameters.
+
 ## Alternatives rejected
 
 - **A static documentation site only** ([mdBook](https://rust-lang.github.io/mdBook/) or similar; ROADMAP M3). A site renders the committed Markdown and figures. It cannot read a run's tables, compare two runs, or show what a knob does to live numbers. It stays on the M3 list as a way to publish `docs/`, not as the GUI.

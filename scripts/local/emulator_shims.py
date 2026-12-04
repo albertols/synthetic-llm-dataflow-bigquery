@@ -27,7 +27,9 @@ uses:
 So the shim sets the two variables, makes `google.auth.default()` return
 anonymous credentials, and repoints that one class attribute. It also bounds
 the BigQuery client's retries, which the emulator's error codes would
-otherwise stretch to minutes (`_cap_bigquery_retries`). It patches
+otherwise stretch to minutes (`_cap_bigquery_retries`), and hands the
+emulator a large Beam load job in parts, because the emulator reads a load
+job's whole input into memory (`_split_large_beam_loads`). It patches
 process state, which is why it only works with an in-process runner
 (`FnApiRunner`, the launcher's choice) and why it refuses any host that is
 not loopback: anonymous credentials must never be aimed at a real endpoint.
@@ -44,14 +46,27 @@ Design: docs/DESIGN.md §1 Architecture (ADR 0047).
 from __future__ import annotations
 
 import os
+from collections.abc import Iterable, Iterator
 from urllib.parse import urlsplit
 
 DEFAULT_BIGQUERY_HOST = "http://127.0.0.1:9050"
 DEFAULT_GCS_HOST = "http://127.0.0.1:4443"
 DEFAULT_PROJECT = "sdfb-local"
+# The GCS emulator's one bucket: the launcher's temp location, the seed
+# files, and the rows of the load jobs `_load_json_through_gcs` reroutes.
+DEFAULT_BUCKET = "sdfb-local"
+SHIM_LOAD_PREFIX = "shim-loads"
 
 # How long a BigQuery call may be retried against the emulator.
 RETRY_DEADLINE_S = 5.0
+
+# A Beam load job whose staged input is larger than the first is handed to
+# the emulator as several jobs of about the second, in bytes. One million
+# landed rows are a single 500 MB object, which the emulator reads whole
+# into several gigabytes of heap; about 100,000 rows at a time it holds.
+LOAD_SPLIT_BYTES = 64 * 1024 * 1024
+LOAD_PART_BYTES = 48 * 1024 * 1024
+NDJSON = "NEWLINE_DELIMITED_JSON"
 
 _LOOPBACK = frozenset({"127.0.0.1", "localhost", "::1"})
 
@@ -119,6 +134,8 @@ def install(
   gce_metadata_util.fetch_dataflow_job_id = lambda: ""
 
   _cap_bigquery_retries(RETRY_DEADLINE_S)
+  _load_json_through_gcs(DEFAULT_BUCKET)
+  _split_large_beam_loads(DEFAULT_BUCKET)
 
 
 def require_running(project: str = DEFAULT_PROJECT) -> None:
@@ -168,3 +185,179 @@ def _cap_bigquery_retries(seconds: float) -> None:
     default = getattr(bq_retry, name, None)
     if default is not None:
       default._timeout = seconds  # pylint: disable=protected-access
+
+
+def _load_json_through_gcs(bucket: str) -> None:
+  """Make `Client.load_table_from_json` a load job the emulator finishes.
+
+    The emulator's reply to an UPLOADED load job carries no state, which the
+    client reads as "not started" and re-submits; a load job that reads
+    `gs://` from the GCS emulator completes normally. The stores that append
+    outside Beam's sinks (free-text pools, source statistics, fan-out
+    statistics) all load with `load_table_from_json`, so here the rows go to
+    the bucket as newline-delimited JSON and the same job config loads them
+    from there. It stays a load job, with its schema and write disposition,
+    not a streamed insert.
+
+    The object is only that job's input, so it is removed once the job is
+    over: a session that appends to the stores thousands of times would
+    otherwise keep every one of them on the emulator's disk.
+    """
+  import contextlib
+  import json
+  import uuid
+
+  from google.cloud import bigquery, storage
+
+  def load_table_from_json(self, json_rows, destination, **kwargs):
+    given = kwargs.get("job_config")
+    # A copy: the caller's config is not this shim's to change.
+    job_config = bigquery.LoadJobConfig.from_api_repr(
+        given.to_api_repr()) if given is not None else bigquery.LoadJobConfig()
+    job_config.source_format = bigquery.SourceFormat.NEWLINE_DELIMITED_JSON
+    blob = storage.Client(project=self.project).bucket(bucket).blob(
+        f"{SHIM_LOAD_PREFIX}/{uuid.uuid4().hex}.jsonl")
+    lines = (json.dumps(row, separators=(",", ":")) for row in json_rows)
+    blob.upload_from_string(
+        "\n".join(lines) + "\n", content_type="application/json")
+    job = self.load_table_from_uri(
+        f"gs://{bucket}/{blob.name}", destination, job_config=job_config)
+    try:
+      # The caller's own `.result()` then returns at once, or raises what
+      # this raises.
+      job.result()
+    finally:
+      with contextlib.suppress(Exception):
+        blob.delete()
+    return job
+
+  bigquery.Client.load_table_from_json = load_table_from_json
+
+
+def load_parts(lines: Iterable[bytes], limit: int) -> Iterator[bytes]:
+  """`lines` regrouped into payloads of at least `limit` bytes (the last
+    one whatever is left), each ending on a line end."""
+  buffer = bytearray()
+  for line in lines:
+    buffer += line
+    if not line.endswith(b"\n"):
+      buffer += b"\n"
+    if len(buffer) >= limit:
+      yield bytes(buffer)
+      buffer = bytearray()
+  if buffer:
+    yield bytes(buffer)
+
+
+def _split_large_beam_loads(bucket: str) -> None:
+  """Hand the emulator a large Beam load job in parts.
+
+    `WriteToBigQuery` stages a table's rows as newline-delimited JSON and
+    loads them with one job. The emulator reads that job's whole input into
+    memory before it writes a row, so a table of a million rows, one 500 MB
+    object, costs it several gigabytes and it is killed. Here a job whose
+    input is larger than `LOAD_SPLIT_BYTES` becomes several jobs of about
+    `LOAD_PART_BYTES`, run one after another: the first with the caller's
+    write disposition, the rest appending, the last under the caller's job
+    id, which is the one Beam then waits for. Smaller jobs, and any that are
+    not newline-delimited JSON, go through untouched.
+
+    The sink stays `WriteToBigQuery` with load jobs, and nothing in
+    `packages/` changes.
+    """
+  import contextlib
+  import tempfile
+  import uuid
+
+  from apache_beam.io.gcp import bigquery_tools
+  from google.cloud import storage
+
+  original = bigquery_tools.BigQueryWrapper._insert_load_job  # pylint: disable=protected-access
+  if getattr(original, "splits_large_loads", False):
+    return
+
+  def staged(client, uris):
+    """The staged objects of `uris`, or None when one cannot be read here."""
+    found = []
+    for uri in uris:
+      name, _, path = str(uri).removeprefix("gs://").partition("/")
+      blob = client.bucket(name).get_blob(path) if path else None
+      if blob is None:
+        return None
+      found.append(blob)
+    return found
+
+  def lines_of(blobs, directory):
+    """Every line of `blobs`, each object on this machine's disk in turn."""
+    path = os.path.join(directory, "staged")
+    for blob in blobs:
+      blob.download_to_filename(path)
+      with open(path, "rb") as handle:
+        yield from handle
+      os.remove(path)
+
+  def insert_load_job(self,
+                      project_id,
+                      job_id,
+                      table_reference,
+                      source_uris=None,
+                      source_stream=None,
+                      write_disposition=None,
+                      source_format=None,
+                      **kwargs):
+
+    def whole():
+      return original(
+          self,
+          project_id,
+          job_id,
+          table_reference,
+          source_uris=source_uris,
+          source_stream=source_stream,
+          write_disposition=write_disposition,
+          source_format=source_format,
+          **kwargs)
+
+    if source_stream is not None or not source_uris or str(
+        source_format) != NDJSON:
+      return whole()
+    client = storage.Client(project=project_id)
+    blobs = staged(client, source_uris)
+    if blobs is None or sum(
+        blob.size or 0 for blob in blobs) <= LOAD_SPLIT_BYTES:
+      return whole()
+
+    def load(payload, part_job_id, disposition):
+      blob = client.bucket(bucket).blob(
+          f"{SHIM_LOAD_PREFIX}/{uuid.uuid4().hex}.jsonl")
+      blob.upload_from_string(payload, content_type="application/json")
+      try:
+        reference = original(
+            self,
+            project_id,
+            part_job_id,
+            table_reference,
+            source_uris=[f"gs://{bucket}/{blob.name}"],
+            write_disposition=disposition,
+            source_format=source_format,
+            **kwargs)
+        self.wait_for_bq_job(reference, sleep_duration_sec=1)
+      finally:
+        with contextlib.suppress(Exception):
+          blob.delete()
+      return reference
+
+    with tempfile.TemporaryDirectory(prefix="sdfb-load-") as directory:
+      pending, loaded, disposition = None, 0, write_disposition
+      for payload in load_parts(lines_of(blobs, directory), LOAD_PART_BYTES):
+        if pending is not None:
+          load(pending, f"{job_id}_part{loaded:04d}", disposition)
+          loaded, disposition = loaded + 1, "WRITE_APPEND"
+        pending = payload
+      if pending is None:
+        return whole()
+      # The last part carries the caller's job id: the job Beam waits for.
+      return load(pending, job_id, disposition)
+
+  insert_load_job.splits_large_loads = True  # type: ignore[attr-defined]
+  bigquery_tools.BigQueryWrapper._insert_load_job = insert_load_job  # pylint: disable=protected-access

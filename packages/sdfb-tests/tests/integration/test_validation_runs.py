@@ -38,6 +38,7 @@ from sdfb_core.codegen import derive_record_model
 from sdfb_core.engines import register_engine
 from sdfb_core.engines.base import GenerationEngine
 from sdfb_core.record import LaunchRecord
+from sdfb_core.seeding import derive_seeded_batch_seed
 from sdfb_core.validation import (
     STATUS_FAILED_BLOCKER,
     STATUS_PASSED,
@@ -54,14 +55,17 @@ class _PartialFailureEngine(GenerationEngine):
     a unique ``customer_id`` per row so full-row uniqueness never masks the
     valid count.
 
-    With ``PipelineConfig.seed=0`` the derived per-batch seed equals the
-    batch_id (``base_seed + batch_id``, see `GenerateRecordsDoFn.process`),
-    so ``FAIL_SEEDS`` selects batches deterministically regardless of
+    With ``PipelineConfig.seed=0`` a batch's seed is a function of its
+    batch_id alone (`derive_seeded_batch_seed`, see
+    `GenerateRecordsDoFn._batch_seeds`), so ``FAIL_SEEDS``, the seeds of
+    batches 0 and 1, selects batches deterministically regardless of
     DirectRunner execution order.
     """
 
   name = "partial_failure"
-  FAIL_SEEDS: ClassVar[set[int]] = {0, 1}
+  FAIL_SEEDS: ClassVar[set[int]] = {
+      derive_seeded_batch_seed(0, batch_id) for batch_id in (0, 1)
+  }
 
   def setup(self, model_client, ctx):
     self._ctx = ctx
@@ -73,7 +77,9 @@ class _PartialFailureEngine(GenerationEngine):
     template = self._ctx.reference_rows[0]
     for i in range(n):
       row = dict(template)
-      row["customer_id"] = cfg.seed * 1000 + i
+      # A batch's seed is 63 bits: its low digits keep the id an INT64
+      # and still one per row (the seeds of a launch are fixed by seed=0).
+      row["customer_id"] = cfg.seed % 10**9 * 1000 + i
       yield self._record_model.model_validate(row)
 
   def teardown(self):
