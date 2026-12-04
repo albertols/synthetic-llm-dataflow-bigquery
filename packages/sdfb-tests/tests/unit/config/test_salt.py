@@ -32,6 +32,7 @@ UNSUFFIXED_AT = {
     "free_text.free_text_pool_max": 512,
     "free_text.free_text_unique_ratio": 0.9,
     "free_text.pool_format_collapse_rounds": 2,
+    "free_text.pool_max_sequences": None,
     "free_text.pool_parallel_choices": 4,
     "free_text.pool_stagnation_min_novel": 4,
     "free_text.pool_stagnation_window": 3,
