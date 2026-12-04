@@ -24,6 +24,12 @@ table, `DELIBERATE_CHANGES`, which `master_golden` applies to a golden before
 it is compared (ADR 0043). A value a flag accepts since master, with its
 default untouched, is listed in `ADDED_CHOICES` instead (ADR 0047).
 
+One difference is not a key and cannot be applied to a golden: the seed of a
+batch in a launch with an explicit seed, which master summed and the pipeline
+now hashes. `observe_pipelines` puts master's sum back while it runs
+(`masters_batch_seed`), so the pipeline goldens still prove that nothing else
+moved.
+
 Design: docs/DESIGN.md §3 Serving; §4 Relational generation; §8 Configuration
 (ADR 0043, 0045, 0047).
 """
@@ -554,12 +560,32 @@ def _run_relational(tmp: Path, seed: int) -> dict:
   }
 
 
-def observe_pipelines(tmp: Path) -> dict:
-  """DirectRunner output of the three parity scenarios (fixed seeds)."""
+def masters_batch_seed(seed: int, batch_id: int) -> int:
+  """Master's seed for one batch of a launch with an explicit seed: the sum.
+
+    The pipeline hashes the pair since 2026-12-04
+    (`sdfb_core.seeding.derive_seeded_batch_seed`): summed, the launch seeded
+    ``s + 1`` replayed the launch seeded ``s`` one batch along. The pipeline
+    goldens were captured with the sum, and rows drawn from other seeds
+    cannot be derived from them."""
+  return seed + batch_id
+
+
+def observe_pipelines(tmp: Path, *, masters_seeds: bool = True) -> dict:
+  """DirectRunner output of the three parity scenarios (fixed seeds).
+
+    With `masters_seeds` (what the goldens are compared with) each batch is
+    drawn from master's seed for it, `masters_batch_seed`; without, from the
+    seed the pipeline derives today. The runner executes the DoFns in this
+    process, which is what lets the function be swapped for the run."""
+  from sdfb_beam.dofns import generate  # pylint: disable=import-outside-toplevel  # test-time only
   from sdfb_beam.dofns.generate import _reset_engine_registry  # pylint: disable=import-outside-toplevel  # test-time only
   from sdfb_core.engines.b1_rag.engine import clear_free_text_pool_cache  # pylint: disable=import-outside-toplevel  # test-time only
   from sdfb_core.engines.generation_plan import clear_generation_plan_log  # pylint: disable=import-outside-toplevel  # test-time only
   out = {}
+  derived = generate.derive_seeded_batch_seed
+  if masters_seeds:
+    generate.derive_seeded_batch_seed = masters_batch_seed
   try:
     for name, run in (
         ("b1_rag", lambda d: _run_single(d, "b1_rag", 7)),
@@ -571,6 +597,7 @@ def observe_pipelines(tmp: Path) -> dict:
       (tmp / name).mkdir(parents=True, exist_ok=True)
       out[name] = run(tmp / name)
   finally:
+    generate.derive_seeded_batch_seed = derived
     # The worker logs each plan (and its relationship card) once per
     # process; leaving these runs' keys behind silences the same plan in
     # the next test that builds the same engine/digest/table.

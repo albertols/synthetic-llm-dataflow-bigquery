@@ -32,7 +32,8 @@
 #                                      are discarded (the history's ledger, on
 #                                      disk, is not: `up` fills it again)
 #   scripts/local/stack.sh history ... the run history (history.py): list,
-#                                      check RUN, publish RUN, rebuild
+#                                      check RUN, publish RUN, rebuild (which
+#                                      restarts the history's emulator first)
 #   scripts/local/stack.sh gui [--dev] the GUI on the run history, at
 #                                      http://127.0.0.1:8787 (--dev: with hot
 #                                      reload, at http://127.0.0.1:5173)
@@ -153,6 +154,16 @@ history() {
   (cd "${repo}" && uv run python scripts/local/history.py "$@")
 }
 
+# The run history's emulator, started again and empty. The emulator does not
+# give back the memory of a table it dropped: a rebuild in place holds the
+# old window beside the new one, and at the memory limit it does not end.
+fresh_history() {
+  compose rm --stop --force history
+  compose_up
+  wait_for "run history" \
+    "${HISTORY_URL}/bigquery/v2/projects/sdfb-local/datasets"
+}
+
 vm() {
   local size cpus memory want_memory
   size="$(runtime_size)"
@@ -265,6 +276,9 @@ case "${command}" in
     up
     ;;
   history)
+    if [ "${1:-}" = "rebuild" ]; then
+      fresh_history
+    fi
     history "$@"
     ;;
   gui)

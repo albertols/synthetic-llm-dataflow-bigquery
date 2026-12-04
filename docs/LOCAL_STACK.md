@@ -412,7 +412,7 @@ flowchart LR
 
 - **The launch travels with the evaluation.** The loop reads the launch's `validation_runs` rows and hands them to the evaluator in its fixture. The evaluation's registry row then carries the launch's `base_run_id`, each table's own `run_id`, the `generator_version` (which names the branch and commit), the configuration digest and snapshot, and the relationship model; each table's reference panel is verified against the digest the launch recorded.
 - **The ledger is the record.** `runs/local_history/<RUN>/` holds the launch's rows, the evaluator's files as written, and `run.json`: what BigQuery does not record (seconds per step, rows per second, the emulator's peak memory, the flags).
-- **The run history is a serving copy.** A second BigQuery emulator holds `validation_runs` and the four `evaluation_*` tables. `stack.sh reset` and `--fresh` do not touch it, and `stack.sh up` fills it from the ledger when it starts empty: the newest 100 entries, each of which costs the emulator about 12 MiB of memory. The ledger keeps every run and `loop.py history` reads all of them; `stack.sh history rebuild --last N` serves another window to the GUI, more with a larger VM (§10).
+- **The run history is a serving copy.** A second BigQuery emulator holds `validation_runs` and the four `evaluation_*` tables. `stack.sh reset` and `--fresh` do not touch it, and `stack.sh up` fills it from the ledger when it starts empty: the newest 100 entries, each of which costs the emulator about 12 MiB of memory. The ledger keeps every run and `loop.py history` reads all of them; `stack.sh history rebuild --last N` serves another window to the GUI, more with a larger VM (§10). A rebuild restarts the history's emulator first: the emulator does not give back the memory of a table it dropped, and rebuilt in place a full window does not finish.
 - **An evaluation is published only with the generation it scored.** An entry whose evaluation does not name its launch's runs stays in the ledger and is refused, with the reason (`stack.sh history check <RUN>`). `loop.py eval` on rows that were already landed is such a run unless it is given `--run_id`.
 
 ```bash
@@ -443,7 +443,7 @@ uv run python scripts/local/loop.py compare <SWEEP_A> <SWEEP_B> [--moved]
 
 A sweep keeps a mean and a sample standard deviation per reading (`runs/local_loop/_sweeps/<SWEEP>/sweep.json`).
 
-**Its seeds are far apart, on purpose.** With an explicit seed the pipeline draws batch `b` from `seed + b`, so `--seed 2` lands the rows of `--seed 1` shifted by one batch: measured, 4,976 of 5,000 rows the same. A sweep over 1, 2, 3 would report a spread a tenth of the real one and call every difference real. The sweep's seeds are 1,000,003 apart (`--first_seed` moves the first), more than any launch here has batches. If you pick seeds by hand for an A/B pair, pick them as far apart. `compare` takes runs or sweeps and gives each reading a verdict:
+**Its seeds follow one another** from `--first_seed` (1 by default): 1, 2, 3 and so on. Any two seeds are independent launches, because the pipeline derives a batch's seed from the pair (seed, batch id) (`sdfb_core.seeding.derive_seeded_batch_seed`). It used to add the two, and `--seed 2` then landed the rows of `--seed 1` one batch along; the baseline's sweeps were made before that was fixed, on seeds 1,000,003 apart for that reason ([the baseline](designs/2026-12-03-local-inner-loop-baseline.md) §3 has both measurements). `compare` takes runs or sweeps and gives each reading a verdict:
 
 | Verdict | When |
 |---|---|

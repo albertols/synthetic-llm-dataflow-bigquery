@@ -34,6 +34,7 @@ from sdfb_beam.dofns import generate as generate_mod
 from sdfb_beam.dofns.generate import GenerateRecordsDoFn
 from sdfb_beam.handlers.fake_client import FakeModelClient
 from sdfb_core.engines import GenerationContext
+from sdfb_core.seeding import derive_seeded_batch_seed
 
 
 @pytest.fixture
@@ -335,8 +336,9 @@ def test_explicit_seed_pool_seed_equals_base_seed_across_batches(
     recording_engine, customers_schema):
   """Explicit ``--seed`` mode: every batch's cfg must carry the SAME
     ``engine_specific["pool_seed"]`` (the base seed), decoupled from that
-    batch's own `cfg.seed` (base_seed + batch_id) — the P6 fix. Before this
-    fix the pool build used `cfg.seed` directly, so it varied per batch."""
+    batch's own `cfg.seed` (derived from the seed and the batch id) — the
+    P6 fix. Before this fix the pool build used `cfg.seed` directly, so it
+    varied per batch."""
   ctx = GenerationContext(
       table_schema=customers_schema,
       embedder_uri="",
@@ -350,12 +352,36 @@ def test_explicit_seed_pool_seed_equals_base_seed_across_batches(
 
   cfgs = recording_engine.last_cfgs
   assert len(cfgs) == 2
-  assert cfgs[0].seed == 100 and cfgs[
-      1].seed == 101, "per-batch seed still varies"
+  assert cfgs[0].seed == derive_seeded_batch_seed(100, 0)
+  assert cfgs[1].seed == derive_seeded_batch_seed(100, 1)
+  assert cfgs[0].seed != cfgs[1].seed, "per-batch seed still varies"
   assert cfgs[0].engine_specific["pool_seed"] == 100
   assert cfgs[1].engine_specific["pool_seed"] == 100
   assert cfgs[0].engine_specific["pool_seed"] == cfgs[1].engine_specific[
       "pool_seed"]
+
+
+def test_neighbouring_explicit_seeds_do_not_replay_each_others_batches(
+    recording_engine, customers_schema):
+  """Two launches seeded 100 and 101 draw no batch from the same seed.
+    With ``seed + batch_id`` the second launch's batch ``b`` was the first
+    one's batch ``b + 1``: every batch but one at each end was replayed."""
+  batches = 8
+  seen: list[set[int]] = []
+  for seed in (100, 101):
+    ctx = GenerationContext(
+        table_schema=customers_schema,
+        embedder_uri="",
+        pipeline_run_id=f"run-seed-{seed}",
+    )
+    dofn = _dofn(ctx, seed=seed)
+    dofn.setup()
+    recording_engine.last_cfgs.clear()
+    for batch_id in range(batches):
+      list(dofn.process({"n": 2, "batch_id": batch_id}))
+    seen.append({cfg.seed for cfg in recording_engine.last_cfgs})
+  assert len(seen[0]) == len(seen[1]) == batches
+  assert not seen[0] & seen[1]
 
 
 def test_derived_seed_pool_seed_stable_and_differs_from_batch_seed(

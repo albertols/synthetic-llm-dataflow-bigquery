@@ -479,8 +479,10 @@ def test_the_loop_scores_what_a_launch_landed(loop_run):
   """ADR 0047 D12, end to end: launch, export in reference order, the
     standalone evaluator offline, the digest, the scoreboard. The engine
     draws each column on its own, so the readings are the known defect: the
-    evaluator fails the correlation and detection tests, no dependent pair
-    survives, and the within-row rules of the source are broken."""
+    evaluator fails the correlation and detection tests, the dependent pairs
+    are lost (all, or all but one: on a thousand rows one pair can land
+    inside the tolerance by chance, and which seed does it is not the
+    engine's doing), and the within-row rules of the source are broken."""
   run, _, _ = loop_run
   board = json.loads((run / "scoreboard.json").read_text(encoding="utf-8"))
   trips = board["tables"]["trips"]
@@ -489,8 +491,8 @@ def test_the_loop_scores_what_a_launch_landed(loop_run):
   assert structure["table.corr_max_delta"]["status"] == "fail"
   assert structure["table.detection_auc"]["status"] == "fail"
   spearman = board["dependence"]["pair.spearman_delta"]
-  assert spearman["source_dependent"] > 0
-  assert spearman["lost"] == spearman["source_dependent"]
+  assert spearman["source_dependent"] > 1
+  assert spearman["lost"] >= spearman["source_dependent"] - 1
   assert spearman["invented"] == 0
   rules = {
       (r["kind"], tuple(r["columns"])): r["violations"] for r in trips["rules"]

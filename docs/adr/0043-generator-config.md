@@ -611,6 +611,20 @@ characters and by `test_flag_abbreviations.py`'s hand list for the six
 shorter ones). A prefix master already refused as ambiguous (`--b`, `--en`)
 still stops the launch at parse time.
 
+**Note of 2026-12-04: one difference that is not a key.** With an explicit
+seed master drew batch `b` from `seed + b`, so the launch seeded `s + 1`
+replayed the launch seeded `s` one batch along
+([ADR 0047](0047-local-macos-inference-and-emulators.md) D16). The pipeline
+now hashes the pair (`sdfb_core.seeding.derive_seeded_batch_seed`). Rows
+drawn from other seeds cannot be derived from a golden the way a default can,
+and the pipeline goldens are still not regenerated: the parity scenarios run
+with master's sum put back (`config_parity.masters_batch_seed`), so
+`test_pipelines_match_master` keeps proving that nothing else moved, and
+`test_the_hashed_batch_seeds_move_the_draws_and_nothing_else` holds the
+hashed seeds to the same row counts, columns, DLQ and `validation_runs` rows,
+and to children on landed parents. Launches without a seed, the default, are
+as on master.
+
 ### Acceptance criteria of the revision
 
 7. **AC-A1-7** An explicit DAG launch without `config_uri` resolves like

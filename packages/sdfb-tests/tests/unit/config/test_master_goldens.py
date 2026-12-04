@@ -12,10 +12,12 @@
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
 """The generator behaves exactly as on master (spec AC-A1-1), but for the
-seven deliberate changes `config_parity.DELIBERATE_CHANGES` lists.
+seven deliberate changes `config_parity.DELIBERATE_CHANGES` lists and for
+the seed of a batch in a launch with an explicit seed.
 
 The goldens are master's and never edited: each comparison applies the
-table to the golden first.
+table to the golden first, and the pipeline scenarios run with master's
+batch seeds (`config_parity.masters_batch_seed`).
 
 Design: docs/DESIGN.md §3 Serving
 (ADR 0047).
@@ -23,6 +25,7 @@ Design: docs/DESIGN.md §3 Serving
 from __future__ import annotations
 
 import pytest
+from sdfb_core import seeding
 from sdfb_core.config.model import (CONSTANT_KEYS, DEFAULT_CONFIG,
                                     DEFAULT_VALUES, value_of)
 from sdfb_tests import config_parity as cp
@@ -89,4 +92,39 @@ def test_constants_golden_is_complete():
 
 @pytest.mark.slow
 def test_pipelines_match_master(tmp_path):
+  """With master's batch seeds the pipeline lands master's rows: the seed
+    of a batch is the only thing that differs."""
   assert cp.observe_pipelines(tmp_path) == cp.master_golden("pipelines")
+
+
+def test_the_hashed_batch_seeds_move_the_draws_and_nothing_else(tmp_path):
+  """Without master's seeds: as many rows in every sink, the same columns,
+    the same DLQ and `validation_runs` rows, every child on a landed parent,
+    and other values (the seeds are other seeds)."""
+  golden = cp.master_golden("pipelines")
+  now = cp.observe_pipelines(tmp_path, masters_seeds=False)
+  drawn = {("b1_rag", "landing"), ("b2_library", "landing"),
+           ("relational", "parent"), ("relational", "child")}
+  assert {
+      scenario: set(sinks) for scenario, sinks in now.items()
+  } == {
+      scenario: set(sinks) for scenario, sinks in golden.items()
+  }
+  for scenario, sinks in golden.items():
+    for sink, rows in sinks.items():
+      got = now[scenario][sink]
+      assert len(got) == len(rows), (scenario, sink)
+      if (scenario, sink) in drawn:
+        assert {tuple(sorted(row)) for row in got
+               } == {tuple(sorted(row)) for row in rows}, (scenario, sink)
+        assert got != rows, (scenario, sink)
+      else:
+        assert got == rows, (scenario, sink)
+  parents = {row["customer_id"] for row in now["relational"]["parent"]}
+  assert len(parents) == len(now["relational"]["parent"])
+  assert all(row["CUST_ID"] in parents for row in now["relational"]["child"])
+
+
+def test_masters_batch_seed_is_the_sum_the_pipeline_no_longer_uses():
+  assert cp.masters_batch_seed(7, 2) == 9
+  assert seeding.derive_seeded_batch_seed(7, 2) != 9

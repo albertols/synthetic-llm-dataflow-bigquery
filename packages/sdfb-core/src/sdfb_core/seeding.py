@@ -11,13 +11,17 @@
 #  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
-"""Per-batch seed derivation for the no-``--seed`` case.
+"""Per-batch seed derivation, with or without an explicit ``--seed``.
 
-Without this, ``seed=None`` reaches the engines' ``_mix_seed(None) → 0`` path
-and every batch replays an identical draw (the 97.6 %-duplicate defect from
-the 2026-07 E2E report). Deriving from ``(run_id, batch_id)`` keeps runs
-reproducible — re-running the same run_id reproduces the exact output — while
-guaranteeing no two batches share an RNG stream.
+Without a seed, ``seed=None`` would reach the engines' ``_mix_seed(None) → 0``
+path and every batch would replay an identical draw (the 97.6 %-duplicate
+defect from the 2026-07 E2E report). Deriving from ``(run_id, batch_id)``
+keeps runs reproducible — re-running the same run_id reproduces the exact
+output — while guaranteeing no two batches share an RNG stream.
+
+With a seed, the batch seed is derived from ``(seed, batch_id)`` the same
+way, never added: ``seed + batch_id`` made the launch seeded ``s + 1`` replay
+the launch seeded ``s`` one batch along (`derive_seeded_batch_seed`).
 
 Design: docs/DESIGN.md §4 Relational generation
 (ADR 0037).
@@ -33,6 +37,23 @@ def derive_batch_seed(run_id: str, batch_id: int) -> int:
   digest = hashlib.blake2b(
       f"{run_id}\x1f{batch_id}".encode(), digest_size=8).digest()
   return int.from_bytes(digest, "big") >> 1
+
+
+def derive_seeded_batch_seed(seed: int, batch_id: int) -> int:
+  """Stable seed for one batch of a launch with an explicit seed, in
+    [0, 2^63).
+
+    A hash of the pair, not their sum. With ``seed + batch_id`` two
+    launches whose seeds were closer than a launch has batches drew most
+    batches from the same seeds: seeds 1 and 2 landed 4,976 of 5,000 rows
+    the same (2026-12-03, the local loop). Hashed, every ``(seed,
+    batch_id)`` pair is its own stream, as every ``(run_id, batch_id)`` pair
+    already was.
+
+    The payload starts with ``seed`` and a separator a run id never holds,
+    so a seeded launch and an unseeded one cannot share a batch seed.
+    """
+  return derive_batch_seed(f"seed\x1f{int(seed)}", batch_id)
 
 
 def derive_key_seed(run_id: str, key: tuple, salt: str = "") -> int:
