@@ -555,10 +555,12 @@ def fresh_stack(
     after_reset: Callable[[], None] | None = None) -> dict[str, float]:
   """Reset the emulators and seed them again. The fixtures and the default
     subset of the public tables come back on their own; this adds `table`
-    when it is a skew scenario (at `source_rows` rows when given), or
-    reloads the public tables at `users` users when that is asked of them
-    (0: every row). The run history is not reset. `after_reset` is called
-    once the emulators are new. Returns each step's seconds."""
+    when it is a skew scenario (at `source_rows` rows when given), the
+    whole dataset when it is an open one (`source_rows` rows of its root
+    table), or reloads the public tables at `users` users when that is
+    asked of them (0: every row). The run history is not reset.
+    `after_reset` is called once the emulators are new. Returns each step's
+    seconds."""
   seconds = {"reset": _step("reset", [str(STACK), "reset"], log, peaks)}
   if after_reset is not None:
     after_reset()
@@ -566,6 +568,9 @@ def fresh_stack(
   if source_dataset == seed_emulators.skew_scenarios.SOURCE_DATASET:
     size = ["--rows", str(source_rows)] if source_rows else []
     seed += ["--scenario", table, *size]
+  elif source_dataset in seed_emulators.open_data.DATASETS:
+    size = ["--open_rows", str(source_rows)] if source_rows else []
+    seed += ["--open", source_dataset, *size]
   elif (source_dataset == seed_emulators.PUBLIC_SOURCE_DATASET and
         users is not None):
     seed += ["--public", "--users", str(users), "--replace"]

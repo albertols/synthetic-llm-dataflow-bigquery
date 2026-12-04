@@ -1,0 +1,41 @@
+#  Copyright 2026 The synthetic-llm-dataflow-bigquery Authors
+#
+#  Licensed under the Apache License, Version 2.0 (the "License");
+#  you may not use this file except in compliance with the License.
+#  You may obtain a copy of the License at
+#
+#      https://www.apache.org/licenses/LICENSE-2.0
+#
+#  Unless required by applicable law or agreed to in writing, software
+#  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#  See the License for the specific language governing permissions and
+#  limitations under the License.
+
+# Local stack only (scripts/local/open_data.py, dataset `accidents_es`):
+# never shipped with the image, which is why it does not live in
+# config/relationships.
+#
+#   accidents ──< people
+#
+#   uv run python scripts/local/run_local.py --table people \
+#       --source_dataset accidents_es \
+#       --relationships scripts/local/relationships/open_accidents_es.yaml
+
+model: open_accidents_es
+description: accidents -> the people involved, traffic accidents in the city of Madrid
+
+tables:
+
+  accidents:
+    pk: [num_expediente]
+    identity: [num_expediente]
+    note: root, generated with num_rows rows
+
+  people:
+    pk: [person_id]
+    identity: [person_id]
+    fk:
+      - cols:     [num_expediente]
+        ref:      accidents
+        ref_cols: [num_expediente]
