@@ -16,7 +16,14 @@
 Four BigQuery caches persist work across runs. Their keys were built from
 digests and model ids only, because the values that shape them were fixed
 constants. Now that a config file can change those values, each cache key
-gains a suffix — empty at the defaults, so every existing key is unchanged (ADR 0043).
+gains a suffix — empty at the values the unsuffixed keys were built under,
+so every existing key is unchanged (ADR 0043).
+
+Those values are the defaults, until a default moves: the rows an
+environment stored before the move were built under the old value, and the
+new default must not be served them. `BUILT_UNDER` keeps the old value of
+every such key, so the new default takes a suffix and a file that sets the
+old value finds the old rows (ADR 0043 D8, revised 2026-12-04).
 
 Design: docs/DESIGN.md §8 Configuration
 (ADR 0043).
@@ -29,12 +36,28 @@ import json
 from sdfb_core.config.catalogue import load_catalogue
 from sdfb_core.config.model import DEFAULT_CONFIG, GeneratorConfig, value_of
 
+# dotted key -> the value the unsuffixed cache keys were built under, for
+# every cache-shaping key whose default has moved since. A key that is not
+# here was built under its default. Looked up by membership: an old value
+# can be None. tests/unit/config/test_salt.py pins the value of every
+# shaping key, so a default cannot move without an entry.
+BUILT_UNDER: dict[str, object] = {}
+
+
+def built_under(dotted: str) -> object:
+  """The value of `dotted` the unsuffixed cache keys were built under."""
+  if dotted in BUILT_UNDER:
+    return BUILT_UNDER[dotted]
+  return value_of(DEFAULT_CONFIG, dotted)
+
 
 def settings_salt(config: GeneratorConfig, cache: str) -> str:
+  """The suffix of `cache`'s keys under `config`: empty when every value
+  that shapes the cache is the one the unsuffixed keys were built under."""
   changed = {}
   for dotted in load_catalogue().caches_shaped_by[cache]:
     value = value_of(config, dotted)
-    if value != value_of(DEFAULT_CONFIG, dotted):
+    if value != built_under(dotted):
       changed[dotted] = list(value) if isinstance(value, tuple) else value
   if not changed:
     return ""

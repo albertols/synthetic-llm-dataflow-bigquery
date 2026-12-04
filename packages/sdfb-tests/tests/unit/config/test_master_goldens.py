@@ -26,6 +26,8 @@ from __future__ import annotations
 
 import pytest
 from sdfb_core import seeding
+from sdfb_core.config import salt
+from sdfb_core.config.catalogue import load_catalogue
 from sdfb_core.config.model import (CONSTANT_KEYS, DEFAULT_CONFIG,
                                     DEFAULT_VALUES, value_of)
 from sdfb_tests import config_parity as cp
@@ -123,6 +125,26 @@ def test_the_hashed_batch_seeds_move_the_draws_and_nothing_else(tmp_path):
   parents = {row["customer_id"] for row in now["relational"]["parent"]}
   assert len(parents) == len(now["relational"]["parent"])
   assert all(row["CUST_ID"] in parents for row in now["relational"]["child"])
+
+
+def test_every_moved_default_is_declared_once_and_the_same_everywhere():
+  """`MASTERS_VALUES` holds master's value of a default that has moved, and
+    nothing else; a cache-shaping key whose default moved keeps its stored
+    rows apart under the same value (`salt.BUILT_UNDER`)."""
+  masters, now = cp.masters_config(), DEFAULT_CONFIG
+  for dotted, value in cp.MASTERS_VALUES.items():
+    assert value_of(masters, dotted) == value
+    assert value_of(now, dotted) != value, f"{dotted} is still the default"
+  shaping = {
+      dotted for keys in load_catalogue().caches_shaped_by.values()
+      for dotted in keys
+  }
+  moved_and_shaping = {
+      dotted: value
+      for dotted, value in cp.MASTERS_VALUES.items()
+      if dotted in shaping
+  }
+  assert moved_and_shaping == salt.BUILT_UNDER
 
 
 def test_masters_batch_seed_is_the_sum_the_pipeline_no_longer_uses():
