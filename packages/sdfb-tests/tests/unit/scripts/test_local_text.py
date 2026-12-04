@@ -184,6 +184,33 @@ def test_the_descriptions_are_provisioned_on_the_landing_table(text, tables):
   assert client.deleted == [f"p.{text.LANDING_DATASET}.catalog"]
 
 
+def test_a_skew_scenario_gets_a_described_landing_table_too(monkeypatch):
+  """The taxi sources were described from the start, and no launch ever saw
+    it: the landing table was the one the first launch created."""
+  seed = _load("seed_emulators")
+  scenarios = seed.skew_scenarios
+  table = pa.table({"vendor_id": ["1"], "passenger_count": [2]})
+  calls = []
+  monkeypatch.setattr(scenarios, "fetch", lambda: None)
+  monkeypatch.setattr(scenarios, "read", lambda: table)
+  monkeypatch.setattr(scenarios, "build", lambda name, base, rows: base)
+  monkeypatch.setattr(seed, "ensure_dataset", lambda *_: None)
+  monkeypatch.setattr(
+      seed, "load_table", lambda *args, **kwargs: calls.append(
+          ("load", args[2], args[3])))
+  monkeypatch.setattr(
+      seed, "provision_landing",
+      lambda client, dataset, name, fields, replace: calls.append(
+          ("provision", dataset, name, fields)))
+  seed.seed_scenarios(None, None, ("trips",))
+  assert calls[0] == ("load", scenarios.SOURCE_DATASET, "trips")
+  kind, dataset, name, fields = calls[1]
+  assert (kind, dataset, name) == ("provision", scenarios.LANDING_DATASET,
+                                   "trips")
+  described = {field["name"]: field.get("description") for field in fields}
+  assert described["vendor_id"] == scenarios.DESCRIPTIONS["vendor_id"]
+
+
 def test_a_fresh_loop_run_seeds_a_text_scenario(text, monkeypatch, tmp_path):
   loop = _load("loop")
   steps = []

@@ -293,7 +293,9 @@ def seed_scenarios(client: bigquery.Client,
                    names: tuple[str, ...],
                    replace: bool = False,
                    rows: int | None = None) -> None:
-  """The named skew scenarios as partitioned source tables.
+  """The named skew scenarios as partitioned source tables, with their
+    landing tables provisioned empty and described (a launch reads its
+    column descriptions there).
 
     The public files are downloaded first if they are not on disk. `rows`
     asks for that many rows instead of each scenario's own count (as many
@@ -315,6 +317,8 @@ def seed_scenarios(client: bigquery.Client,
         replace,
         fields=skew_scenarios.schema(table),
         partition_by=skew_scenarios.PARTITION_COLUMN)
+    provision_landing(client, skew_scenarios.LANDING_DATASET, name,
+                      skew_scenarios.schema(table), replace)
 
 
 def provision_landing(client: bigquery.Client,
