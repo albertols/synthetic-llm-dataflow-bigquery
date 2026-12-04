@@ -133,9 +133,9 @@
     },
     "row_structure": {
       "purpose": "Whether b1_rag draws the columns of a row together: independent draws each from its own marginal, coupled through one Gaussian copula fitted on the reference sample.",
-      "up": "coupled: columns that move together in the source do so in what lands, and columns NULL on the same rows stay NULL together.",
-      "down": "independent (default): every marginal kept, no dependence between columns.",
-      "tip": "Set it in a config file (--config_uri). Coupled, every marginal is unchanged but a temporal column's, which follows its observed instants instead of the anchored and uniform blend. Judge it on pair metrics and on the copying tests together; scripts/local/loop.py compare prints both.",
+      "up": "coupled (default): columns that move together in the source do so in what lands, and columns NULL on the same rows stay NULL together.",
+      "down": "independent: every marginal kept, no dependence between columns.",
+      "tip": "Change it in a config file (--config_uri); independent is every release before 2026-12-04. Coupled, every marginal is unchanged but a temporal column's, which follows its observed instants instead of the anchored and uniform blend. Judge it on pair metrics and on the copying tests together; scripts/local/loop.py compare prints both.",
       "formula": "C(u_1,\\dots,u_k) = \\Phi_{\\Sigma}\\left(\\Phi^{-1}(u_1),\\dots,\\Phi^{-1}(u_k)\\right)",
       "refs": [
         {
@@ -166,8 +166,8 @@
     "min_value_count": {
       "purpose": "b1_rag emits a categorical value, or a non-integer number the sample holds twice, exactly only when at least this many source rows share it.",
       "up": "Rare categories are dropped and rare amounts moved a step off themselves, so no value of a few source rows comes back as it is.",
-      "down": "0 (default): every observed value can be emitted exactly.",
-      "tip": "Set it in a config file (--config_uri); 10 is the floor the validation probes already use. It asks the source where a launch has a source-value store, and otherwise drops only what the sample holds once."
+      "down": "0: every observed value can be emitted exactly.",
+      "tip": "Change it in a config file (--config_uri); 10 is the floor the validation probes already use. It asks the source where a launch has a source-value store, and otherwise drops only what the sample holds once."
     },
     "free_text_pool_max": {
       "purpose": "The most distinct values a free-text pool can hold, shared by both engines' ladders and the launcher's PK-capacity preflight. A PK routed to a pool caps at it.",
@@ -199,7 +199,7 @@
       "purpose": "The most completions the pool ladders may have on the model server at once. Set, a round asks for what the pool still misses at the yield seen so far, not for a fixed count.",
       "up": "A pool fills in one or two round trips; more of the KV cache is held while it does.",
       "down": "Smaller rounds and more round trips; below the ladders running at once times the parallel choices, it narrows them too.",
-      "tip": "Set it in a config file (--config_uri), from the KV-cache peak the server reports under load (vllm:kv_cache_usage_perc; scripts/local/pool_ladder.py prints it per setting). A ladder's share is this number over the ladders running at once.",
+      "tip": "Change it in a config file (--config_uri), from the KV-cache peak the server reports under load (vllm:kv_cache_usage_perc; scripts/local/pool_ladder.py prints it per setting). A ladder's share is this number over the ladders running at once; 24 kept four columns free of preemption on the local server. A pool filled in fewer rounds is less varied.",
       "formula": "n_r = \\min\\left(c,\\ \\max\\left(n,\\ \\left\\lceil 1.1\\,\\frac{T - |P|}{v\\,\\hat{y}} \\right\\rceil\\right)\\right)"
     },
     "pool_stagnation_window": {
@@ -254,7 +254,7 @@
       "purpose": "A string column stays categorical, whatever its distinct count, when at most this share of the sample's rows hold a value seen once.",
       "up": "More long code lists are sampled from their observed values instead of grown from their shape.",
       "down": "Only lists that are nearly saturated in the sample qualify.",
-      "tip": "Set it in a config file (--config_uri); 0.01 keeps a list whose new values have all but stopped appearing. It does not reach a list the sample has not saturated.",
+      "tip": "Change it in a config file (--config_uri); 0.01 keeps a list whose new values have all but stopped appearing. It does not reach a list the sample has not saturated. A launch logs closed_vocabulary for each column it keeps; a repeated identifier among them wants its key declared.",
       "formula": "\\hat{p}_{\\text{unseen}} = N_1 / n",
       "refs": [
         {
@@ -436,9 +436,9 @@
     },
     "vllm_server_args": {
       "purpose": "Flags added to the vLLM server's command line, written flag or flag=value without the leading dashes and separated by spaces.",
-      "up": "Set: language-model-only serves a multimodal checkpoint for text alone; gpu-memory-utilization=0.92 pins the share of the card instead of deriving it.",
-      "down": "Empty (default): the command the client builds, with the memory share derived from the free VRAM and capped at 0.85.",
-      "tip": "Set it in a config file (--config_uri). The model, host, port, dtype and context length have keys or belong to the client, and are refused here. A flag the server does not know stops it at start; the worker log carries its message.",
+      "up": "language-model-only (default) serves a multimodal checkpoint for text alone; gpu-memory-utilization=0.92 pins the share of the card.",
+      "down": "Empty: the command the client builds alone, its memory share derived from the free VRAM and capped at 0.85.",
+      "tip": "Change it in a config file (--config_uri). The model, host, port, dtype and context length have keys or belong to the client, and are refused here. A text-only checkpoint ignores language-model-only. A server that exits at start with these flags is started once more without them, and the worker log says so (vllm_server_args_dropped).",
       "refs": [
         {
           "kind": "doc",
@@ -678,7 +678,7 @@
     }
   },
   "exported_from": {
-    "commit": "48ce8045b95d379dd4d0c61b227c8ad30ded95c0",
+    "commit": "d191596c4b263322590d97bb0f3ee280833046fb",
     "dirty": []
   }
 }

@@ -326,7 +326,7 @@ export const generatorGuides: Readonly<Record<GeneratorKnobId, GeneratedGuide>> 
     "purpose": "The most completions the pool ladders may have on the model server at once. Set, a round asks for what the pool still misses at the yield seen so far, not for a fixed count.",
     "up": "A pool fills in one or two round trips; more of the KV cache is held while it does.",
     "down": "Smaller rounds and more round trips; below the ladders running at once times the parallel choices, it narrows them too.",
-    "tip": "Set it in a config file (--config_uri), from the KV-cache peak the server reports under load (vllm:kv_cache_usage_perc; scripts/local/pool_ladder.py prints it per setting). A ladder's share is this number over the ladders running at once.",
+    "tip": "Change it in a config file (--config_uri), from the KV-cache peak the server reports under load (vllm:kv_cache_usage_perc; scripts/local/pool_ladder.py prints it per setting). A ladder's share is this number over the ladders running at once; 24 kept four columns free of preemption on the local server. A pool filled in fewer rounds is less varied.",
     "formula": "n_r = \\min\\left(c,\\ \\max\\left(n,\\ \\left\\lceil 1.1\\,\\frac{T - |P|}{v\\,\\hat{y}} \\right\\rceil\\right)\\right)"
   },
   "pool_stagnation_window": {
@@ -563,9 +563,9 @@ export const generatorGuides: Readonly<Record<GeneratorKnobId, GeneratedGuide>> 
   },
   "vllm_server_args": {
     "purpose": "Flags added to the vLLM server's command line, written flag or flag=value without the leading dashes and separated by spaces.",
-    "up": "Set: language-model-only serves a multimodal checkpoint for text alone; gpu-memory-utilization=0.92 pins the share of the card instead of deriving it.",
-    "down": "Empty (default): the command the client builds, with the memory share derived from the free VRAM and capped at 0.85.",
-    "tip": "Set it in a config file (--config_uri). The model, host, port, dtype and context length have keys or belong to the client, and are refused here. A flag the server does not know stops it at start; the worker log carries its message.",
+    "up": "language-model-only (default) serves a multimodal checkpoint for text alone; gpu-memory-utilization=0.92 pins the share of the card.",
+    "down": "Empty: the command the client builds alone, its memory share derived from the free VRAM and capped at 0.85.",
+    "tip": "Change it in a config file (--config_uri). The model, host, port, dtype and context length have keys or belong to the client, and are refused here. A text-only checkpoint ignores language-model-only. A server that exits at start with these flags is started once more without them, and the worker log says so (vllm_server_args_dropped).",
     "refs": [
       {
         "kind": "doc",

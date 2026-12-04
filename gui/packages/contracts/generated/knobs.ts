@@ -506,7 +506,7 @@ export const knobs: KnobsFile = {
       "channel": "generation",
       "group": "Row structure",
       "label": "Row structure",
-      "value": "independent",
+      "value": "coupled",
       "unit": null,
       "settable_via": [
         "config"
@@ -546,7 +546,7 @@ export const knobs: KnobsFile = {
       "channel": "generation",
       "group": "Row structure",
       "label": "Value floor (k)",
-      "value": 0,
+      "value": 10,
       "unit": "rows",
       "settable_via": [
         "config"
@@ -621,7 +621,7 @@ export const knobs: KnobsFile = {
       "channel": "free_text",
       "group": "Pool ladder",
       "label": "Sequences in flight (max)",
-      "value": null,
+      "value": 24,
       "unit": "sequences",
       "settable_via": [
         "config"
@@ -779,7 +779,7 @@ export const knobs: KnobsFile = {
       "channel": "free_text",
       "group": "Free-text routing (b1)",
       "label": "Closed code list (unseen mass)",
-      "value": null,
+      "value": 0.01,
       "unit": "share of rows",
       "settable_via": [
         "config"
@@ -1536,7 +1536,7 @@ export const knobs: KnobsFile = {
       "channel": "serving",
       "group": "LLM",
       "label": "vLLM server flags",
-      "value": "",
+      "value": "language-model-only",
       "unit": null,
       "settable_via": [
         "config"
@@ -4005,7 +4005,7 @@ export const knobs: KnobsFile = {
     }
   ],
   "exported_from": {
-    "commit": "48ce8045b95d379dd4d0c61b227c8ad30ded95c0",
+    "commit": "d191596c4b263322590d97bb0f3ee280833046fb",
     "dirty": []
   }
 };
