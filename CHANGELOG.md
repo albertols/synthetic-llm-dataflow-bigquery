@@ -9,6 +9,20 @@ Measured numbers behind these releases live in [`docs/releases/`](docs/releases/
 ## [Unreleased]
 
 ### 🚀 Added
+
+### 🔧 Changed
+
+### ⚡ Performance
+
+### 🐛 Fixed
+
+### 🗑️ Removed
+
+### 📗 Docs
+
+## [v0.9.0] — 2026-12-04
+
+### 🚀 Added
 - **The local inner loop** ([ADR 0047](docs/adr/0047-local-macos-inference-and-emulators.md) D12; [`docs/LOCAL_STACK.md`](docs/LOCAL_STACK.md) §8): `scripts/local/loop.py run` launches on the emulators, reads back what landed, runs the standalone evaluator on it offline (`sdfb-eval --fixture_dir`), builds the digest the evaluation prompt reads and prints one scoreboard, in about a minute for 5,000 rows. `compare` puts two runs side by side, which is how a change to an engine is read; `eval`, `show` and `list` complete it. Each run leaves `runs/local_loop/<RUN>/` (gitignored). The source rows are exported in the launch's own reference order, so the evaluator's reference panel is the sample the generator saw.
 - `scripts/local/row_checks.py`: two measurements the evaluator's catalogue does not hold, for the scoreboard. The within-row rules the source obeys (an ordered pair, columns NULL together, a value that fixes another, a calendar part of a timestamp) with the share of landed rows that break each, kept only when columns paired at random would not obey them too; and how rows spread over the day partitions of a table. It imports no engine code.
 - **Skewed, partitioned public sources** (ADR 0047 D11): `scripts/local/skew_scenarios.py` downloads two months of `bigquery-public-data.new_york_taxi_trips.tlc_yellow_trips_2022` once (18 MB of Parquet from the public bucket the `thelook_ecommerce` tables come from, pinned by size and MD5, into `data/`) and builds five scenarios as seeded choices of real rows, never invented ones: `trips`, `trips_hot_days`, `trips_heavy_zone`, `trips_regime` and `trips_tiny`. `seed_emulators.py --scenario NAME|all` loads them into `nyc_taxi`, partitioned by day on `pickup_datetime`, with described columns. The table holds what `thelook_ecommerce` does not: one fact stored twice, an ordered pair of instants, a near sum of parts, four columns NULL together, a closed code list of a few hundred values.
@@ -27,12 +41,8 @@ Measured numbers behind these releases live in [`docs/releases/`](docs/releases/
 - `stack.sh reset` restarts the BigQuery and GCS emulators only; the run history keeps running.
 - **A launch with an explicit `--seed` lands other rows than the same seed did before** (the fix below). Launches without a seed, the default on every launch surface, are unchanged: their batch seeds were already derived from the run id and the batch id.
 
-### ⚡ Performance
-
 ### 🐛 Fixed
 - **Two launches with neighbouring seeds no longer land the same rows.** With an explicit seed the pipeline drew batch `b` from `seed + b`, so the launch seeded `s + 1` replayed the launch seeded `s` one batch along: seeds 1 and 2 landed 4,976 of 5,000 rows the same, and a sweep over seeds 1 to 5 measured a spread a tenth of the real one. A batch's seed is now a hash of the pair (`sdfb_core.seeding.derive_seeded_batch_seed`, called by `GenerateRecordsDoFn._batch_seeds`); seeds 1 and 2 share no row, and a sweep on seeds 1 to 5 moves no reading against the baseline ([the baseline](docs/designs/2026-12-03-local-inner-loop-baseline.md) §3). The pool seed is still the seed itself. The master pipeline goldens are not regenerated: the parity scenarios run with master's sum put back, and a second test holds the hashed seeds to the same row counts, columns, DLQ and `validation_runs` rows ([ADR 0043](docs/adr/0043-generator-config.md) R6, note of 2026-12-04).
-
-### 🗑️ Removed
 
 ### 📗 Docs
 - Both report prompts gain a **local stack variant**: [`end_to_end_evaluation_report_generation`](.github/prompts/end_to_end_evaluation_report_generation.prompt.md) starts from a loop run's digest and scoreboard, and [`end_to_end_validation_report_generation`](.github/prompts/end_to_end_validation_report_generation.prompt.md) says which of its steps run on the emulators and what stands in for the Dataflow and Cloud Logging evidence.
