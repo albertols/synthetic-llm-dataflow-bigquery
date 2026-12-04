@@ -32,7 +32,7 @@ export const CITES = {
     excerpt: "**D2 — The source filter's cardinality sizes the pool target",
   },
   poolTarget: {
-    source: "packages/sdfb-core/src/sdfb_core/engines/b1_rag/engine.py:1746",
+    source: "packages/sdfb-core/src/sdfb_core/engines/b1_rag/engine.py:1761",
     excerpt: "def _pool_target(",
   },
   article2Honest: {

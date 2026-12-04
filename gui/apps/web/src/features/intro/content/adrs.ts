@@ -260,6 +260,13 @@ export const ADRS: readonly AdrRef[] = [
     title: "The columns of a row are drawn together",
     file: "0048-row-coherent-sampling.md",
   },
+  {
+    number: "0050",
+    section: 5,
+    title:
+      "What `b1_rag` asks the model is measurable, a pool round is sized from what the pool misses, and the server takes flags from the config",
+    file: "0050-llm-requests-sized-and-observable.md",
+  },
 ];
 
 const BY_NUMBER = new Map(ADRS.map((adr) => [adr.number, adr]));

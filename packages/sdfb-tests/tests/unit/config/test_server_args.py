@@ -19,7 +19,7 @@ launcher per flag of the server. What is pinned: how the text is read, what
 it refuses at launch time and not on a worker, and that both clients put the
 flags on the command they build.
 
-Design: docs/DESIGN.md §3 Serving; §8 Configuration
+Design: docs/DESIGN.md §5 Fidelity
 (ADR 0050).
 """
 

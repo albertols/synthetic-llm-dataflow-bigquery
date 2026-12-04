@@ -38,7 +38,7 @@ Design: docs/DESIGN.md §2 Engines; §3 Serving; §4 Relational generation;
 §5 Fidelity; §6 Throughput; §7 Validation and the dead-letter queue;
 §8 Configuration
 (ADR 0019, 0022, 0023, 0024, 0027, 0028, 0029, 0030, 0031, 0032, 0034, 0035,
-0036, 0037, 0038, 0039, 0043, 0044, 0045, 0046, 0047).
+0036, 0037, 0038, 0039, 0043, 0044, 0045, 0046, 0047, 0050).
 """
 
 # Heavy or optional dependencies are imported lazily, where they are used.

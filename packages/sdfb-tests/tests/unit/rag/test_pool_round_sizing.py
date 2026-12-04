@@ -25,7 +25,7 @@ is pinned:
     may, but for every escalation level's round
   - the share of a ladder is the allowance over the ladders running at once
 
-Design: docs/DESIGN.md §5 Fidelity; §8 Configuration
+Design: docs/DESIGN.md §5 Fidelity
 (ADR 0050).
 """
 
