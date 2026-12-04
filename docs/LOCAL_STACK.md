@@ -102,6 +102,7 @@ Three sets of source tables can be seeded. None is ever committed: the fixtures 
 | `thelook_ecommerce` | `users`, `orders`, `order_items`, `products`, `inventory_items`, `distribution_centers` | Google's public `thelook_ecommerce` export |
 | `thelook_synthetic` | `products` | the same catalog, where a launch that does not generate products reads their keys |
 | `nyc_taxi` | `trips`, `trips_hot_days`, `trips_heavy_zone`, `trips_regime`, `trips_tiny` | skew scenarios over Google's public NYC taxi export, on request (`--scenario`) |
+| `payments`, `claims`, `mortgages`, `housing_es`, `accidents_es` | one to three tables each (below) | five open datasets, on request (`--open`): card payments, insurance claims, mortgage applications and two Spanish public registers |
 | `synthetic_data_quality` | `dlq`, `validation_runs`, `fk_fanout_stats` | the schemas a deployment provisions (`config/bq_schema/`) |
 | `synthetic_rag` | `freetext_pools`, `rag_chunks`, `source_table_stats` | the same: the stores a launch reads and writes |
 
@@ -178,6 +179,45 @@ uv run python scripts/local/loop.py run --table catalog --source_dataset thelook
 **Descriptions are read from the landing table.** A launch takes its column descriptions, and so every constraint, from the LANDING table, and strips the source's (`run_pipeline.py::overlay_target_metadata`: a source's prose belongs to another team). A deployment provisions that table, described, before its first launch. Left to `create_if_not_exists`, the first launch creates it with no description and the log says `prompt_constraints_none`. So the seed step provisions `thelook_text_synthetic.<scenario>` (and `nyc_taxi_synthetic.<scenario>`) empty and described; the log of a launch then says `target_metadata_overlaid` and `prompt_constraints_found`.
 
 The first launch of a text scenario builds its pools, which takes minutes with a real model on a laptop; the pools are stored, and later launches on the same sample and model read them (`freetext_pool_store_hit`) until the emulators are reset.
+### Open datasets: a bank, an insurer, two Spanish registers
+
+The catalogue and the taxi fleet are one retailer and one wide table. `scripts/local/open_data.py` adds five sources with the shapes a bank, an insurer or a public register has. Each is downloaded once, without an account, into `data/open/<name>/` as one Parquet file a table, with a `manifest.json` that says where the rows came from and when.
+
+| Dataset | Tables | A row is | Rows kept in `data/` | What it adds | Terms |
+|---|---|---|---|---|---|
+| `payments` | `cards` → `transactions` | a synthetic card payment | 571 cards, 250,737 payments (2019, the first 300 users of [IBM TabFormer](https://github.com/IBM/TabFormer)) | signed amounts, a long tail of merchants, a parent and its children | Apache-2.0 |
+| `claims` | `beneficiaries` → `inpatient_claims`, `outpatient_claims` | a synthetic Medicare beneficiary, a claim | 116,352 / 66,705 / 779,537 ([CMS DE-SynPUF](https://www.cms.gov/data-research/statistics-trends-and-reports/medicare-claims-synthetic-public-use-files), Sample 1) | rows of 35 and 74 columns with blocks of NULLs, ordered dates, two children of one parent | US federal public-use file, synthetic; no licence text published |
+| `mortgages` | `applications` | a US mortgage application | 135,608, 100 columns ([HMDA](https://ffiec.cfpb.gov/data-browser/), Oregon 2023) | codes, "not reported" sentinels, ratios of other columns | US federal public data; no licence text published |
+| `housing_es` | `certificates` | the energy certificate of a dwelling in Catalonia | about 151,000, 68 columns (registered in 2024) | letters that follow a number without being decided by it, a total that is the sum of its parts on nine rows in ten, a place hierarchy, real street text | [Generalitat open-use licence](https://web.gencat.cat/ca/generalitat/dades-indicadors/dades-obertes/llicencies); credit the Institut Català d'Energia with the data's date |
+| `accidents_es` | `accidents` → `people` | a traffic accident in the city of Madrid, a person involved | 21,688 accidents, 51,067 people (2025) | a one-to-many pair of mostly categorical columns | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/legalcode.es), Ayuntamiento de Madrid |
+
+```bash
+uv run python scripts/local/open_data.py list                 # every dataset, its terms and attribution, whether it is here
+uv run python scripts/local/open_data.py fetch housing_es     # the one-off download (fetch all: about 215 MB)
+uv run python scripts/local/open_data.py check                # row counts, unique keys, no orphan foreign key; no emulator
+scripts/local/stack.sh seed --open housing_es                 # source dataset `housing_es`, described landing dataset `housing_es_synthetic`
+scripts/local/stack.sh seed --open all --open_rows 2000       # every dataset, 2,000 rows of each root table
+```
+
+**What is loaded** is a subset cut from each dataset's root table (`cards`, `beneficiaries`, `applications`, `certificates`, `accidents`), evenly across its keys, with every row of the other tables that hangs from those: 24,000 applications or certificates, 60 cards (about 26,000 payments), 4,000 beneficiaries, 10,000 accidents. `--open_rows N` takes `N` root rows instead, and `0` every row.
+
+**The landing tables are provisioned empty and described**, as a deployment's Terraform does: a launch reads its column descriptions, and so every `llm_prompt_constraint`, from the landing table. The street name of a certificate and the place of an accident are routed to the model; postal codes and keys carry a pattern.
+
+**Real rows stay on this machine.** `housing_es` holds real building addresses and `mortgages` coarse demographics of real applicants. They are in `data/` (gitignored) and in the emulator, and nowhere else: the tests use invented rows, and no row of either may be pasted into a document, an issue or a figure.
+
+**A file that never changes is pinned** by size and MD5 (`claims`). A slice of a stream (`payments`) or of a live portal (the other three) is not the same bytes on every download, so it is recorded in the manifest and checked instead: its columns, its keys, and a floor on its rows below which the answer is refused and nothing is written.
+
+The three pairs launch as a relational model, kept under `scripts/local/relationships/` because they are no part of the product's image:
+
+```bash
+uv run python scripts/local/loop.py run --table certificates --source_dataset housing_es --fresh
+uv run python scripts/local/loop.py run --table people --source_dataset accidents_es --num_rows 2500 --fresh \
+    --relationships scripts/local/relationships/open_accidents_es.yaml
+uv run python scripts/local/loop.py run --table transactions --source_dataset payments --num_rows 60 --fresh \
+    --relationships scripts/local/relationships/open_payments.yaml
+```
+
+**In a relational launch `--num_rows` counts the root table**, and the children follow from the source's own fan-out: 60 cards are about 26,000 payments, 2,500 accidents about 5,900 people, 5,000 beneficiaries about 2,900 inpatient and 34,000 outpatient claims. Asking for 5,000 cards asks for more than two million payments, which the GCS emulator does not survive (it stopped answering part of the way through, and the stack had to be reset).
 
 ## 5. Running the pipeline
 
@@ -373,7 +413,78 @@ curl -s "$GCS/b/sdfb-local/o?prefix=seed/" | jq -r '.items[] | "\(.size)\t\(.nam
 curl -s "$GCS/b/sdfb-local/o/seed%2Fthelook_ecommerce%2Fusers.jsonl?alt=media" | head -2
 ```
 
-With the Cloud SDK installed, `bq --api http://127.0.0.1:9050 --project_id sdfb-local query "SELECT 1"` also works according to the emulator's README; nothing here needs it and it was not tried on this setup.
+### A tour of a dataset
+
+The same five steps read any seeded dataset. For the Catalonia certificates (`stack.sh seed --open housing_es` first):
+
+```bash
+PEEK="uv run python scripts/local/peek.py"
+$PEEK tables                                    # every dataset and table, with its rows
+$PEEK schema housing_es.certificates            # 68 columns and their types
+$PEEK schema housing_es_synthetic.certificates  # the landing table: the same columns, described
+$PEEK head housing_es.certificates -n 3
+$PEEK sql "SELECT qualificaci_de_consum_d AS rating, COUNT(*) AS n,
+             ROUND(AVG(energia_prim_ria_no_renovable), 1) AS kwh_m2
+           FROM housing_es.certificates GROUP BY rating ORDER BY rating"
+```
+
+| To see | Query |
+|---|---|
+| a letter that follows a number (`housing_es`) | the query above: the mean energy use rises from A to G, and the bands overlap because the scale depends on the kind of building |
+| a total and its parts (`housing_es`): nine rows in ten | `SELECT COUNTIF(ABS(emissions_de_co2 - (emissions_calefacci + emissions_refrigeraci + emissions_acs + IFNULL(emissions_enllumenament, 0))) < 0.5) / COUNT(*) FROM housing_es.certificates` |
+| an order between two dates (`claims`) | `SELECT COUNTIF(clm_from_dt > clm_thru_dt) AS broken, COUNT(*) AS n FROM claims.inpatient_claims` |
+| the children of a parent (`payments`) | `SELECT card_id, COUNT(*) AS payments, SUM(amount) AS spent FROM payments.transactions GROUP BY card_id ORDER BY payments DESC LIMIT 5` |
+| a child with no parent (any pair) | `… peek.py fk scripts/local/relationships/open_accidents_es.yaml --dataset accidents_es` |
+| what landed beside its source | the same query with `housing_es_synthetic` in place of `housing_es`, after a launch |
+
+`peek.py sql` prints at most 50 rows (`--max_rows`). The emulator runs GoogleSQL on SQLite: it has `INFORMATION_SCHEMA.TABLES` and `COLUMNS` per dataset, and no `region-…` views, no `JOBS` and no time travel.
+
+### With `bq`, a notebook, or a GUI
+
+**`bq`** needs the Cloud SDK and insists on a Google sign-in, which the emulator neither has nor checks. A placeholder token gets past it; this is the recipe of the emulator's own test harness, **not tried on this setup** (no Cloud SDK here):
+
+```bash
+export CLOUDSDK_AUTH_ACCESS_TOKEN=emulator CLOUDSDK_CORE_DISABLE_PROMPTS=1
+bq --api=http://127.0.0.1:9050 --project_id=sdfb-local --headless query --use_legacy_sql=false \
+    'SELECT COUNT(*) FROM housing_es.certificates'
+bq --api=http://127.0.0.1:9050 --project_id=sdfb-local ls
+```
+
+**Python or a notebook** needs nothing beyond the project's own environment. Anonymous credentials, and only ever against this machine:
+
+```python
+from google.auth.credentials import AnonymousCredentials
+from google.cloud import bigquery
+
+client = bigquery.Client(
+    project="sdfb-local",
+    credentials=AnonymousCredentials(),
+    client_options={"api_endpoint": "http://127.0.0.1:9050"})
+frame = client.query(
+    "SELECT distrito, COUNT(*) AS n FROM accidents_es.accidents GROUP BY distrito"
+).to_dataframe(create_bqstorage_client=False)   # the REST path; the Storage API is gRPC without TLS
+```
+
+**A GUI.** The emulator's project ships no interface and recommends no client ([its open request](https://github.com/goccy/bigquery-emulator/issues/230)), and no mainstream client has a verified setup against it: DBeaver, DataGrip, Beekeeper Studio, Harlequin and Metabase insist on a Google sign-in, browse through region-scoped `INFORMATION_SCHEMA` views the emulator does not have, or require TLS.
+
+One small web workbench built for this emulator exists: [`bq-studio-emulator`](https://github.com/esilver/bigquery-emulator/tree/b342ec909630b3adaa41d5f623b5c6d4bffb0e18/bq-studio-emulator), MIT-licensed, the work of one author, inside a fork of the emulator. **It is not part of this project and nothing here depends on it.** Tried here on 2026-12-04, at that commit, with Node 22: it listed the datasets and tables, showed a schema, previewed a table and ran a query.
+
+```bash
+git clone https://github.com/esilver/bigquery-emulator bq-studio && cd bq-studio
+git checkout b342ec909630b3adaa41d5f623b5c6d4bffb0e18 && cd bq-studio-emulator
+BQ_PROJECT_ID=sdfb-local BQ_DEFAULT_TARGET=sqlite \
+  BQ_SQLITE_EMULATOR_URL=http://127.0.0.1:9050 BQ_DUCKDB_EMULATOR_URL=http://127.0.0.1:9050 \
+  node server.js          # then http://127.0.0.1:5177 (port 9051 instead: the run history)
+```
+
+| Before running it | What was read at that commit |
+|---|---|
+| what it runs | `server.js`, 790 lines on Node's built-in modules: no dependency to install, no child process |
+| where it listens and connects | loopback, and the emulator address given above |
+| what it touches | it serves its own page files and writes nothing to disk; its CSV loader writes to the emulator, which `stack.sh reset` undoes |
+| what leaves the machine | the page asks Google's font service for its fonts; nothing else |
+
+A client that knows this project's tables is the GUI of §8 (`stack.sh gui`), on the run history. A general SQL console of this project's own is not built.
 
 ## 8. The inner loop: generate, evaluate, compare
 

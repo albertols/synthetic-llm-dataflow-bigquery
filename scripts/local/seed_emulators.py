@@ -74,6 +74,7 @@ import sys
 from pathlib import Path
 
 import emulator_shims
+import open_data
 import public_data
 import pyarrow as pa
 import skew_scenarios
@@ -107,6 +108,10 @@ LANDING_FOR = {
     PUBLIC_SOURCE_DATASET: PUBLIC_LANDING_DATASET,
     skew_scenarios.SOURCE_DATASET: skew_scenarios.LANDING_DATASET,
     text_scenarios.SOURCE_DATASET: text_scenarios.LANDING_DATASET,
+    **{
+        open_data.source_dataset(name): open_data.landing_dataset(name)
+        for name in open_data.DATASETS
+    },
 }
 ALL_SCENARIOS = "all"
 
@@ -366,13 +371,41 @@ def seed_text(client: bigquery.Client,
                       text_scenarios.schema(name, table), replace)
 
 
+def seed_open(client: bigquery.Client,
+              gcs: storage.Client,
+              names: tuple[str, ...],
+              replace: bool = False,
+              rows: int | None = None) -> None:
+  """The named open datasets: each as a source dataset holding its tables,
+    and a landing dataset holding the same tables empty and described.
+
+    A dataset is downloaded first if it is not on disk. `rows` sizes the
+    subset by its root table (default: the dataset's own count; 0: every
+    row); the other tables hold the rows that descend from those.
+    """
+  for name in names:
+    open_data.fetch(name)
+    subset = open_data.subset(name, open_data.read(name), rows)
+    source, landing = (open_data.source_dataset(name),
+                       open_data.landing_dataset(name))
+    for dataset in (source, landing):
+      ensure_dataset(client, dataset)
+    for table, data in subset.items():
+      load_table(client, gcs, source, table, data, replace)
+      provision_landing(client, landing, table,
+                        open_data.schema(name, table, data), replace)
+
+
 def seed(tables: tuple[str, ...] = FIXTURE_TABLES,
          public: bool | None = None,
          users: int = public_data.DEFAULT_USERS,
          replace: bool = False,
          scenarios: tuple[str, ...] = (),
          scenario_rows: int | None = None,
-         texts: tuple[str, ...] = ()) -> None:
+         texts: tuple[str, ...] = (),
+         *,
+         opens: tuple[str, ...] = (),
+         open_rows: int | None = None) -> None:
   """Datasets, source tables with rows, provisioned tables and the bucket.
 
     `public` is three-valued: True downloads the public tables if they are
@@ -382,6 +415,8 @@ def seed(tables: tuple[str, ...] = FIXTURE_TABLES,
     `scenarios` names the skew scenarios to load; none by default.
     `scenario_rows` sizes them (default: each scenario's own row count).
     `texts` names the text scenarios to load; none by default.
+    `opens` names the open datasets to load (`open_data.py`), `open_rows`
+    the rows of each one's root table.
     """
   client = bigquery.Client()
   for dataset in (SOURCE_DATASET, LANDING_DATASET, QUALITY_DATASET):
@@ -403,6 +438,8 @@ def seed(tables: tuple[str, ...] = FIXTURE_TABLES,
                    scenario_rows)
   if texts:
     seed_text(client, gcs, texts, replace)
+  if opens:
+    seed_open(client, gcs, opens, replace or open_rows is not None, open_rows)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -451,6 +488,21 @@ def main(argv: list[str] | None = None) -> int:
       f"{text_scenarios.SOURCE_DATASET}, repeatable; `{ALL_SCENARIOS}` "
       "loads every one, downloading the public tables first if needed "
       "(default: none)")
+  parser.add_argument(
+      "--open",
+      action="append",
+      choices=[*open_data.DATASETS, ALL_SCENARIOS],
+      help="open dataset to load (payments, claims, mortgages, housing_es, "
+      f"accidents_es), repeatable; `{ALL_SCENARIOS}` loads every one, "
+      "downloading it first if needed. Each lands in a dataset of its own "
+      "name, with a described landing dataset `<name>_synthetic` "
+      "(default: none)")
+  parser.add_argument(
+      "--open_rows",
+      type=int,
+      help="rows of an open dataset's root table instead of its own count "
+      "(cards, beneficiaries, applications, certificates, accidents); the "
+      "other tables hold the rows that descend from them; 0 loads every row")
   args = parser.parse_args(sys.argv[1:] if argv is None else argv)
   emulator_shims.install()
   emulator_shims.require_running()
@@ -460,9 +512,19 @@ def main(argv: list[str] | None = None) -> int:
   texts = tuple(args.text or ())
   if ALL_SCENARIOS in texts:
     texts = tuple(text_scenarios.SCENARIOS)
+  opens = tuple(args.open or ())
+  if ALL_SCENARIOS in opens:
+    opens = tuple(open_data.DATASETS)
   seed(
-      tuple(args.table) if args.table else FIXTURE_TABLES, args.public,
-      args.users, args.replace, scenarios, args.rows, texts)
+      tuple(args.table) if args.table else FIXTURE_TABLES,
+      args.public,
+      args.users,
+      args.replace,
+      scenarios,
+      args.rows,
+      texts,
+      opens=opens,
+      open_rows=args.open_rows)
   print("emulators seeded")
   return 0
 

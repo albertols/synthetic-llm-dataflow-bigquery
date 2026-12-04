@@ -57,20 +57,16 @@ from typing import Any, NamedTuple
 import numpy as np
 import public_data
 import pyarrow as pa
+# A column description is prose, then the constraint object when one is
+# given, as ADR 0024 reads it: one helper for every local source that
+# describes its landing tables.
+from open_data import MARKER
+from open_data import described as _described
 
 SOURCE_DATASET = "thelook_text"
 LANDING_DATASET = "thelook_text_synthetic"
 SEED = 20261204
 # The marker a column description carries its generation hints under.
-MARKER = "llm_prompt_constraint"
-
-
-def _described(prose: str, **constraint: Any) -> str:
-  """A column description: `prose`, then the constraint object when one
-    is given, as ADR 0024 reads it out of a description."""
-  if not constraint:
-    return prose
-  return f"{prose} {json.dumps({MARKER: constraint}, ensure_ascii=False)}"
 
 
 class Scenario(NamedTuple):

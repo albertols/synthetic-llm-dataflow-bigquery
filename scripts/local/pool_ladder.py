@@ -428,13 +428,15 @@ def stored_pools(client: bigquery.Client, model: str) -> dict[str, list[str]]:
 
 def seed_argv(source_dataset: str, name: str) -> list[str]:
   """The seed step that loads table `name` again after a reset: a text
-    scenario or a skew scenario; any other dataset comes back with the
-    reset."""
+    scenario, a skew scenario or the open dataset it belongs to; any other
+    dataset comes back with the reset."""
   argv = [sys.executable, str(REPO / "scripts" / "local" / "seed_emulators.py")]
   if source_dataset == seed_emulators.text_scenarios.SOURCE_DATASET:
     argv += ["--text", name]
   elif source_dataset == seed_emulators.skew_scenarios.SOURCE_DATASET:
     argv += ["--scenario", name]
+  elif source_dataset in seed_emulators.open_data.DATASETS:
+    argv += ["--open", source_dataset]
   return argv
 
 

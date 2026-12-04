@@ -24,7 +24,8 @@
 #                                      gcs, or both)
 #   scripts/local/stack.sh seed [...]  seed again; arguments go to
 #                                      seed_emulators.py (--public --users N,
-#                                      --scenario NAME|all, --text NAME|all)
+#                                      --scenario NAME|all, --text NAME|all,
+#                                      --open NAME|all)
 #   scripts/local/stack.sh reset       restart the two emulators a launch
 #                                      uses: a clean slate, reseeded. The run
 #                                      history is left as it is

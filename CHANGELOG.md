@@ -25,6 +25,14 @@ Measured numbers behind these releases live in [`docs/releases/`](docs/releases/
 - **`free_text.pool_max_sequences`** (default `24`, see **Changed**; ADR 0050 D3): with it set, a pool round asks for what the pool still misses at the yield seen so far instead of `pool_parallel_choices` lists every time, and the lists of all the ladders running at once stay under that number. A sized ladder stops once it has asked for as many values as the fixed one may, and every escalation level still gets its round.
 - **`serving.vllm_server_args`** (default `language-model-only`, see **Changed**; ADR 0050 D4): flags for the vLLM server's command line that have no key of their own, written `flag` or `flag=value` without the dashes (`language-model-only gpu-memory-utilization=0.92`), read and checked when the config is. A pinned memory share replaces the one the client derives from the free VRAM. `scripts/local/serve_llm.py --server_args` (and `stack.sh llm --server_args`) starts the local server with them.
 - [`config/generator.local.coupled.example.yaml`](config/generator.local.coupled.example.yaml): the local stack's config with the three keys above on, for `loop.py run --config`; and [`config/generator.local.independent.example.yaml`](config/generator.local.independent.example.yaml), with the three as they were in every release before, which the loop's baseline sweeps now name.
+- **Five more public sources for the local loop** ([ADR 0047](docs/adr/0047-local-macos-inference-and-emulators.md) D17; [`docs/LOCAL_STACK.md`](docs/LOCAL_STACK.md) §4): [`scripts/local/open_data.py`](scripts/local/open_data.py) downloads each once, without an account, into `data/open/` (never committed), and `seed_emulators.py --open NAME|all` (or `stack.sh seed --open …`) loads it beside a described landing dataset:
+  - `payments`: synthetic card payments, a card and its payments (IBM TabFormer, Apache-2.0);
+  - `claims`: synthetic Medicare claims, a beneficiary and their inpatient and outpatient claims (CMS DE-SynPUF);
+  - `mortgages`: US mortgage applications of one state and year, 100 columns (HMDA);
+  - `housing_es`: energy certificates of dwellings in Catalonia, 68 columns (Generalitat de Catalunya, ICAEN);
+  - `accidents_es`: traffic accidents in the city of Madrid and the people involved (Ayuntamiento de Madrid, CC BY 4.0).
+  Each dataset's licence and the attribution it asks for are in the registry, printed by `open_data.py list` and written to its manifest. `housing_es` and `mortgages` are records of real things: their rows stay in `data/` and the emulator. The three pairs have relationship models under `scripts/local/relationships/`.
+- `public_data.subset_under`: a seeded subset cut from any root table and closed under any set of foreign keys; `problems` and the orphan sweep take another source's keys.
 
 ### 🔧 Changed
 
@@ -51,6 +59,7 @@ Measured numbers behind these releases live in [`docs/releases/`](docs/releases/
 
 - [What `b1_rag` asks the model, and what a request costs](docs/designs/2026-12-04-llm-requests-b1.md): the pool ladder at several request sizes on two models, one column and four at once; what a pool cannot keep; the model's row-relation proposals on a table where they can matter; a server flag measured at start. ADR 0050.
 - The evaluation prompt's lever map names the four new keys (premise P10): lost pairs, a split NULL block, an invented code list and replayed rare values now point at a setting before they point at code. `evaluation_digest.py` carries the keys in each evaluation's knobs.
+- `docs/LOCAL_STACK.md` §7: a tour of a seeded dataset with `peek.py`, the `bq` recipe that needs no sign-in, a Python cell with anonymous credentials, and what is known about GUI clients for the BigQuery emulator.
 
 ## [v0.9.0] — 2026-12-04
 

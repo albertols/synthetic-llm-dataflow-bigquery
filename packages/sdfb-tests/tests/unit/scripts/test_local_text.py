@@ -447,6 +447,9 @@ def test_a_fresh_probe_seeds_the_table_it_measures(ladder, text):
   seed = ladder.seed_argv(text.SOURCE_DATASET, "people")
   assert seed[-2:] == ["--text", "people"]
   assert ladder.seed_argv("nyc_taxi", "trips")[-2:] == ["--scenario", "trips"]
+  # An open dataset is seeded whole: the table named is one of its tables.
+  assert ladder.seed_argv("payments",
+                          "transactions")[-2:] == ["--open", "payments"]
   # The fixtures and the public tables come back with the reset itself.
   assert ladder.seed_argv("synthetic_source",
                           "customers")[-1].endswith("seed_emulators.py")
