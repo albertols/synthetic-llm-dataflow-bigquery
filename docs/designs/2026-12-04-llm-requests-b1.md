@@ -1,6 +1,6 @@
 # What `b1_rag` asks the model, and what a request costs
 
-**Status:** EVIDENCE for [ADR 0050](../adr/0050-llm-requests-sized-and-observable.md), measured on the local stack on 2026-12-04. Two opt-in keys come out of it (`free_text.pool_max_sequences`, `serving.vllm_server_args`); no default moves. **Nothing here was run on Dataflow or on a CUDA GPU**: §2 says what a laptop can and cannot say, §11 what an L4 has to confirm.
+**Status:** EVIDENCE for [ADR 0050](../adr/0050-llm-requests-sized-and-observable.md), measured on the local stack on 2026-12-04. Two keys come out of it (`free_text.pool_max_sequences`, `serving.vllm_server_args`). **Both are defaults since the same day** (`24` and `language-model-only`; ADR 0050, revision), and so is `row_structure: coupled` (ADR 0048, revision). Every measurement below set its keys cell by cell, so each row of each table says what it ran with, whatever the defaults are. **Nothing here was run on Dataflow or on a CUDA GPU**: §2 says what a laptop can and cannot say, §11 what an L4 has to confirm.
 **Companions:** [the row-coherent sampling design](2026-12-03-row-coherent-sampling.md) (ADR 0048, whose proposals §8 measures on a second table) · [the loop's baseline](2026-12-03-local-inner-loop-baseline.md) · commands: [`docs/LOCAL_STACK.md`](../LOCAL_STACK.md) §4, §6 and §8.
 
 ## 1. Where the model is asked
@@ -178,7 +178,7 @@ Drawn each on its own, the two amounts are in the wrong order on a quarter of th
 <!-- row-structure:begin -->
 | row structure | rows with cost above retail price | rank-dependent pairs lost | `table.detection_auc` |
 |---|---:|---:|---:|
-| independent (default) | 27.168% ± 0.493 | 1 of 1 | 0.9991 |
+| independent | 27.168% ± 0.493 | 1 of 1 | 0.9991 |
 | coupled | 0.008% ± 0.011 | 0 of 1 | 0.9965 |
 | coupled, with the model's proposals | 0.008% ± 0.011 | 0 of 1 | 0.9971 |
 
@@ -187,7 +187,7 @@ Rows that break the order, of 5,000, seed by seed, in both coupled sweeps: 1, 0,
 
 What this says about the two settings of ADR 0048:
 
-- **`generation.row_structure: coupled` is worth its cost on this table too.** The order holds, the one rank-dependent pair is kept, and the copying tests do not move (no exact or near match in any sweep). It also needs no model. Its measured price is unchanged from the taxi table: about 60 % more launch time at a million rows on the local runner, not yet measured on Dataflow, which is why ADR 0048 keeps the default at `independent` until a Dataflow launch has been evaluated.
+- **`generation.row_structure: coupled` is worth its cost on this table too.** The order holds, the one rank-dependent pair is kept, and the copying tests do not move (no exact or near match in any sweep). It also needs no model. Its measured price is unchanged from the taxi table: about 60 % more launch time at a million rows on the local runner, not yet measured on Dataflow. It is the default since 2026-12-04 (ADR 0048, revision), and a Dataflow launch decides whether it stays.
 - **`generation.row_structure_llm: on` changed no row.** The model was shown six columns with their descriptions, two of which state the order in words. It proposed three relations, each naming the key as what fixes another column; none was the order, and the reference rows bore out none, so the plan is the coupled one and the two sweeps break the order on the same rows, seed for seed. A second model, Qwen 2.5 7B, named the right two columns and the wrong relation (the cost as what fixes the retail price, not an order between them); that was discarded too. On the taxi table the same key had proposed only what the search had already found (the row-coherent design, §3). On both tables measured its cost is one request a table and a rebuild of the stored pools when it is switched; its gain is nothing. The check on the data did its work: nothing wrong was applied.
 - **What would change that reading:** a table where the coupled draw still breaks a rule the scoreboard lists, whose columns are described. Neither public table is one.
 
@@ -196,7 +196,7 @@ What this says about the two settings of ADR 0048:
 `serving.vllm_server_args` adds flags to the command line the client builds. Measured here, on the one flag a laptop can show:
 
 <!-- startup:begin -->
-| | as the client starts it | with `language-model-only` |
+| | without the flag | with `language-model-only` |
 |---|---|---|
 | ready, seconds (median) | 28.0 (4 starts: 27.4 to 30.9) | 16.9 (5 starts: 15.8 to 17.1) |
 | image and audio towers | loaded: 478 M parameters, 912 MiB | not loaded |
@@ -221,6 +221,8 @@ Only in the pool branch, once a launch, on the worker that runs it; and by the e
 So a fleet can be fitted to that: one launch with a GPU builds the stores for a table (any `num_rows`; the stores are keyed by the reference sample, the model and the settings that shape them), and the launches that generate the rows need none. `llm_route_unused` already says so in the log of a launch that never needed the model. What is missing is a launch surface for it: `serving.gpu` names an L4 or a T4 and no CPU-only profile. That is not changed here.
 
 ## 11. What an L4 has to confirm
+
+Both keys are defaults now, so a launch with no config file is the *set* arm of each comparison and a `config_uri` file with the old value is the other (ADR 0050, revision, R4). The first launch of an image with the new defaults builds its pools cold: it is the launch to time.
 
 1. The same table and model launched cold with `pool_max_sequences` unset and set, three times each: with it set the pool phase is shorter, `vllm:num_preemptions_total` stays 0 and no request waits.
 2. The allowance: the largest number of sequences at which the cache stays under about nine tenths with four ladders running, read off `pool_ladder.py`'s table or the same metrics on the worker.

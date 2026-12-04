@@ -298,12 +298,12 @@ scripts/local/stack.sh llm        # foreground; Ctrl-C stops it
 It runs the client's own command and environment, so it is the server a launch would have started. The next `run_local.py` finds it on the port, logs `vllm_reuse` instead of `vllm_ready`, and leaves it running.
 
 ```bash
-scripts/local/stack.sh llm --model models/gemma-4-e4b-it/v1                                    # other weights
-scripts/local/stack.sh llm --model models/gemma-4-e4b-it/v1 --server_args language-model-only  # with a server flag
+scripts/local/stack.sh llm --model models/gemma-4-e4b-it/v1                    # other weights
+scripts/local/stack.sh llm --model models/gemma-4-e4b-it/v1 --server_args ''   # with no server flag
 curl -s http://127.0.0.1:8000/metrics | grep -E '^vllm:(kv_cache_usage_perc|num_requests_waiting|num_preemptions_total)'
 ```
 
-`--server_args` is the launch's `serving.vllm_server_args` ([ADR 0050](adr/0050-llm-requests-sized-and-observable.md)): flags for the server's command line, written `flag` or `flag=value` without the dashes. The server exposes vLLM's own metrics at `/metrics`, under the names a CUDA server uses.
+`--server_args` is the launch's `serving.vllm_server_args` ([ADR 0050](adr/0050-llm-requests-sized-and-observable.md)): flags for the server's command line, written `flag` or `flag=value` without the dashes. Its default is the config's, `language-model-only`: a multimodal checkpoint is served for text alone, and a text-only one ignores the flag. A launch that starts the server itself and sees it exit with the flags starts it once more without them (`vllm_server_args_dropped` in its log); this foreground command does not, and shows the server's own error. The server exposes vLLM's own metrics at `/metrics`, under the names a CUDA server uses.
 
 | Terminal | Command | Shows |
 |---|---|---|
@@ -502,7 +502,7 @@ scripts/local/stack.sh llm --model models/gemma-4-e4b-it/v1 &       # one server
 uv run python scripts/local/pool_ladder.py --table catalog --lists 4,12,18,25 \
     --model models/gemma-4-e4b-it/v1 --fresh
 uv run python scripts/local/pool_ladder.py --table people --lists 4 \
-    --set free_text.pool_max_sequences=24 --model models/gemma-4-e4b-it/v1 --fresh
+    --set free_text.pool_max_sequences=72 --model models/gemma-4-e4b-it/v1 --fresh
 ```
 
 | Column | From | Reads |
@@ -511,7 +511,7 @@ uv run python scripts/local/pool_ladder.py --table people --lists 4 \
 | `kv peak`, `waiting`, `preempt` | the server's `/metrics`, once a second | peak KV-cache usage, peak requests waiting, preemptions |
 | `distinct-2`, `similarity` | the pool that landed | distinct word pairs over all word pairs; mean cosine between values |
 
-`--set section.key=value` adds a key to every launch. With `free_text.pool_max_sequences` set, a round is sized from what the pool still misses instead of a fixed count, and the lists of all the ladders running at once stay under that number (ADR 0050 D3). `--fresh` resets the emulators first: the BigQuery emulator keeps every query result, and a few dozen launches into one it stops answering.
+`--lists` measures rounds of exactly that width: the probe switches off the allowance that sizes a round, which is on by default (`free_text.pool_max_sequences: 24`). `--set section.key=value` adds a key to every launch, and `--set free_text.pool_max_sequences=N` puts an allowance back: a round is then sized from what the pool still misses instead of a fixed count, and the lists of all the ladders running at once stay under that number (ADR 0050 D3). `--fresh` resets the emulators first: the BigQuery emulator keeps every query result, and a few dozen launches into one it stops answering.
 
 What a laptop says: rounds, yield and variety, which belong to the model and the prompt, and the shape of the trade. What it does not: seconds and KV-cache pressure on an L4. What was measured here is in [the design document](designs/2026-12-04-llm-requests-b1.md).
 

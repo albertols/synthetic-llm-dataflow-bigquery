@@ -177,8 +177,10 @@ sequenceDiagram
   effective across the pool-building calls of one table.
 - **Flags for the server's command line** that have no key of their own come
   from the config file (`serving.vllm_server_args`: a multimodal checkpoint
-  served for text, a pinned share of the card). They are read and checked
-  when the config is, and the flags the client owns are refused there
+  served for text, which is the default, or a pinned share of the card).
+  They are read and checked when the config is, and the flags the client
+  owns are refused there. A server that exits at start with them is started
+  once more without them, so a flag never costs a launch
   ([ADR 0050](adr/0050-llm-requests-sized-and-observable.md)).
 
 ### Why not `apache_beam.ml.inference.vllm_inference`
@@ -516,8 +518,9 @@ per-column profile measured once and persisted ([ADR 0022](adr/0022-stats-driven
   **full** source domain, not only the sample, so a pool cannot memorize
   ([ADR 0023](adr/0023-source-domain-pool-rejection.md)). A retry ladder keeps pools honest at scale ([ADR 0033](adr/0033-pool-ladder-integrity-at-scale.md)).
   Each ladder says in the launch log what it asked the model for and what it
-  kept, and a round can be sized from what the pool still misses instead of a
-  fixed count (`free_text.pool_max_sequences`, opt-in;
+  kept, and a round is sized from what the pool still misses instead of a
+  fixed count, under an allowance of sequences on the server
+  (`free_text.pool_max_sequences`, 24 by default since 2026-12-04;
   [ADR 0050](adr/0050-llm-requests-sized-and-observable.md), measured on the local loop in
   [the design document](designs/2026-12-04-llm-requests-b1.md)). A pool is a
   marginal: a pooled column is drawn independently of its row.
