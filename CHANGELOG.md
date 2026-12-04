@@ -9,14 +9,35 @@ Measured numbers behind these releases live in [`docs/releases/`](docs/releases/
 ## [Unreleased]
 
 ### 🚀 Added
+
+- **`b2_library` can fit an `sdgx` model** ([ADR 0049](docs/adr/0049-b2-sdgx-joint-model.md); [design and measurements](docs/designs/2026-12-03-b2-sdgx-backend.md)): `generation.b2_backend: sdgx_copula | sdgx_ctgan` (a file key; default `empirical`, the rows every release has produced). The model, fitted once per worker on the reference rows, decides how the columns of a row go together; the column profiles still decide the values, so marginals, NULL rates, ranges and `similarity` are the same under every backend. Columns that rise and fall together in the source do so in what lands, and columns NULL on the same rows stay NULL together. The fit is in memory, on the CPU and seeded; when it cannot run the table is generated as before and `b2_backend_fallback` says why. Not run on Dataflow yet.
+- `config/generator.local.sdgx.example.yaml`: the local stack's config with the backend on (`uv sync … --extra library` installs `sdgx` and torch).
+
+### 🔧 Changed
+
+- The `library` extra pins `sdgx==0.2.4` (was `>=0.2.0`, locked at 0.2.0, which could not fit); its `numpy<2` requirement is replaced by one workspace `override-dependencies` entry. No other locked version moves.
+- `generation_plan` reports `backend=empirical` for a default b2 run (was `sdgx_fallback_empirical`), and a default b2 job no longer logs `b2_backend_fallback`: nothing is attempted that can fall back. `B2LibraryEngine(use_sdgx=…)` is replaced by `B2LibraryEngine(backend=…)`.
+- The texts that said b2 "keeps more joint structure" (the `generation.engine` catalogue entry, the flex template's `engine` help) now say what it does.
+
+### ⚡ Performance
+
+### 🐛 Fixed
+
+### 🗑️ Removed
+
+### 📗 Docs
+
+- The evaluation report prompt's premise P9 (which backend a `b2_library` run used) and its dependence lever follow `generation.b2_backend`; the b2 engine README and [the 2026-11-16 assessment](docs/designs/2026-11-16-b2-library-backend-assessment.md) say what changed.
+
+## [v0.9.0] — 2026-12-04
+
+### 🚀 Added
 - **The local inner loop** ([ADR 0047](docs/adr/0047-local-macos-inference-and-emulators.md) D12; [`docs/LOCAL_STACK.md`](docs/LOCAL_STACK.md) §8): `scripts/local/loop.py run` launches on the emulators, reads back what landed, runs the standalone evaluator on it offline (`sdfb-eval --fixture_dir`), builds the digest the evaluation prompt reads and prints one scoreboard, in about a minute for 5,000 rows. `compare` puts two runs side by side, which is how a change to an engine is read; `eval`, `show` and `list` complete it. Each run leaves `runs/local_loop/<RUN>/` (gitignored). The source rows are exported in the launch's own reference order, so the evaluator's reference panel is the sample the generator saw.
 - `scripts/local/row_checks.py`: two measurements the evaluator's catalogue does not hold, for the scoreboard. The within-row rules the source obeys (an ordered pair, columns NULL together, a value that fixes another, a calendar part of a timestamp) with the share of landed rows that break each, kept only when columns paired at random would not obey them too; and how rows spread over the day partitions of a table. It imports no engine code.
 - **Skewed, partitioned public sources** (ADR 0047 D11): `scripts/local/skew_scenarios.py` downloads two months of `bigquery-public-data.new_york_taxi_trips.tlc_yellow_trips_2022` once (18 MB of Parquet from the public bucket the `thelook_ecommerce` tables come from, pinned by size and MD5, into `data/`) and builds five scenarios as seeded choices of real rows, never invented ones: `trips`, `trips_hot_days`, `trips_heavy_zone`, `trips_regime` and `trips_tiny`. `seed_emulators.py --scenario NAME|all` loads them into `nyc_taxi`, partitioned by day on `pickup_datetime`, with described columns. The table holds what `thelook_ecommerce` does not: one fact stored twice, an ordered pair of instants, a near sum of parts, four columns NULL together, a closed code list of a few hundred values.
 - **Every table of `config/bq_schema/` in the emulators, and the stores on** (ADR 0047 D10): the seed step creates `fk_fanout_stats` and the `synthetic_rag` dataset (`freetext_pools`, `rag_chunks`, `source_table_stats`) beside the DLQ and `validation_runs`, and both local config files name all four stores (D14). A local launch now runs the free-text pool branch and its barrier, the source statistics, the fan-out cache and the RAG population branch. `emulator_shims` sends `Client.load_table_from_json`, the load job those stores use and the emulator never finishes as uploaded, through the GCS emulator; nothing in `packages/` changes.
 - `scripts/local/on_emulators.py <script> <its arguments>`: runs one of the repository's BigQuery scripts (the validation scripts of `scripts/e2e/`) against the emulators, unchanged.
 - `bootstrap_macos.sh --data` also downloads the taxi files (65 MB in all).
-- **`b2_library` can fit an `sdgx` model** ([ADR 0049](docs/adr/0049-b2-sdgx-joint-model.md); [design and measurements](docs/designs/2026-12-03-b2-sdgx-backend.md)): `generation.b2_backend: sdgx_copula | sdgx_ctgan` (a file key; default `empirical`, the rows every release has produced). The model, fitted once per worker on the reference rows, decides how the columns of a row go together; the column profiles still decide the values, so marginals, NULL rates, ranges and `similarity` are the same under every backend. Columns that rise and fall together in the source do so in what lands, and columns NULL on the same rows stay NULL together. The fit is in memory, on the CPU and seeded; when it cannot run the table is generated as before and `b2_backend_fallback` says why. Not run on Dataflow yet.
-- `config/generator.local.sdgx.example.yaml`: the local stack's config with the backend on (`uv sync … --extra library` installs `sdgx` and torch).
 - **A run history for the local loop, and the GUI on it** (ADR 0047 D13; [`docs/LOCAL_STACK.md`](docs/LOCAL_STACK.md) §8): every `loop.py run` is kept with the generation it scored. The loop hands the launch's `validation_runs` rows to the evaluator, so the evaluation's registry row names the launch's run ids, `generator_version` (branch and commit), configuration digest and snapshot and relationship model, and its reference panel is verified against the digest the launch recorded. `scripts/local/history.py` keeps each run in a ledger on disk (`runs/local_history/<RUN>/`, with seconds per step, rows per second and peak memory) and serves it from a second BigQuery emulator that `reset` and `--fresh` never touch; an evaluation that does not name its launch is refused. `loop.py history` prints the series; `scripts/local/stack.sh gui` opens the platform GUI on it (list, run view with its generation record, compare).
 - **GUI: `BQ_EMULATOR_HOST`** ([`gui/README.md`](gui/README.md)): the server can read a BigQuery emulator on this machine instead of BigQuery (loopback only, no credentials). Queries, the read-only assertion, the dry run and the contract validation are unchanged; in emulator mode each query parameter is written into the SQL as a typed literal, because that emulator does not implement typed parameters.
 - **`sdfb-eval`, offline fixture**: `fixture.json` may carry the launch (`validation_runs` rows and a `launch` block), which links the evaluation to its generation as the BigQuery path does; and a table may give `rows_source` / `rows_synthetic`, its true row counts when its files are a uniform sample, so the plan carries the rate read. Without them nothing changes.
@@ -25,26 +46,18 @@ Measured numbers behind these releases live in [`docs/releases/`](docs/releases/
 - `scripts/local/stack.sh`: the VM is started at 4 CPU / 8 GiB / 60 GiB (`SDFB_LOCAL_VM_CPUS`, `_MEMORY_GB`, `_DISK_GB`), with `vm` (its size against the size asked for), `resize`, `history` and `gui`; `status` says when a container was killed for memory. `history rebuild` restarts the history's emulator before it fills it: the emulator does not give back the memory of a dropped table, and a full window rebuilt in place does not finish.
 
 ### 🔧 Changed
-- The `library` extra pins `sdgx==0.2.4` (was `>=0.2.0`, locked at 0.2.0, which could not fit); its `numpy<2` requirement is replaced by one workspace `override-dependencies` entry. No other locked version moves.
-- `generation_plan` reports `backend=empirical` for a default b2 run (was `sdgx_fallback_empirical`), and a default b2 job no longer logs `b2_backend_fallback`: nothing is attempted that can fall back. `B2LibraryEngine(use_sdgx=…)` is replaced by `B2LibraryEngine(backend=…)`.
-- The texts that said b2 "keeps more joint structure" (the `generation.engine` catalogue entry, the flex template's `engine` help) now say what it does.
 - The emulators' memory limits follow the VM they run in (60 % of it for the BigQuery emulator), the GCS emulator keeps its objects on the VM's disk, and a staged object is deleted once its load job is over.
 - `stack.sh reset` restarts the BigQuery and GCS emulators only; the run history keeps running.
 - **A launch with an explicit `--seed` lands other rows than the same seed did before** (the fix below). Launches without a seed, the default on every launch surface, are unchanged: their batch seeds were already derived from the run id and the batch id.
 
-### ⚡ Performance
-
 ### 🐛 Fixed
 - **Two launches with neighbouring seeds no longer land the same rows.** With an explicit seed the pipeline drew batch `b` from `seed + b`, so the launch seeded `s + 1` replayed the launch seeded `s` one batch along: seeds 1 and 2 landed 4,976 of 5,000 rows the same, and a sweep over seeds 1 to 5 measured a spread a tenth of the real one. A batch's seed is now a hash of the pair (`sdfb_core.seeding.derive_seeded_batch_seed`, called by `GenerateRecordsDoFn._batch_seeds`); seeds 1 and 2 share no row, and a sweep on seeds 1 to 5 moves no reading against the baseline ([the baseline](docs/designs/2026-12-03-local-inner-loop-baseline.md) §3). The pool seed is still the seed itself. The master pipeline goldens are not regenerated: the parity scenarios run with master's sum put back, and a second test holds the hashed seeds to the same row counts, columns, DLQ and `validation_runs` rows ([ADR 0043](docs/adr/0043-generator-config.md) R6, note of 2026-12-04).
-
-### 🗑️ Removed
 
 ### 📗 Docs
 - Both report prompts gain a **local stack variant**: [`end_to_end_evaluation_report_generation`](.github/prompts/end_to_end_evaluation_report_generation.prompt.md) starts from a loop run's digest and scoreboard, and [`end_to_end_validation_report_generation`](.github/prompts/end_to_end_validation_report_generation.prompt.md) says which of its steps run on the emulators and what stands in for the Dataflow and Cloud Logging evidence.
 - [The engines' baseline on the local loop](docs/designs/2026-12-03-local-inner-loop-baseline.md): what `b1_rag` and `b2_library` score on each skew scenario before any change, over five seeds per cell, with how much each reading moves from seed to seed: the reference the engine work is measured against. Both lose every column pair the source ties together, or all but one.
 - [`docs/LOCAL_STACK.md`](docs/LOCAL_STACK.md): the skew scenarios (§4), the inner loop with its history, sweeps and large tables (§8) and the VM's size (§10); ADR 0047 gains D10 to D16.
 - [The local loop at a million rows](docs/designs/2026-12-03-local-loop-at-scale.md): what the BigQuery emulator carries, rung by rung, where it broke and why, and the answer to whether the loop needs another store.
-- The evaluation report prompt's premise P9 (which backend a `b2_library` run used) and its dependence lever follow `generation.b2_backend`; the b2 engine README and [the 2026-11-16 assessment](docs/designs/2026-11-16-b2-library-backend-assessment.md) say what changed.
 
 ## [v0.8.0] — 2026-12-02
 
