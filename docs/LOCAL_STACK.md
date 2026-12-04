@@ -192,10 +192,14 @@ scripts/local/stack.sh seed --open all --open_rows 2000       # every dataset, 2
 The three pairs launch as a relational model, kept under `scripts/local/relationships/` because they are no part of the product's image:
 
 ```bash
-uv run python scripts/local/run_local.py --table people --source_dataset accidents_es \
-    --relationships scripts/local/relationships/open_accidents_es.yaml
 uv run python scripts/local/loop.py run --table certificates --source_dataset housing_es --fresh
+uv run python scripts/local/loop.py run --table people --source_dataset accidents_es --num_rows 2500 --fresh \
+    --relationships scripts/local/relationships/open_accidents_es.yaml
+uv run python scripts/local/loop.py run --table transactions --source_dataset payments --num_rows 60 --fresh \
+    --relationships scripts/local/relationships/open_payments.yaml
 ```
+
+**In a relational launch `--num_rows` counts the root table**, and the children follow from the source's own fan-out: 60 cards are about 26,000 payments, 2,500 accidents about 5,900 people, 5,000 beneficiaries about 2,900 inpatient and 34,000 outpatient claims. Asking for 5,000 cards asks for more than two million payments, which the GCS emulator does not survive (it stopped answering part of the way through, and the stack had to be reset).
 
 ## 5. Running the pipeline
 
