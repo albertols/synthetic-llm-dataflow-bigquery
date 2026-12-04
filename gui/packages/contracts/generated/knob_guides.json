@@ -195,6 +195,13 @@
         }
       ]
     },
+    "pool_max_sequences": {
+      "purpose": "The most completions the pool ladders may have on the model server at once. Set, a round asks for what the pool still misses at the yield seen so far, not for a fixed count.",
+      "up": "A pool fills in one or two round trips; more of the KV cache is held while it does.",
+      "down": "Smaller rounds and more round trips; below the ladders running at once times the parallel choices, it narrows them too.",
+      "tip": "Set it in a config file (--config_uri), from the KV-cache peak the server reports under load (vllm:kv_cache_usage_perc; scripts/local/pool_ladder.py prints it per setting). A ladder's share is this number over the ladders running at once.",
+      "formula": "n_r = \\min\\left(c,\\ \\max\\left(n,\\ \\left\\lceil 1.1\\,\\frac{T - |P|}{v\\,\\hat{y}} \\right\\rceil\\right)\\right)"
+    },
     "pool_stagnation_window": {
       "purpose": "Once every escalation level has run, this many consecutive low-yield attempts end a pool ladder.",
       "up": "Ladders keep trying longer against decaying yield.",
@@ -427,6 +434,19 @@
       "up": "Longer prompts fit, and the KV cache takes more VRAM (262k native context killed a T4 at startup).",
       "down": "Less VRAM for KV; 8,192 already dwarfs the synthesis prompts."
     },
+    "vllm_server_args": {
+      "purpose": "Flags added to the vLLM server's command line, written flag or flag=value without the leading dashes and separated by spaces.",
+      "up": "Set: language-model-only serves a multimodal checkpoint for text alone; gpu-memory-utilization=0.92 pins the share of the card instead of deriving it.",
+      "down": "Empty (default): the command the client builds, with the memory share derived from the free VRAM and capped at 0.85.",
+      "tip": "Set it in a config file (--config_uri). The model, host, port, dtype and context length have keys or belong to the client, and are refused here. A flag the server does not know stops it at start; the worker log carries its message.",
+      "refs": [
+        {
+          "kind": "doc",
+          "label": "vLLM serve arguments",
+          "url": "https://docs.vllm.ai/en/stable/cli/serve/"
+        }
+      ]
+    },
     "autoscaling": {
       "purpose": "Fleet sizing: auto (pinned when --initial_workers is set), fixed (pinned, workers required) or throughput (Dataflow scales).",
       "up": "throughput: Dataflow scales freely; multi runs lost about 4 min per job to mid-job scale-downs.",
@@ -658,7 +678,7 @@
     }
   },
   "exported_from": {
-    "commit": "00280d9b0e8f2fc863e8ecf28722da0756da9b2e",
+    "commit": "57878832d73a81ed4b2835c5038088f687397093",
     "dirty": []
   }
 }
