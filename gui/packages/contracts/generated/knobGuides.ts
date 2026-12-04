@@ -36,6 +36,9 @@ export type GeneratorKnobId =
   | "batch_size"
   | "temporal_max_age_years_b1"
   | "temporal_max_age_years_b2"
+  | "row_structure"
+  | "row_structure_llm"
+  | "min_value_count"
   | "free_text_pool_max"
   | "pool_values_per_call"
   | "pool_parallel_choices"
@@ -47,6 +50,7 @@ export type GeneratorKnobId =
   | "free_text_unique_ratio"
   | "free_text_min_mean_len"
   | "free_text_max_categories"
+  | "closed_vocabulary_unseen_mass"
   | "freetext_expansion"
   | "pool_seed_strategy"
   | "prompt_constraints"
@@ -252,6 +256,44 @@ export const generatorGuides: Readonly<Record<GeneratorKnobId, GeneratedGuide>> 
     "down": "A tighter window; the decile vector's sub-floor points collapse onto the floor.",
     "tip": "Interim policy: per-column DDL-JSON descriptions will override the constant later."
   },
+  "row_structure": {
+    "purpose": "Whether b1_rag draws the columns of a row together: independent draws each from its own marginal, coupled through one Gaussian copula fitted on the reference sample.",
+    "up": "coupled: columns that move together in the source do so in what lands, and columns NULL on the same rows stay NULL together.",
+    "down": "independent (default): every marginal kept, no dependence between columns.",
+    "tip": "Set it in a config file (--config_uri). Coupled, every marginal is unchanged but a temporal column's, which follows its observed instants instead of the anchored and uniform blend. Judge it on pair metrics and on the copying tests together; scripts/local/loop.py compare prints both.",
+    "formula": "C(u_1,\\dots,u_k) = \\Phi_{\\Sigma}\\left(\\Phi^{-1}(u_1),\\dots,\\Phi^{-1}(u_k)\\right)",
+    "refs": [
+      {
+        "kind": "paper",
+        "label": "Sklar 1959, via Nelsen 2006 — An Introduction to Copulas",
+        "url": "https://doi.org/10.1007/0-387-28678-0"
+      },
+      {
+        "kind": "paper",
+        "label": "Patki, Wedge & Veeramachaneni 2016 — The Synthetic Data Vault",
+        "url": "https://doi.org/10.1109/DSAA.2016.49"
+      }
+    ]
+  },
+  "row_structure_llm": {
+    "purpose": "With coupled row structure, ask the model once per table which columns are computed from others; each proposal is verified on the reference sample before it is used.",
+    "up": "on: relations a search cannot afford (a total among many amounts, an order between two distant dates) can be found. One LLM call per table, in the pool branch.",
+    "down": "off (default): only the relations read off the data.",
+    "tip": "Set it in a config file (--config_uri). Described columns help the model most. Its proposals travel with the free-text pools, so turning it on rebuilds them once.",
+    "refs": [
+      {
+        "kind": "paper",
+        "label": "TabKG 2026 — LLM-proposed column relations, validated on data",
+        "url": "https://arxiv.org/abs/2605.26823"
+      }
+    ]
+  },
+  "min_value_count": {
+    "purpose": "b1_rag emits a categorical value, or a non-integer number the sample holds twice, exactly only when at least this many source rows share it.",
+    "up": "Rare categories are dropped and rare amounts moved a step off themselves, so no value of a few source rows comes back as it is.",
+    "down": "0 (default): every observed value can be emitted exactly.",
+    "tip": "Set it in a config file (--config_uri); 10 is the floor the validation probes already use. It asks the source where a launch has a source-value store, and otherwise drops only what the sample holds once."
+  },
   "free_text_pool_max": {
     "purpose": "The most distinct values a free-text pool can hold, shared by both engines' ladders and the launcher's PK-capacity preflight. A PK routed to a pool caps at it.",
     "up": "More diversity per column, at LLM cost linear in the pool size.",
@@ -325,6 +367,20 @@ export const generatorGuides: Readonly<Record<GeneratorKnobId, GeneratedGuide>> 
     "up": "More columns stay categorical (sampled from their observed values).",
     "down": "More columns become free text or shaped identifiers.",
     "tip": "The profiler's literal top-values cap mirrors it."
+  },
+  "closed_vocabulary_unseen_mass": {
+    "purpose": "A string column stays categorical, whatever its distinct count, when at most this share of the sample's rows hold a value seen once.",
+    "up": "More long code lists are sampled from their observed values instead of grown from their shape.",
+    "down": "Only lists that are nearly saturated in the sample qualify.",
+    "tip": "Set it in a config file (--config_uri); 0.01 keeps a list whose new values have all but stopped appearing. It does not reach a list the sample has not saturated.",
+    "formula": "\\hat{p}_{\\text{unseen}} = N_1 / n",
+    "refs": [
+      {
+        "kind": "paper",
+        "label": "Good 1953 — The population frequencies of species and the estimation of population parameters",
+        "url": "https://doi.org/10.1093/biomet/40.3-4.237"
+      }
+    ]
   },
   "freetext_expansion": {
     "purpose": "The shape-preserving expander after pool draws: off (pool draws only), identifiers (code-like columns expand from their shape mix) or all.",
