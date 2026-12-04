@@ -351,3 +351,38 @@ def test_the_table_has_a_line_per_setting_and_column(ladder):
 def test_a_model_path_is_a_literal_the_emulator_can_read(ladder):
   assert ladder._quoted("models/a/v1") == "'models/a/v1'"
   assert ladder._quoted("it's") == "'it\\'s'"
+
+
+def test_a_fresh_probe_seeds_the_table_it_measures(ladder, text):
+  seed = ladder.seed_argv(text.SOURCE_DATASET, "people")
+  assert seed[-2:] == ["--text", "people"]
+  assert ladder.seed_argv("nyc_taxi", "trips")[-2:] == ["--scenario", "trips"]
+  # The fixtures and the public tables come back with the reset itself.
+  assert ladder.seed_argv("synthetic_source",
+                          "customers")[-1].endswith("seed_emulators.py")
+
+
+class _Pools:
+  """A pool store that records the SQL it is asked."""
+  project = "p"
+
+  def __init__(self, rows=()):
+    self.rows = list(rows)
+    self.asked = []
+
+  def query(self, sql):
+    self.asked.append(sql)
+    rows = self.rows
+    return type("Job", (), {"result": lambda self: rows})()
+
+
+def test_the_probe_finds_a_pool_under_any_ladder_setting(ladder):
+  """A pool built with a setting off its default is stored under the
+    model's name and a suffix for that setting: matching the bare name
+    would neither clear it nor read it back."""
+  store = _Pools([{"column": "name", "values": ["a", "b"]}])
+  ladder.clear_pools(store, "models/a/v1")
+  assert ladder.stored_pools(store, "models/a/v1") == {"name": ["a", "b"]}
+  for sql in store.asked:
+    assert "STARTS_WITH(model_uri, 'models/a/v1')" in sql
+  assert store.asked[0].startswith("DELETE FROM `p.synthetic_rag.")

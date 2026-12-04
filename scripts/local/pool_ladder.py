@@ -41,6 +41,11 @@ and the prompt. What it cannot: seconds and KV-cache pressure on an L4.
 Those columns are printed for a run of this script next to such a server,
 not as its numbers.
 
+`--fresh` resets the emulators and seeds the table first. The BigQuery
+emulator keeps every query result it ever computed: after a few dozen
+launches it stops answering, and a measurement should not start in one that
+is about to.
+
 Design: docs/DESIGN.md §1 Architecture (ADR 0047).
 """
 
@@ -69,6 +74,7 @@ from sdfb_core.rag.embedding import HashingEmbedder
 
 REPO = Path(__file__).resolve().parents[2]
 RUNS = REPO / "runs" / "local_pool_ladder"
+STACK = REPO / "scripts" / "local" / "stack.sh"
 DEFAULT_CONFIG = "config/generator.local.example.yaml"
 DEFAULT_MODEL = "models/qwen-2.5-7b-instruct/v1"
 METRICS_URL = "http://127.0.0.1:8000/metrics"
@@ -241,18 +247,37 @@ def _quoted(text: str) -> str:
   return "'" + text.replace("\\", "\\\\").replace("'", "\\'") + "'"
 
 
+def _built_by(model: str) -> str:
+  """The SQL condition for the pools `model` built, under any ladder: a
+    pool built with a setting off its default is stored under the model's
+    name and a suffix for that setting (`sdfb_core.config.salt`)."""
+  return f"STARTS_WITH(model_uri, {_quoted(model)})"
+
+
 def clear_pools(client: bigquery.Client, model: str) -> None:
   """Forget every pool `model` built: the next launch builds cold."""
   client.query(f"DELETE FROM `{client.project}.{POOLS_TABLE}` "
-               f"WHERE model_uri = {_quoted(model)}").result()
+               f"WHERE {_built_by(model)}").result()
 
 
 def stored_pools(client: bigquery.Client, model: str) -> dict[str, list[str]]:
   """Per column, the pool `model` left in the store."""
   rows = client.query(
       f"SELECT `column`, `values` FROM `{client.project}.{POOLS_TABLE}` "
-      f"WHERE model_uri = {_quoted(model)}").result()
+      f"WHERE {_built_by(model)}").result()
   return {row["column"]: list(row["values"]) for row in rows}
+
+
+def seed_argv(source_dataset: str, name: str) -> list[str]:
+  """The seed step that loads table `name` again after a reset: a text
+    scenario or a skew scenario; any other dataset comes back with the
+    reset."""
+  argv = [sys.executable, str(REPO / "scripts" / "local" / "seed_emulators.py")]
+  if source_dataset == seed_emulators.text_scenarios.SOURCE_DATASET:
+    argv += ["--text", name]
+  elif source_dataset == seed_emulators.skew_scenarios.SOURCE_DATASET:
+    argv += ["--scenario", name]
+  return argv
 
 
 def measure(args: argparse.Namespace, lists: int, out: Path) -> dict[str, Any]:
@@ -353,9 +378,17 @@ def main(argv: list[str] | None = None) -> int:
   parser.add_argument("--metrics_url", default=METRICS_URL)
   parser.add_argument("--label", default="")
   parser.add_argument(
+      "--fresh",
+      action="store_true",
+      help="reset the emulators and seed the table before the first launch")
+  parser.add_argument(
       "passthrough", nargs="*", help="flags for the launcher, after `--`")
   args = parser.parse_args(sys.argv[1:] if argv is None else argv)
   emulator_shims.install()
+  if args.fresh:
+    for step in ([str(STACK),
+                  "reset"], seed_argv(args.source_dataset, args.table)):
+      subprocess.run(step, cwd=REPO, check=True, stdout=subprocess.DEVNULL)
   emulator_shims.require_running()
   stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
   out = RUNS / "-".join(
