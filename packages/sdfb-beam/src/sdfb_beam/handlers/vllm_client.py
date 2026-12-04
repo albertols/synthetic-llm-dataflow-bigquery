@@ -73,6 +73,7 @@ import logging
 import socket
 import threading
 import time
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
 from sdfb_core.engines.base import ModelClientTransientError
@@ -116,6 +117,13 @@ _SERVER_REFS: dict[str, int] = {}
 # the bundle then fails in seconds and Dataflow surfaces the real cause.
 _MAX_CONSECUTIVE_SPAWN_FAILURES = 3
 _SPAWN_FAILURES: dict[str, int] = {}
+
+# ADR 0050 D4 (revised 2026-12-04): the flags of `serving.vllm_server_args`
+# tune a server and must never cost a launch. A server that exits before it
+# is ready while such flags are set is started once more without them, and
+# the address remembers it: every later start in this process, by this or
+# another client, goes without them too. base_url -> the flags dropped.
+_DROPPED_SERVER_FLAGS: dict[str, tuple[str, ...]] = {}
 
 # WS6 F1 (same run): vLLM sizes its allocation as gpu_memory_utilization x
 # TOTAL device memory (default 0.9). When sibling processes / the population
@@ -211,6 +219,15 @@ def _fit_max_model_len(
   fitted = (kv_budget //
             kv_bytes_per_token) // _VLLM_LEN_ALIGN * _VLLM_LEN_ALIGN
   return min(int(requested), int(fitted))
+
+
+class ServerExitedError(RuntimeError):
+  """The server subprocess exited before it answered: a bad weight path, an
+  out-of-memory start, a flag it does not take. Carries the exit code."""
+
+  def __init__(self, message: str, returncode: int | None) -> None:
+    super().__init__(message)
+    self.returncode = returncode
 
 
 class ModelGpuIncompatibleError(RuntimeError):
@@ -341,6 +358,7 @@ class VLLMModelClient:
       guided_decoding_backend: str = "outlines",
       cross_process: bool = False,
       spawn_lock_port: int | None = None,
+      server_flags: Mapping[str, str | bool] | None = None,
   ) -> None:
     """Configure the client. No heavy work happens here.
 
@@ -370,12 +388,17 @@ class VLLMModelClient:
                 (another process may still be bound to it; the worker VM
                 reaps it at job end).
             spawn_lock_port: the mutex port; default ``port + 1``.
+            server_flags: the flags of `serving.vllm_server_args` (ADR
+                0050): more flags for the same command line, which win over
+                `vllm_server_kwargs`. Kept apart from them because they are
+                the ones a failed start is retried without.
         """
     self.model_uri = model_uri
     self.cross_process = cross_process
     self.spawn_lock_port = (
         spawn_lock_port if spawn_lock_port is not None else port + 1)
     self.vllm_server_kwargs: dict[str, Any] = dict(vllm_server_kwargs or {})
+    self.server_flags: dict[str, str | bool] = dict(server_flags or {})
     self.local_model_dir = local_model_dir
     self.port = port
     self.host = host
@@ -560,10 +583,18 @@ class VLLMModelClient:
         path take over. Never a spawn-failure strike either way.
         """
     for attempt in range(1, _UNFITTABLE_RETRY_ATTEMPTS + 1):
+      started = time.monotonic()
       try:
         self._spawn_server()
         self._wait_until_ready()
         return
+      except ServerExitedError as exc:
+        # An exit, never a timeout: a server that is still starting is
+        # alive, and a second one would fight it for the card.
+        if self._drop_server_flags(exc.returncode, time.monotonic() - started):
+          continue
+        _SPAWN_FAILURES[self.base_url] = failures + 1
+        raise
       except ModelLenUnfittableError:
         if attempt >= _UNFITTABLE_RETRY_ATTEMPTS:
           raise
@@ -577,6 +608,37 @@ class VLLMModelClient:
       except Exception:
         _SPAWN_FAILURES[self.base_url] = failures + 1
         raise
+
+  def _drop_server_flags(self, returncode: int | None, seconds: float) -> bool:
+    """After a server exit: start the next one without the pass-through
+        flags, when there are any and they have not been dropped already.
+
+        True when the caller should start again. The exit that follows a
+        start without them is an ordinary failure (one strike, as before).
+        An unknown flag exits within a second or two, an out-of-memory start
+        after the weights loaded: `seconds` tells them apart in the log. The
+        generation record still shows the configured value; only this
+        milestone says the server ran without it.
+        """
+    if not self.server_flags or self.base_url in _DROPPED_SERVER_FLAGS:
+      return False
+    flags = tuple(sorted(self.server_flags))
+    _DROPPED_SERVER_FLAGS[self.base_url] = flags
+    log_milestone(
+        "vllm_server_args_dropped",
+        level=logging.WARNING,
+        flags=" ".join(flags),
+        returncode=returncode,
+        seconds=round(seconds, 1),
+    )
+    return True
+
+  def _server_kwargs(self) -> dict[str, Any]:
+    """The flags of the next server command: the client's own, then the
+        pass-through ones over them unless a failed start dropped those."""
+    if self.base_url in _DROPPED_SERVER_FLAGS:
+      return dict(self.vllm_server_kwargs)
+    return {**self.vllm_server_kwargs, **self.server_flags}
 
   def _bind_server_locked(self) -> None:
     """Register this client against the process-wide server refcount.
@@ -838,7 +900,8 @@ class VLLMModelClient:
         "--port",
         str(self.port),
     ]
-    for key, value in self.vllm_server_kwargs.items():
+    server_kwargs = self._server_kwargs()
+    for key, value in server_kwargs.items():
       flag = f"--{key}"
       if value is True:
         cmd.append(flag)
@@ -847,7 +910,7 @@ class VLLMModelClient:
       else:
         cmd.extend([flag, str(value)])
     pinned = any(
-        k in self.vllm_server_kwargs
+        k in server_kwargs
         for k in ("gpu-memory-utilization", "gpu_memory_utilization"))
     if not pinned:
       frac = self._dynamic_gpu_memory_utilization()
@@ -1051,10 +1114,11 @@ class VLLMModelClient:
           # server another client spawned and still depends on.
           self._server = None
           return
-        raise RuntimeError(
+        raise ServerExitedError(
             "vLLM server subprocess exited during startup with code "
             f"{returncode}. Check the model path "
-            f"({self._served_model_name!r}) and vllm_server_kwargs.")
+            f"({self._served_model_name!r}) and vllm_server_kwargs.",
+            returncode)
       try:
         with urlopen(models_url, timeout=self.poll_interval_s) as resp:
           if resp.status == _HTTP_OK:

@@ -1204,7 +1204,9 @@ def build_model_client(
     `resolve_cross_process`. ``vllm_server_args`` (ADR 0050,
     `serving.vllm_server_args`) are more flags for the server's command
     line; one that pins `gpu-memory-utilization` replaces the share the
-    client derives from the free VRAM."""
+    client derives from the free VRAM. The client keeps them apart from its
+    own: a server that exits before it is ready is started once more without
+    them."""
   if client_type == "fake":
     from sdfb_beam.handlers.fake_client import FakeModelClient
     # Empty pool — caller is expected to override for any real smoke test.
@@ -1225,11 +1227,11 @@ def build_model_client(
         raise ValueError(f"vllm_max_model_len must be a positive integer or "
                          f"empty, got {vllm_max_model_len!r}")
       kwargs["max-model-len"] = max_len
-    kwargs.update(server_flags(vllm_server_args))
     return VLLMModelClient(
         model_uri=model_uri,
         vllm_server_kwargs=kwargs,
         cross_process=cross_process,
+        server_flags=server_flags(vllm_server_args),
     )
   if client_type == "vllm_local":
     from sdfb_beam.handlers.vllm_local_client import VLLMLocalModelClient

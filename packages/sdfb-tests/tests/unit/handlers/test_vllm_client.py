@@ -462,6 +462,7 @@ def _fresh_server_registry(monkeypatch):
 
   monkeypatch.setattr(mod, "_SERVER_REFS", {})
   monkeypatch.setattr(mod, "_PARKED_SERVERS", {})
+  monkeypatch.setattr(mod, "_DROPPED_SERVER_FLAGS", {})
 
 
 def test_concurrent_setup_spawns_exactly_one_server(monkeypatch):

@@ -28,9 +28,11 @@ Design: docs/DESIGN.md §5 Fidelity
 
 from __future__ import annotations
 
+from unittest import mock
+
 import pytest
 from sdfb_beam.cli.run_pipeline import build_model_client
-from sdfb_beam.handlers import vllm_local_client
+from sdfb_beam.handlers import vllm_client, vllm_local_client
 from sdfb_core.config.model import (
     DEFAULT_CONFIG,
     OWNED_SERVER_FLAGS,
@@ -44,8 +46,9 @@ _BOTH = "language-model-only gpu-memory-utilization=0.92"
 def test_the_default_adds_no_flag():
   assert DEFAULT_CONFIG.serving.vllm_server_args == ""
   assert not server_flags("")
-  assert "language-model-only" not in build_model_client(
-      "vllm", "gs://b/m/v1/").vllm_server_kwargs
+  client = build_model_client("vllm", "gs://b/m/v1/")
+  assert not client.server_flags
+  assert "language-model-only" not in client.vllm_server_kwargs
 
 
 def test_flags_are_read_with_or_without_a_value():
@@ -95,9 +98,13 @@ def test_the_key_is_checked_when_the_config_is_read():
 def test_the_production_client_puts_the_flags_on_its_command():
   client = build_model_client(
       "vllm", "/models/m/v1", vllm_dtype="bfloat16", vllm_server_args=_BOTH)
+  # Kept apart from the client's own flags: they are the ones a failed
+  # start is retried without (ADR 0050 D4, revised).
   assert client.vllm_server_kwargs == {
       "dtype": "bfloat16",
       "max-model-len": "8192",
+  }
+  assert client.server_flags == {
       "language-model-only": True,
       "gpu-memory-utilization": "0.92",
   }
@@ -126,3 +133,110 @@ def test_the_local_client_puts_the_flags_on_its_command(tmp_path, monkeypatch):
   assert "--language-model-only" not in plain
   assert plain[plain.index("--gpu-memory-utilization") +
                1] == vllm_local_client.DEFAULT_GPU_MEMORY_UTILIZATION
+
+
+@pytest.fixture(autouse=True)
+def _no_flags_dropped(monkeypatch):
+  monkeypatch.setattr(vllm_client, "_DROPPED_SERVER_FLAGS", {})
+  monkeypatch.setattr(vllm_client, "_SPAWN_FAILURES", {})
+
+
+def _starting(client, outcomes):
+  """`client` with its start mocked: each spawn records the command it
+    would run, and each wait for readiness takes the next of `outcomes`."""
+  commands = []
+  client._served_model_name = "/models/m/v1"
+  return commands, (
+      mock.patch.object(
+          client, "_dynamic_gpu_memory_utilization", return_value=None),
+      mock.patch.object(
+          client,
+          "_spawn_server",
+          side_effect=lambda: commands.append(client._server_command())),
+      mock.patch.object(client, "_wait_until_ready", side_effect=outcomes),
+  )
+
+
+def _exit(code=2):
+  return vllm_client.ServerExitedError(
+      f"vLLM server subprocess exited during startup with code {code}", code)
+
+
+def test_a_server_that_exits_is_started_once_more_without_the_flags(caplog):
+  client = build_model_client(
+      "vllm", "/models/m/v1", vllm_server_args="language-model-only")
+  commands, patches = _starting(client, [_exit(), None])
+  with patches[0], patches[1], patches[2], caplog.at_level(
+      "WARNING", logger="sdfb.milestone"):
+    client._spawn_until_ready(0)
+  assert len(commands) == 2
+  assert "--language-model-only" in commands[0]
+  assert "--language-model-only" not in commands[1]
+  assert "--max-model-len" in commands[1]  # the client's own flags stay
+  text = "\n".join(r.getMessage() for r in caplog.records)
+  assert "name=vllm_server_args_dropped" in text
+  assert "flags=language-model-only" in text and "returncode=2" in text
+  # A start that then succeeds is no strike.
+  assert not vllm_client._SPAWN_FAILURES
+
+
+def test_a_second_exit_is_one_ordinary_failure():
+  client = build_model_client(
+      "vllm", "/models/m/v1", vllm_server_args="language-model-only")
+  commands, patches = _starting(client, [_exit(), _exit(1)])
+  with patches[0], patches[1], patches[2], pytest.raises(
+      vllm_client.ServerExitedError):
+    client._spawn_until_ready(0)
+  assert len(commands) == 2
+  assert {client.base_url: 1} == vllm_client._SPAWN_FAILURES
+
+
+def test_an_exit_without_flags_fails_as_it_always_did():
+  client = build_model_client("vllm", "/models/m/v1")
+  commands, patches = _starting(client, [_exit(1)])
+  with patches[0], patches[1], patches[2], pytest.raises(RuntimeError):
+    client._spawn_until_ready(0)
+  assert len(commands) == 1
+  assert {client.base_url: 1} == vllm_client._SPAWN_FAILURES
+  assert not vllm_client._DROPPED_SERVER_FLAGS
+
+
+def test_a_timeout_drops_nothing():
+  """A server that has not answered yet is still running: a second start
+    would fight it for the card."""
+  client = build_model_client(
+      "vllm", "/models/m/v1", vllm_server_args="language-model-only")
+  commands, patches = _starting(client, [TimeoutError("not ready")])
+  with patches[0], patches[1], patches[2], pytest.raises(TimeoutError):
+    client._spawn_until_ready(0)
+  assert len(commands) == 1
+  assert not vllm_client._DROPPED_SERVER_FLAGS
+
+
+def test_the_address_remembers_the_drop():
+  """Every later start at that address, by this or another client, goes
+    without them: a start that is known to fail is not tried again."""
+  first = build_model_client(
+      "vllm", "/models/m/v1", vllm_server_args="language-model-only")
+  _, patches = _starting(first, [_exit(), None])
+  with patches[0], patches[1], patches[2]:
+    first._spawn_until_ready(0)
+  second = build_model_client(
+      "vllm", "/models/m/v1", vllm_server_args="language-model-only")
+  second._served_model_name = "/models/m/v1"
+  with mock.patch.object(
+      second, "_dynamic_gpu_memory_utilization", return_value=None):
+    assert "--language-model-only" not in second._server_command()
+
+
+def test_the_local_client_gets_its_own_share_back(tmp_path, monkeypatch):
+  binary = tmp_path / "vllm"
+  binary.write_text("#!/bin/sh\n")
+  monkeypatch.setenv(vllm_local_client.SERVER_BIN_ENV, str(binary))
+  client = build_model_client(
+      "vllm_local", "models/m/v1", vllm_server_args=_BOTH)
+  assert client._drop_server_flags(1, 0.4) is True
+  cmd = client._server_command()
+  assert "--language-model-only" not in cmd
+  assert cmd[cmd.index("--gpu-memory-utilization") +
+             1] == vllm_local_client.DEFAULT_GPU_MEMORY_UTILIZATION

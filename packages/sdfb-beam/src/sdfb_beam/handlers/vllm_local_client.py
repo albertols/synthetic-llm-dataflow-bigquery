@@ -109,13 +109,13 @@ class VLLMLocalModelClient(VLLMModelClient):
         raise ValueError("vllm_max_model_len must be a positive integer or "
                          f"empty, got {max_model_len!r}")
       server_kwargs["max-model-len"] = max_model_len
-    server_kwargs.update(server_flags or {})
     super().__init__(
         model_uri=model_uri,
         vllm_server_kwargs=server_kwargs,
         port=port,
         host=host,
-        startup_timeout_s=startup_timeout_s)
+        startup_timeout_s=startup_timeout_s,
+        server_flags=server_flags)
     # Always a directory served in place, so the name is known now and not
     # only once setup has run: the foreground runner (scripts/local/
     # serve_llm.py) builds the command without starting anything.
@@ -138,7 +138,7 @@ class VLLMLocalModelClient(VLLMModelClient):
         "--port",
         str(self.port),
     ]
-    for key, value in self.vllm_server_kwargs.items():
+    for key, value in self._server_kwargs().items():
       # True is a flag that takes no value, as in the production client.
       cmd.extend([f"--{key}"] if value is True else [f"--{key}", str(value)])
     return cmd
