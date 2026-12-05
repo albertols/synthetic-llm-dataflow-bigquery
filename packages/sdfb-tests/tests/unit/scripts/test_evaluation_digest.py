@@ -205,6 +205,9 @@ def test_b2_library_is_labelled_with_the_backend_the_operator_states():
       b2, {"b2_library": "empirical"}) == ("b2_library[empirical]")
   assert dg.engine_effective(b2, {}) == "b2_library[backend unverified]"
   assert dg.engine_effective(evaluation(), {}) == "b1_rag"
+  # b3_diffusion has no backend to state: it fits its model or fails.
+  b3 = evaluation(engine="b3_diffusion")
+  assert dg.engine_effective(b3, {}) == "b3_diffusion"
 
 
 @pytest.mark.parametrize(("old_id", "new_id"), [("eval-a", "eval-b"),
