@@ -61,8 +61,8 @@ def test_skewed_numeric_marginal_survives_sampling():
   rows = [{"C": float(i % 11)} for i in range(900)]
   rows += [{"C": 1000.0}] * 100
   prof = profile_column(_field("FLOAT64"), rows)
-  draws = EmpiricalBackend._sample_one(prof, 2000, np.random.default_rng(7),
-                                       0.5)
+  draws = EmpiricalBackend.sample_column(prof, 2000, np.random.default_rng(7),
+                                         0.5)
   nums = [v for v in draws if v is not None]
   low = sum(1 for v in nums if v <= 10.0) / len(nums)
   assert 0.75 <= low <= 0.98, f"low-mass fraction {low} lost the skew"
@@ -72,7 +72,8 @@ def test_skewed_numeric_marginal_survives_sampling():
 def test_integer_rounding_still_applies():
   rows = [{"C": i} for i in range(200)]
   prof = profile_column(_field("INT64"), rows)
-  draws = EmpiricalBackend._sample_one(prof, 100, np.random.default_rng(3), 0.5)
+  draws = EmpiricalBackend.sample_column(prof, 100, np.random.default_rng(3),
+                                         0.5)
   assert all(isinstance(v, int) for v in draws if v is not None)
 
 
@@ -88,8 +89,8 @@ def test_temporal_burst_density_survives_sampling():
   prof = profile_column(_field("DATE"), rows)
   assert prof.kind is ColumnKind.TEMPORAL
   assert len(prof.quantiles) == 11
-  draws = EmpiricalBackend._sample_one(prof, 1000, np.random.default_rng(11),
-                                       0.5)
+  draws = EmpiricalBackend.sample_column(prof, 1000, np.random.default_rng(11),
+                                         0.5)
   dates = [v for v in draws if v is not None]
   june = sum(1 for d in dates if d.month >= 5) / len(dates)
   assert june >= 0.7, f"June mass {june} — burst density flattened"

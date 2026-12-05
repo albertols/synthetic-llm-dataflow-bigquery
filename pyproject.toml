@@ -40,6 +40,12 @@ package = false
 # machine that resolves again (through a private mirror, say) can settle on an
 # older pyarrow and then has to compile it. The locked version is unchanged.
 constraint-dependencies = ["pyarrow>=22"]
+# sdgx 0.2.4 (the `library` extra, ADR 0049) declares `numpy<2`, which cannot
+# install beside Python 3.14 and pandas 3. Its code runs on numpy 2 (the
+# backend's tests fit and sample it there), so the pin is replaced by the
+# range the rest of the workspace already agrees on: pandas 3 needs 2.3.3 on
+# Python 3.14, Apache Beam 2.76 stops below 2.5.
+override-dependencies = ["numpy>=2.3.3,<2.5.0"]
 
 [tool.uv.workspace]
 members = ["packages/sdfb-core", "packages/sdfb-beam", "packages/sdfb-tests"]

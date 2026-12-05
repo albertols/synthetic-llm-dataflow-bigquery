@@ -75,7 +75,7 @@ cost: the top decile's mass is linearized across the tail — the resolution
 limit of 11 points (more points = more fidelity, same O(1) sampling).
 
 *Code:* profile side `b2_library/fidelity.py::_decile_points` (one sort,
-shared with min/max); sampler side `b2_library/backends.py::_sample_one`
+shared with min/max); sampler side `b2_library/backends.py::sample_column`
 (NUMERIC branch). Every draw remains novel and in-range — no source value
 is copied.
 
@@ -267,7 +267,7 @@ so. Measured-but-unconsumed is the M2 seed, not silent coverage.
 |---|---|---|---|---|
 | constant | `is_constant` (route) | both profilers | — | — |
 | categorical / BOOL | empirical frequency table (worker-side) | `_sample_categorical` | fig 1 | `entropy`/`top1_share` → WS-A skewed-FK weighting; `top_values` drift checks |
-| integer / float / NUMERIC | **decile vector → inverse-CDF** | `b2 backends._sample_one`; b1 anchors empirically already | fig 2 | exact Tier-2 deciles as B.1 anchor supplement |
+| integer / float / NUMERIC | **decile vector → inverse-CDF** | `b2 backends.sample_column`; b1 anchors empirically already | fig 2 | exact Tier-2 deciles as B.1 anchor supplement |
 | dates / timestamps | **epoch decile vector → inverse-CDF** (+ sentinels, now−10y clamp) | `b2 temporal.sample_temporal` | fig 3 | `dow_mix`/`hour_mix`/`month_mix` bucket-preserving sampler |
 | free text (LLM pool) | **`source_distinct` → pool target** (Tier 2); **`length_hint` p05–p95 band → prompt suffix** | `b1 engine._pool_target`, `_column_constraint`; `b2 freetext._generate_pool` | §HLL | char-class/entropy prompt steering |
 | shaped identifiers | shape templates (existing); never LLM | `text_shapes` | — | `gap_ratio` for sequential-PK realism |

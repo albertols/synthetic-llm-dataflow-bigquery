@@ -83,7 +83,7 @@ Full machine setup: [`docs/M4_SETUP.md`](docs/M4_SETUP.md).
 packages/sdfb-core/    no Beam, no GCP, no torch. Pydantic, codegen, ABC, prompt templates.
 packages/sdfb-beam/    imports sdfb-core; adds apache-beam[gcp], pandera, pandas.
                        Optional extras: [gpu] (vllm+torch), [embedding] (faiss+transformers),
-                                        [library] (sdgx — B.2 candidate),
+                                        [library] (sdgx 0.2.4 + torch — B.2's joint model, ADR 0049),
                                         [local] (openai on darwin — the local stack, ADR 0047).
 packages/sdfb-tests/   imports both; pytest + hypothesis + DirectRunner fixtures.
 packages/sdfb-evaluation/  STANDALONE (own lock, same Python 3.14 and Beam pin as the workspace, excluded from it, ADR 0041):

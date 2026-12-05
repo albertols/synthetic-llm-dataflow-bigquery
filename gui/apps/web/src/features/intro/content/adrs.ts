@@ -260,6 +260,12 @@ export const ADRS: readonly AdrRef[] = [
     title: "The columns of a row are drawn together",
     file: "0048-row-coherent-sampling.md",
   },
+  {
+    number: "0049",
+    section: 2,
+    title: "`b2_library` fits an `sdgx` model for how the columns of a row go together; the profiles keep the values",
+    file: "0049-b2-sdgx-joint-model.md",
+  },
 ];
 
 const BY_NUMBER = new Map(ADRS.map((adr) => [adr.number, adr]));

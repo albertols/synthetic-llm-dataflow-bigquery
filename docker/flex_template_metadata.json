@@ -125,7 +125,7 @@
     {
       "name": "engine",
       "label": "Generation engine",
-      "helpText": "b1_rag (RAG over reference rows) or b2_library (CTGAN/SDV-family wrapper). Generation defaults to b1_rag when it is omitted.",
+      "helpText": "b1_rag (RAG over reference rows) or b2_library (column profiles; an sdgx model over them when the config file's generation.b2_backend names one). Generation defaults to b1_rag when it is omitted.",
       "isOptional": true,
       "regexes": [
         "^(b1_rag|b2_library)$"

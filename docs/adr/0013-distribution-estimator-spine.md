@@ -1,6 +1,11 @@
 # ADR 0013 — Synthesis engines use an LLM-as-distribution-estimator spine, not per-row LLM generation
 
-- **Status**: accepted (2026-05-21). *Note 2026-11-13:* the B.2
+- **Status**: accepted (2026-05-21). *Note 2026-12-03:* the B.2 fit can
+  now run, behind `generation.b2_backend`
+  ([ADR 0049](0049-b2-sdgx-joint-model.md)): the fitted `sdgx` model decides
+  how the columns of a row go together, the column profiles still decide
+  the values, and the default stays the empirical backend. The two notes
+  below describe the state before it. *Note 2026-11-13:* the B.2
   `sdgx` fit below has never run in production. The locked sdgx 0.2.0 has
   no `DataFrameConnector` and 0.2.1–0.2.4 pin `numpy<2`, so B.2's
   distribution model has been the NumPy empirical backend (per-column

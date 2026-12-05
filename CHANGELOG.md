@@ -10,7 +10,14 @@ Measured numbers behind these releases live in [`docs/releases/`](docs/releases/
 
 ### 🚀 Added
 
+- **`b2_library` can fit an `sdgx` model** ([ADR 0049](docs/adr/0049-b2-sdgx-joint-model.md); [design and measurements](docs/designs/2026-12-03-b2-sdgx-backend.md)): `generation.b2_backend: sdgx_copula | sdgx_ctgan` (a file key; default `empirical`, the rows every release has produced). The model, fitted once per worker on the reference rows, decides how the columns of a row go together; the column profiles still decide the values, so marginals, NULL rates, ranges and `similarity` are the same under every backend. Columns that rise and fall together in the source do so in what lands, and columns NULL on the same rows stay NULL together. The fit is in memory, on the CPU and seeded; when it cannot run the table is generated as before and `b2_backend_fallback` says why. Not run on Dataflow yet.
+- `config/generator.local.sdgx.example.yaml`: the local stack's config with the backend on (`uv sync … --extra library` installs `sdgx` and torch).
+
 ### 🔧 Changed
+
+- The `library` extra pins `sdgx==0.2.4` (was `>=0.2.0`, locked at 0.2.0, which could not fit); its `numpy<2` requirement is replaced by one workspace `override-dependencies` entry. No other locked version moves.
+- `generation_plan` reports `backend=empirical` for a default b2 run (was `sdgx_fallback_empirical`), and a default b2 job no longer logs `b2_backend_fallback`: nothing is attempted that can fall back. `B2LibraryEngine(use_sdgx=…)` is replaced by `B2LibraryEngine(backend=…)`.
+- The texts that said b2 "keeps more joint structure" (the `generation.engine` catalogue entry, the flex template's `engine` help) now say what it does.
 
 ### ⚡ Performance
 
@@ -19,6 +26,8 @@ Measured numbers behind these releases live in [`docs/releases/`](docs/releases/
 ### 🗑️ Removed
 
 ### 📗 Docs
+
+- The evaluation report prompt's premise P9 (which backend a `b2_library` run used) and its dependence lever follow `generation.b2_backend`; the b2 engine README and [the 2026-11-16 assessment](docs/designs/2026-11-16-b2-library-backend-assessment.md) say what changed.
 
 ## [v0.11.0] — 2026-12-05
 

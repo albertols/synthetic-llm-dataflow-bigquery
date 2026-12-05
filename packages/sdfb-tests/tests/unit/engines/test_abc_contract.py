@@ -26,8 +26,8 @@ Contract (from `.claude/skills/engine-contract.md`):
   4. `test_seed_reproducibility`    — same `seed` + same `ctx` ⇒ same output.
   5. `test_teardown_releases_state` — `generate_batch` after `teardown()` raises.
 
-Design: docs/DESIGN.md §4 Relational generation
-(ADR 0036).
+Design: docs/DESIGN.md §2 Engines; §4 Relational generation
+(ADR 0036, 0049).
 """
 
 # Test module: pytest fixtures and white-box access are intentional.
@@ -45,15 +45,14 @@ from sdfb_tests.fakes import FakeModelClient, MinimalEngine
 
 # Each param is a zero-arg factory that builds a fresh engine. Classes are
 # valid factories (``MinimalEngine()``); engines needing constructor args use
-# a lambda. B.2 pins the deterministic NumPy backend (``use_sdgx=False``) for
-# the reproducibility contract — sdgx/CTGAN is not bit-for-bit reproducible
-# across machines (design §2).
+# a lambda. B.2 runs its default backend (`generation.b2_backend: empirical`),
+# the deterministic NumPy one the reproducibility contract is written for: an
+# sdgx model is not the same model twice across machines (ADR 0049).
 @pytest.fixture(
     params=[
         pytest.param(MinimalEngine, id="MinimalEngine"),
         pytest.param(B1RagEngine, id="B1RagEngine"),
-        pytest.param(
-            lambda: B2LibraryEngine(use_sdgx=False), id="B2LibraryEngine"),
+        pytest.param(B2LibraryEngine, id="B2LibraryEngine"),
     ],)
 def engine_class(request):
   """A zero-arg factory for the engine under test.

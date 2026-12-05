@@ -17,7 +17,7 @@ Implements the shared FASTGEN spine (ADR 0013, design §2/§4):
 
   setup(model_client, ctx):       # once per Beam worker, idempotent
       profile reference_rows → per-column ColumnProfile
-      fit the statistical backend ONCE (NumPy-empirical; sdgx never fits today)
+      fit the backend ONCE (NumPy-empirical, or an sdgx model: ADR 0049)
   generate_batch(n, cfg):         # many times; cheap
       vectorized-sample n rows from the fitted backend (seeded)
       enforce fidelity (constant/range/enum clamps, LOCAL to b2_library)
@@ -35,12 +35,13 @@ torch) are imported lazily inside the backend's ``fit()`` so importing this
 module works on a laptop with only base deps installed.
 
 Design: docs/DESIGN.md §2 Engines; §4 Relational generation; §5 Fidelity
-(ADR 0013, 0023, 0030, 0031, 0036, 0037, 0046).
+(ADR 0013, 0023, 0030, 0031, 0036, 0037, 0046, 0049).
 """
 
 from __future__ import annotations
 
 import json
+import zlib
 from collections.abc import Iterator, Mapping, Sequence
 from typing import Any
 
@@ -48,7 +49,7 @@ import numpy as np
 
 from sdfb_core.codegen import derive_record_model
 from sdfb_core.contracts import GeneratedRecord
-from sdfb_core.engines.b2_library.backends import EmpiricalBackend, SdgxBackend
+from sdfb_core.engines.b2_library.backends import EmpiricalBackend
 from sdfb_core.engines.b2_library.fidelity import (
     ColumnKind,
     ColumnProfile,
@@ -56,6 +57,7 @@ from sdfb_core.engines.b2_library.fidelity import (
     profile_table,
 )
 from sdfb_core.engines.b2_library.freetext import FreeTextHook
+from sdfb_core.engines.b2_library.sdgx_backend import SdgxBackend
 from sdfb_core.engines.base import (
     GenerationConfig,
     GenerationContext,
@@ -83,19 +85,19 @@ from sdfb_core.observability import log_milestone
 class B2LibraryEngine(GenerationEngine):
   """Library-wrapper engine: fit-once statistical model + free-text LLM hook.
 
-    The backend is chosen at ``setup`` time. ``use_sdgx`` (default ``True``)
-    picks :class:`SdgxBackend`, which fits ``sdgx`` CTGAN only when its
-    compatibility probe passes and otherwise samples with the pure-NumPy
-    :class:`EmpiricalBackend` — every run so far: the locked sdgx 0.2.0
-    has no ``DataFrameConnector`` (b2 README). Set ``use_sdgx=False`` to
-    force the deterministic NumPy backend — this is what the ABC contract
-    tests use so reproducibility is bit-for-bit.
+    The backend is chosen at ``setup`` time, by ``generation.b2_backend``
+    (ADR 0049): ``empirical`` (the default, every column drawn on its own
+    from its profile, seeded and bit-for-bit reproducible) or one of the
+    ``sdgx`` models, ``sdgx_copula`` and ``sdgx_ctgan``, which decide how
+    the columns of a row go together while the profiles still decide the
+    values (:class:`SdgxBackend`). ``backend`` overrides the configuration,
+    for a test or a script.
     """
 
   name = "b2_library"
 
-  def __init__(self, *, use_sdgx: bool = True) -> None:
-    self._use_sdgx = use_sdgx
+  def __init__(self, *, backend: str | None = None) -> None:
+    self._backend_choice = backend
     self._ctx: GenerationContext | None = None
     self._record_model: type[GeneratedRecord] | None = None
     self._profiles: dict = {}
@@ -188,25 +190,49 @@ class B2LibraryEngine(GenerationEngine):
         source_value_store=getattr(ctx, "source_value_store", None),
     )
 
-    backend = self._make_backend()
+    # The pool branch builds free-text pools and never samples a row: a
+    # joint model fitted there is a fit for nothing (a minute of CPU, for
+    # CTGAN). It also leaves the plan line to the engine that does sample,
+    # which is the one that knows whether its fit ran.
+    choice = (
+        self._backend_choice or ctx.generator_config.generation.b2_backend)
+    idle = choice != "empirical" and bool(getattr(ctx, "pool_branch", False))
+    backend = self._make_backend("empirical" if idle else choice, ctx)
     if ctx.reference_rows:
       backend.fit(ctx.reference_rows, self._profiles)
     self._backend = backend
-    self._log_generation_plan(ctx)
+    if not idle:
+      self._log_generation_plan(ctx)
     self._fitted = True
 
-  def _make_backend(self):
-    if self._use_sdgx:
-      return SdgxBackend()
-    return EmpiricalBackend()
+  def _make_backend(self, choice: str, ctx: GenerationContext):
+    if choice == "empirical":
+      return EmpiricalBackend()
+    # The columns this engine overwrites after sampling (parent keys, a
+    # driven child's cells, adopted candidate keys) stay out of the model:
+    # what it learned about them would be thrown away, and a key column
+    # one-hot encoded is thousands of inputs.
+    overwritten: set[str] = set()
+    for pool in self._fk_key_pools:
+      overwritten.update(pool.cols)
+    if self._fanout is not None:
+      overwritten.update(self._fanout.columns)
+    for encoder in self._candidate_keys:
+      overwritten.update(encoder.cols)
+    return SdgxBackend(
+        choice.removeprefix("sdgx_"),
+        skip=overwritten,
+        # The same reference rows give every worker the same seed.
+        seed=zlib.crc32(ctx.reference_digest.encode("utf-8")),
+    )
 
   def _backend_descriptor(self) -> str:
-    """Which bulk sampler actually serves this run — sdgx's silent
-        empirical fallback (2026-07-22: CTGAN had never run in prod) must be
-        visible here, not just in the b2_backend_fallback milestone."""
+    """Which bulk sampler actually serves this run — a fit that fell back
+        to independent columns (2026-07-22: CTGAN had never run in prod)
+        must be visible here, not just in the b2_backend_fallback
+        milestone."""
     if isinstance(self._backend, SdgxBackend):
-      fell_back = getattr(self._backend, "_fallback", None) is not None
-      return "sdgx_fallback_empirical" if fell_back else "sdgx_ctgan"
+      return self._backend.describe()
     return "empirical"
 
   def _log_generation_plan(self, ctx: GenerationContext) -> None:
@@ -248,8 +274,9 @@ class B2LibraryEngine(GenerationEngine):
   # The dynamically-created Pydantic record model (`create_model`) is the
   # one piece of state that may not pickle reliably, so we drop it on dump
   # and rebuild it from the (picklable) `TableSchema` in `ctx` on load. The
-  # fitted backend, profiles, and free-text hook are all plain data /
-  # NumPy / picklable sdgx `Synthesizer` objects.
+  # empirical backend, profiles, and free-text hook are all plain data.
+  # A fitted sdgx model does not pickle (`SdgxBackend.__getstate__`); the
+  # pipeline builds the engine on the worker, so nothing asks it to.
 
   def __getstate__(self) -> dict:
     state = self.__dict__.copy()

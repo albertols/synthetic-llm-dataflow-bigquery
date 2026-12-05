@@ -594,6 +594,20 @@ uv run python scripts/local/loop.py run --table order_items --source_dataset the
 
 Each run's scoreboard and ledger entry record the seconds of every step, the emulator's peak memory and the peak memory of the pipeline's and the evaluator's processes. What the emulators carry, rung by rung, and why a million rows needed loads in parts, is in [the scale write-up](designs/2026-12-03-local-loop-at-scale.md); the headline numbers are in §12.
 
+### `b2_library` with an `sdgx` backend
+
+`b2_library` draws every column on its own unless `generation.b2_backend` names an `sdgx` model ([ADR 0049](adr/0049-b2-sdgx-joint-model.md)). The key has no flag, so it comes from a config file, and the model needs the `library` extra (`sdgx` 0.2.4 and torch, about 0.5 GB):
+
+```bash
+uv sync --all-packages --group dev --extra local --extra library
+uv run python scripts/local/loop.py run --table trips --source_dataset nyc_taxi --engine b2_library --fresh \
+    --config config/generator.local.sdgx.example.yaml -- --client_type=fake
+grep -o "name=b2_backend_[a-z]* [^\"]*" runs/local_loop/<RUN>/launch.log    # fitted, or why not
+```
+
+`b2_backend_fitted backend=sdgx_copula columns=… seconds=…` says the model was fitted; `b2_backend_fallback reason=sdgx_not_installed` says the extra is missing, and the run is then an `empirical` one. `uv sync --group dev` (the default environment, and what CI installs) removes the extra again. What each backend scores on the scenarios: [`docs/designs/2026-12-03-b2-sdgx-backend.md`](designs/2026-12-03-b2-sdgx-backend.md).
+
+
 ## 9. Tests
 
 ```bash

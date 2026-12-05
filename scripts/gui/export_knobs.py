@@ -957,7 +957,7 @@ def _annotations() -> list[dict[str, Any]]:
                 "code"),
             _evidence(
                 _module_file(b2_backends),
-                "draws = np.interp(rng.random(n), grid, np.asarray(p.quantiles))",
+                "draws = np.interp(uniform, grid, np.asarray(p.quantiles))",
                 "code"),
         ],
         "related_adrs": ["0022", "0025"],

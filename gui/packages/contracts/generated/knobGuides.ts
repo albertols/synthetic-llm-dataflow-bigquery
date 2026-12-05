@@ -36,6 +36,7 @@ export type GeneratorKnobId =
   | "batch_size"
   | "temporal_max_age_years_b1"
   | "temporal_max_age_years_b2"
+  | "b2_backend"
   | "row_structure"
   | "row_structure_llm"
   | "min_value_count"
@@ -213,8 +214,8 @@ export const generatorGuides: Readonly<Record<GeneratorKnobId, GeneratedGuide>> 
     "tip": "Set it in a config file (--config_uri); a cache it shapes is rebuilt under the new value."
   },
   "engine": {
-    "purpose": "Which GenerationEngine runs, by its ENGINE_REGISTRY name: b1_rag (retrieval plus bounded LLM pools) or b2_library (the sdgx wrapper).",
-    "up": "b2_library fits a library model once per worker and keeps more joint structure; numerics interpolate through 11 deciles.",
+    "purpose": "Which GenerationEngine runs, by its ENGINE_REGISTRY name: b1_rag (retrieval plus bounded LLM pools) or b2_library (column profiles).",
+    "up": "b2_library draws each column from its profile, numerics through 11 deciles; b2_backend can pair them.",
     "down": "b1_rag samples marginals from the whole sorted sample and seeds LLM pools by retrieval.",
     "tip": "Both engines sit behind one interface, so the pipeline, validation and audit are identical; swap with the flag."
   },
@@ -255,6 +256,24 @@ export const generatorGuides: Readonly<Record<GeneratorKnobId, GeneratedGuide>> 
     "up": "Older dates are allowed again.",
     "down": "A tighter window; the decile vector's sub-floor points collapse onto the floor.",
     "tip": "Interim policy: per-column DDL-JSON descriptions will override the constant later."
+  },
+  "b2_backend": {
+    "purpose": "What decides how the columns of a b2_library row go together: empirical draws each column on its own; sdgx_copula and sdgx_ctgan fit that sdgx model on the reference sample.",
+    "up": "sdgx_copula: columns that rise and fall together in the source do so in what lands, and columns NULL on the same rows stay NULL together. sdgx_ctgan: a GAN in its place, a minute of CPU per table and less predictable.",
+    "down": "empirical (default): every marginal kept, no dependence between columns.",
+    "tip": "Set it in a config file (--config_uri). The values come from the column profiles under every backend, so marginals, NULL rates and ranges do not move. Needs the image's library extra; when sdgx cannot fit, the table is generated as empirical and b2_backend_fallback says why.",
+    "refs": [
+      {
+        "kind": "doc",
+        "label": "sdgx 0.2.4 (hitsz-ids, Apache-2.0)",
+        "url": "https://github.com/hitsz-ids/synthetic-data-generator"
+      },
+      {
+        "kind": "paper",
+        "label": "Xu, Skoularidou, Cuesta-Infante & Veeramachaneni 2019 — Modeling Tabular Data using Conditional GAN",
+        "url": "https://arxiv.org/abs/1907.00503"
+      }
+    ]
   },
   "row_structure": {
     "purpose": "Whether b1_rag draws the columns of a row together: independent draws each from its own marginal, coupled through one Gaussian copula fitted on the reference sample.",

@@ -19,9 +19,9 @@ spine (fit-once profiling), post-hoc fidelity enforcement, the free-text
 LLM hook honoring ``cfg.similarity``, pickling across the Beam worker
 boundary, and the empirical-vs-sdgx backend seam.
 
-All pure-laptop: the deterministic NumPy backend (``use_sdgx=False``) is
-used so no GPU/GCP/torch/sdgx is required. ``sdgx`` itself is only fitted on
-the M4 (the production path); its absence here is the intended fallback.
+All pure-laptop: the engine's default backend is the deterministic NumPy
+one, so no GPU/GCP/torch/sdgx is required. The sdgx backend has its own file
+(``test_b2_sdgx_backend.py``).
 """
 
 # Test module: pytest fixtures and white-box access are intentional.
@@ -345,7 +345,7 @@ def test_free_text_hook_temperature_tracks_similarity(wide_ctx):
 def test_engine_exercises_free_text_columns(wide_ctx, wide_client):
   """End-to-end: a fixture column (summary, metadata) is patched by the
     free-text hook, not the statistical backend (charter AC #4)."""
-  engine = B2LibraryEngine(use_sdgx=False)
+  engine = B2LibraryEngine()
   engine.setup(wide_client, wide_ctx)
   out = list(engine.generate_batch(6, GenerationConfig(seed=11)))
   assert len(out) > 0
@@ -360,7 +360,7 @@ def test_engine_exercises_free_text_columns(wide_ctx, wide_client):
 
 
 def test_generated_rows_respect_constant_and_range(wide_ctx, wide_client):
-  engine = B2LibraryEngine(use_sdgx=False)
+  engine = B2LibraryEngine()
   engine.setup(wide_client, wide_ctx)
   out = list(engine.generate_batch(20, GenerationConfig(seed=3)))
   assert len(out) > 0
@@ -373,7 +373,7 @@ def test_generated_rows_respect_constant_and_range(wide_ctx, wide_client):
 
 def test_similarity_zero_widens_diversity(wide_ctx, wide_client):
   """similarity→0 should not collapse categoricals to a single value."""
-  engine = B2LibraryEngine(use_sdgx=False)
+  engine = B2LibraryEngine()
   engine.setup(wide_client, wide_ctx)
   out = list(
       engine.generate_batch(40, GenerationConfig(seed=5, similarity=0.0)))
@@ -387,7 +387,7 @@ def test_similarity_zero_widens_diversity(wide_ctx, wide_client):
 
 
 def test_fitted_engine_pickles(wide_ctx, wide_client):
-  engine = B2LibraryEngine(use_sdgx=False)
+  engine = B2LibraryEngine()
   engine.setup(wide_client, wide_ctx)
   blob = pickle.dumps(engine)
   revived = pickle.loads(blob)
@@ -429,7 +429,7 @@ def test_empirical_backend_temperature_zero_collapses_to_mode(wide_ctx):
 
 
 def test_setup_idempotent_does_not_refit(wide_ctx, wide_client):
-  engine = B2LibraryEngine(use_sdgx=False)
+  engine = B2LibraryEngine()
   engine.setup(wide_client, wide_ctx)
   backend_before = engine._backend
   engine.setup(wide_client, wide_ctx)  # second call — no-op
@@ -441,6 +441,6 @@ def test_empty_reference_yields_nothing(wide_ddl_dict, wide_client):
       table_schema=TableSchema.model_validate(wide_ddl_dict),
       reference_rows=[],
   )
-  engine = B2LibraryEngine(use_sdgx=False)
+  engine = B2LibraryEngine()
   engine.setup(wide_client, ctx)
   assert list(engine.generate_batch(5, GenerationConfig(seed=1))) == []
