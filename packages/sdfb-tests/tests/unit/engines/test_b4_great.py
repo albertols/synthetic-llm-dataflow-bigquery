@@ -13,14 +13,18 @@
 #  limitations under the License.
 """`B4GreatEngine`: a fine-tuned language model writes whole rows (ADR 0053).
 
-Two halves. What needs no model runs everywhere: the registration, the
-refusal of a base model that is not a local directory, where the engine is
-offered. What fits and samples carries the opt-in `torch` marker and uses a
+Two halves. What needs no model runs everywhere: the registration and the
+refusal of a base model that is not a local directory (where the engine is
+offered is pinned in tests/unit/scripts/test_local_stack.py, beside the
+scripts that offer it). What fits and samples carries the opt-in `torch` marker and uses a
 small randomly initialised model written for the test's own invented rows
 (`sdfb_tests.tiny_lm`): no weights are read from `models/`, nothing is
 downloaded, and a fit takes a second or two on a CPU.
 
     uv run pytest -m torch -q
+
+Design: docs/DESIGN.md §2 Engines; §4 Relational generation
+(ADR 0036, 0053).
 """
 
 # Test module: pytest fixtures and white-box access are intentional.
@@ -28,16 +32,13 @@ downloaded, and a fit takes a second or two on a CPU.
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import logging
 import os
 import pickle
 import random
-import sys
 from datetime import date, timedelta
 from decimal import Decimal
-from pathlib import Path
 
 import pytest
 from sdfb_core.config.model import DEFAULT_CONFIG, GeneratorConfig
@@ -49,8 +50,6 @@ from sdfb_core.engines.b4_great import B4GreatEngine
 from sdfb_core.engines.b4_great.model import BaseModelError
 from sdfb_core.observability import parse_milestone
 from sdfb_tests.fakes import FakeModelClient
-
-_REPO = Path(__file__).resolve().parents[5]
 
 _SCHEMA = TableSchema.model_validate({
     "table_info": {
@@ -210,38 +209,6 @@ def test_the_pool_build_branch_fits_no_model(tmp_path, caplog):
   assert engine._row_model is None
   assert not _milestones(caplog, "great_fitted")
   engine.teardown()
-
-
-def _script(name: str):
-  path = _REPO / "scripts" / "local" / f"{name}.py"
-  spec = importlib.util.spec_from_file_location(f"b4_local_{name}", path)
-  module = importlib.util.module_from_spec(spec)
-  sys.modules[spec.name] = module
-  sys.path.insert(0, str(path.parent))
-  try:
-    spec.loader.exec_module(module)
-  finally:
-    sys.path.remove(str(path.parent))
-  return module
-
-
-def test_the_local_launcher_offers_the_engine():
-  run_local = _script("run_local")
-  args, passthrough = run_local.parse_args(
-      ["--table", "customers", "--engine", "b4_great", "--run_id", "r1"])
-  assert "--engine=b4_great" in run_local.build_argv(args, passthrough)
-
-
-def test_the_engine_is_offered_on_the_local_loop_only():
-  """This release does not launch it on Dataflow: neither the Composer DAG
-    nor the Flex template accepts the name, and the image is unchanged."""
-  for path in ("composer/synthetic_beam_bigquery.py",
-               "composer/sdfb_batches.py", "docker/flex_template_metadata.json",
-               "docker/Dockerfile"):
-    assert "b4_great" not in (_REPO / path).read_text(encoding="utf-8"), path
-  for script in ("run_local.py", "loop.py"):
-    text = (_REPO / "scripts" / "local" / script).read_text(encoding="utf-8")
-    assert '"b4_great"' in text, script
 
 
 # ------------------------------------------------- fit and sample ---------

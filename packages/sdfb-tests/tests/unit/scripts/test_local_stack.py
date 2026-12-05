@@ -651,6 +651,25 @@ def test_the_great_config_is_the_local_one_plus_the_base_model():
   assert '--revision "${GREAT_REVISION}"' in bootstrap
 
 
+def test_the_local_launcher_offers_b4_great():
+  run_local = _load("run_local")
+  args, passthrough = run_local.parse_args(
+      ["--table", "customers", "--engine", "b4_great", "--run_id", "r1"])
+  assert "--engine=b4_great" in run_local.build_argv(args, passthrough)
+
+
+def test_b4_great_is_offered_on_the_local_loop_only():
+  """ADR 0053: no Dataflow launch can name it. Neither the Composer DAG nor
+    the Flex template accepts the name, and the image is unchanged."""
+  for path in ("composer/synthetic_beam_bigquery.py",
+               "composer/sdfb_batches.py", "docker/flex_template_metadata.json",
+               "docker/Dockerfile"):
+    assert "b4_great" not in (_REPO / path).read_text(encoding="utf-8"), path
+  for script in ("run_local.py", "loop.py"):
+    text = (_REPO / "scripts" / "local" / script).read_text(encoding="utf-8")
+    assert '"b4_great"' in text, script
+
+
 def test_the_independent_config_sets_the_three_keys_as_they_were():
   """The "before" of every comparison with the defaults: master's value for
     each default that moved, so the caches stored before the move are found
