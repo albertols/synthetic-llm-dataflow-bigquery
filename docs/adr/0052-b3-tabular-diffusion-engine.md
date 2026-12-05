@@ -74,11 +74,11 @@ So `f` is the quantity [Salimans and Ho 2022](https://arxiv.org/abs/2202.00512) 
 
 | Denoiser | Scores sampled, spread vs the sample's | Mean error of a pair's correlation | NULL share, mean error |
 |---|---|---|---|
-| plain MLP predicting the noise | 2.8 times too wide | not read: the samples were noise | 0.23 |
+| plain MLP predicting the noise | 2.8 times too wide | not read: the samples were noise | 0.29 |
 | + `sqrt(1 - a_t) · x_t` | 1.18 | 0.056 | 0.053 |
 | + the linear map from the input | 0.92 | 0.008 | 0.020 |
 
-The plain MLP has to carry its whole input to its output through hidden layers barely wider than it: at high noise the noise is nearly the input, at low noise it is the input minus the row, scaled up. Doubling and tripling the fit steps did not move the second row. `max_encoded_width` may still not exceed `hidden_width` (the config refuses it): the linear map was measured up to 457 of 512, not beyond.
+The rows were read during development, in a harness with 50 DDIM steps; the committed engine is the third. The plain MLP has to carry its whole input to its output through hidden layers barely wider than it: at high noise the noise is nearly the input, at low noise it is the input minus the row, scaled up. Doubling and tripling the fit steps did not move the second row. `max_encoded_width` may still not exceed `hidden_width` (the config refuses it): the linear map was measured up to 457 of 512, not beyond.
 
 ### D5 — fitted once per worker process, reproducibly
 
@@ -90,16 +90,16 @@ Everything random in the fit comes from one CPU `torch.Generator`: the initial w
 
 After the fit the engine draws one chunk of 8,192 encoded rows from the model and fits the decoder to them (`TableEncoder.calibration`): a NULL flag is cut at the model's own quantile, so the share above it is the sample's NULL rate; a score becomes a uniform by its rank among the model's own scores of that column; category slots get offsets that make the shares of the largest slot the sample's (a convex problem, the dual of a transport of the rows onto the slots).
 
-Without it the decoder passes on whatever a model's marginals miss. With the denoiser of D4, on the two tables below:
+Without it the decoder passes on whatever a model's marginals miss. The same fitted model (the denoiser of D4, default settings), the same 10,000 rows drawn, decoded both ways on the two invented tables below:
 
 | Reading (mean over columns, vs the reference) | 20 columns, face value | 20 columns, calibrated | 100 columns, face value | 100 columns, calibrated | `b2_library`, independent |
 |---|---|---|---|---|---|
-| numbers: Kolmogorov-Smirnov distance | 0.022 | 0.014 | 0.040 | 0.012 | 0.064 |
-| categories: total variation | 0.068 | 0.018 | 0.064 | 0.017 | 0.010 |
-| NULL rate, absolute error | 0.038 | 0.004 | 0.060 | 0.004 | 0.003 |
-| pairs: rank correlation, absolute error | 0.019 | 0.013 | 0.056 | 0.016 | 0.122 / 0.104 |
+| numbers: Kolmogorov-Smirnov distance | 0.027 | 0.014 | 0.021 | 0.012 | 0.064 |
+| categories: total variation | 0.083 | 0.018 | 0.063 | 0.017 | 0.010 |
+| NULL rate, absolute error | 0.010 | 0.004 | 0.023 | 0.004 | 0.003 |
+| pairs: rank correlation, absolute error | 0.013 | 0.013 | 0.017 | 0.016 | 0.122 / 0.104 |
 
-The face-value columns were read before the linear map of D4 was added, so they overstate what calibration alone buys; the calibrated columns and the last one are the engine as committed. Marginals are then the sample's by construction, as they are in the other two engines, and what the model contributes is how the columns of a row go together.
+Calibration moves the marginals and leaves the pairs where they were. Marginals are then the sample's by construction, as they are in the other two engines, and what the model contributes is how the columns of a row go together: about an eighth of the pair error of independent draws.
 
 ### D7 — the engine never drops a row
 
