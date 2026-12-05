@@ -353,3 +353,83 @@ def test_nested_columns_are_not_encoded():
   assert encoding.supported(by_name["n"], profiles["n"])
   assert not encoding.supported(by_name["tags"], profiles["tags"])
   assert not encoding.supported(by_name["address"], profiles["address"])
+
+
+def _drifted(encoder, reference: np.ndarray, seed: int) -> np.ndarray:
+  """What a model with marginals of its own might return: the sample's
+    rows with every score stretched and shifted, every NULL flag pushed
+    towards NULL, and the first slot of every category favoured."""
+  rng = np.random.default_rng(seed)
+  out = reference[rng.integers(0, len(reference), 6000)].astype("float64")
+  out += rng.normal(0.0, 0.3, out.shape)
+  start = 0
+  for codec in encoder.codecs:
+    if isinstance(codec, encoding.NumberCodec):
+      out[:, start] = out[:, start] * 1.6 + 0.5
+      value_width = 1
+    else:
+      out[:, start] += 2.4
+      value_width = codec.slots
+    if codec.null_flag:
+      out[:, start + value_width] += 0.9
+    start += codec.width
+  return out.astype("float32")
+
+
+def test_calibration_gives_back_the_samples_marginals():
+  """The decoder is fitted to the model's own output: its NULL rates, its
+    category shares and the spread of its numbers come back as the
+    sample's, where a face-value reading passes the model's drift on."""
+  rows = _rows(3000)
+  encoder = _encoder(rows)
+  reference = encoder.encode(rows, np.random.default_rng(1))
+  calibration = encoder.calibration(_drifted(encoder, reference, 2), reference)
+  assert set(calibration.cuts) == {"price", "region", "seen_at"}
+  assert set(calibration.offsets) == {"tier", "region", "active"}
+  assert set(calibration.scores) == {
+      "amount", "units", "price", "rate", "opened_on", "seen_at"
+  }
+  fresh = _drifted(encoder, reference, 3)
+  plain = encoder.decode(fresh, np.random.default_rng(4))
+  fixed = encoder.decode(fresh, np.random.default_rng(4), calibration)
+
+  def null_rate(values):
+    return sum(v is None for v in values) / len(values)
+
+  def share(values, wanted):
+    held = [v for v in values if v is not None]
+    return sum(v == wanted for v in held) / len(held)
+
+  def median(values):
+    return float(np.median([float(v) for v in values if v is not None]))
+
+  for name in ("price", "region", "seen_at"):
+    truth = null_rate([row[name] for row in rows])
+    assert abs(null_rate(fixed[name]) - truth) < 0.02, name
+    assert null_rate(plain[name]) - truth > 0.2, name
+  for name, wanted in (("tier", "bronze"), ("tier", "gold"), ("active", True)):
+    truth = share([row[name] for row in rows], wanted)
+    assert abs(share(fixed[name], wanted) - truth) < 0.02, (name, wanted)
+  # At face value the favoured first slot takes nearly every row.
+  assert share(plain["tier"], "bronze") > 0.9
+  assert share(plain["active"], True) > 0.9
+  for name in ("amount", "price"):
+    truth = median([row[name] for row in rows])
+    assert abs(median(fixed[name]) - truth) < 0.05 * truth, name
+    assert median(plain[name]) > 1.2 * truth, name
+  # Calibrated or not, a value is the column's own.
+  record = derive_record_model(_schema())
+  for i in range(200):
+    record.model_validate({name: values[i] for name, values in fixed.items()})
+
+
+def test_calibrating_on_the_sample_itself_changes_nothing():
+  rows = _rows()
+  encoder = _encoder(rows, max_categories=64)
+  reference = encoder.encode(rows, np.random.default_rng(1))
+  calibration = encoder.calibration(reference, reference)
+  assert all(np.allclose(o, 0.0) for o in calibration.offsets.values())
+  back = encoder.decode(reference, np.random.default_rng(2), calibration)
+  for name in ("units", "price", "tier", "region", "active", "opened_on",
+               "seen_at"):
+    assert back[name] == [row[name] for row in rows], name

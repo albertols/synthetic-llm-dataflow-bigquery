@@ -167,7 +167,6 @@ def test_the_schedule_and_the_steps_the_sampler_visits():
   steps = model.sampling_steps(50)
   assert len(steps) == 50 and steps[-1] == 0
   assert steps == sorted(steps, reverse=True)
-  # It starts where a hundredth of the signal is left, not at step 999.
-  assert levels[steps[0]] >= model.START_SIGNAL > levels[steps[0] + 1]
-  assert model.sampling_steps(1) == [steps[0]]
-  assert len(model.sampling_steps(5000)) == steps[0] + 1
+  assert steps[0] == model.STEPS - 1
+  assert model.sampling_steps(1) == [model.STEPS - 1]
+  assert model.sampling_steps(5000) == list(range(model.STEPS - 1, -1, -1))

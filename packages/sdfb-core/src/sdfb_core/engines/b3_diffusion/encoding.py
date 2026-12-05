@@ -80,6 +80,13 @@ _ON_STEP = 1e-6
 _HALF = 0.5
 # An axis needs two points.
 _MIN_POINTS = 2
+# `_slot_offsets`: at most this many rounds, the first steps this large
+# (features lie in [-1, 1]), halved after `_OFFSET_DECAY` rounds, and done
+# once every slot's share is within the tolerance of its target.
+_OFFSET_ROUNDS = 120
+_OFFSET_STEP = 2.0
+_OFFSET_DECAY = 15.0
+_OFFSET_TOLERANCE = 0.002
 # The granularities, in seconds, an instant column is checked for.
 _INSTANT_STEPS = (86_400.0, 3_600.0, 60.0, 1.0)
 _INTEGER_TYPES = frozenset({"INTEGER", "INT64"})
@@ -172,10 +179,19 @@ class NumberCodec:
     out[present] = normal.ppf(uniform)
     return out
 
-  def values(self, scores: np.ndarray) -> list:
-    """The column's values for these scores, in the column's own type."""
+  def values(self, scores: np.ndarray, own: np.ndarray | None = None) -> list:
+    """The column's values for these scores, in the column's own type.
+
+        A score is first a uniform: through the standard normal CDF, or,
+        with `own` (the model's own scores of this column, sorted), through
+        where it falls among them.
+        """
+    if own is None:
+      uniform = normal.cdf(scores)
+    else:
+      uniform = np.interp(scores, own, (np.arange(own.size) + _HALF) / own.size)
     last = self.grid.size - 1
-    position = np.clip(normal.cdf(scores) * self.grid.size - _HALF, 0.0, last)
+    position = np.clip(uniform * self.grid.size - _HALF, 0.0, last)
     low = np.minimum(position.astype("int64"), last - 1)
     share = position - low
     nearest = np.where(share < _HALF, low, low + 1)
@@ -239,9 +255,13 @@ class CategoryCodec:
     slots.update(dict.fromkeys(self.rest, len(self.values)))
     return slots
 
-  def decoded(self, block: np.ndarray, rng: np.random.Generator) -> list:
-    """The value of the largest feature of each row of `block`."""
-    winner = np.argmax(block, axis=1)
+  def decoded(self,
+              block: np.ndarray,
+              rng: np.random.Generator,
+              offsets: np.ndarray | None = None) -> list:
+    """The value of the largest feature of each row of `block`, once
+        `offsets` (one per slot) are added when there are any."""
+    winner = np.argmax(block if offsets is None else block + offsets, axis=1)
     out = [self.values[i] if i < len(self.values) else None for i in winner]
     if self.rest:
       shared = np.flatnonzero(winner == len(self.values))
@@ -254,6 +274,44 @@ class CategoryCodec:
 
 
 Codec = NumberCodec | CategoryCodec
+
+
+@dataclass(frozen=True)
+class Calibration:
+  """What ties each decoded marginal to the sample's, whatever the model's
+    own marginals are (`TableEncoder.calibration`). Keyed by column."""
+
+  # A number or an instant: the model's own scores of the column, sorted.
+  scores: dict[str, np.ndarray] = field(default_factory=dict)
+  # A NULL flag: the row is NULL above this value (0 without calibration).
+  cuts: dict[str, float] = field(default_factory=dict)
+  # A category column: one offset per slot, added before the largest wins.
+  offsets: dict[str, np.ndarray] = field(default_factory=dict)
+
+
+def _slot_offsets(block: np.ndarray, target: np.ndarray) -> np.ndarray:
+  """Offsets that make the shares of `argmax(block + offsets)` the
+    `target` shares.
+
+    The shares minus the target are the gradient of a convex function of the
+    offsets (the dual of the transport of the rows onto the slots), so
+    stepping against it converges; a slot that is short of rows is raised,
+    one with too many lowered. The rows that change slot are the ones that
+    were nearest to changing.
+    """
+  slots = block.shape[1]
+  offsets = np.zeros(slots, dtype="float64")
+  best, best_gap = offsets.copy(), np.inf
+  for i in range(_OFFSET_ROUNDS):
+    got = np.bincount(
+        np.argmax(block + offsets, axis=1), minlength=slots) / block.shape[0]
+    gap = float(np.abs(got - target).max())
+    if gap < best_gap:
+      best, best_gap = offsets.copy(), gap
+    if gap <= _OFFSET_TOLERANCE:
+      break
+    offsets -= (got - target) * _OFFSET_STEP / (1.0 + i / _OFFSET_DECAY)
+  return np.asarray(best, dtype="float32")
 
 
 @dataclass(frozen=True)
@@ -323,27 +381,87 @@ class TableEncoder:
       start += codec.width
     return out
 
-  def decode(self, matrix: np.ndarray,
-             rng: np.random.Generator) -> dict[str, list]:
+  def decode(self,
+             matrix: np.ndarray,
+             rng: np.random.Generator,
+             calibration: Calibration | None = None) -> dict[str, list]:
     """Column name -> one value per row of `matrix`. `rng` resolves the
-        shared slot of a category column with more values than slots."""
+        shared slot of a category column with more values than slots.
+
+        Without `calibration` a vector is read at face value: a score
+        through the standard normal, a flag at zero, the largest slot as it
+        is. That is exact for an encoded reference row; for what a model
+        returns, pass the calibration fitted on its own output.
+        """
+    calibration = calibration or Calibration()
     out: dict[str, list] = {}
     start = 0
     for codec in self.codecs:
       if isinstance(codec, NumberCodec):
-        values = codec.values(matrix[:, start].astype("float64"))
+        values = codec.values(matrix[:, start].astype("float64"),
+                              calibration.scores.get(codec.name))
         value_width = 1
       else:
         value_width = codec.slots
-        values = codec.decoded(matrix[:, start:start + value_width], rng)
+        values = codec.decoded(matrix[:, start:start + value_width], rng,
+                               calibration.offsets.get(codec.name))
       if codec.null_flag:
-        null = (matrix[:, start + value_width] > 0.0).tolist()
+        cut = calibration.cuts.get(codec.name, 0.0)
+        null = (matrix[:, start + value_width] > cut).tolist()
         values = [
             None if gone else v for v, gone in zip(values, null, strict=True)
         ]
       out[codec.name] = values
       start += codec.width
     return out
+
+  def calibration(self, sample: np.ndarray,
+                  reference: np.ndarray) -> Calibration:
+    """Fit the decoder to the model: `sample` is what the fitted model
+        returns (encoded rows it drew), `reference` the encoded sample it
+        was fitted on.
+
+        A model's marginals are close to the sample's, not equal to them,
+        and a decoder that reads its output at face value passes the
+        difference on: a NULL rate a few points off, a category share, the
+        spread of a number. Read against the model's own output the
+        marginals are the sample's by construction, column by column, and
+        what the model contributes is how the columns of a row go together:
+
+          NULL flag   cut at the model's own quantile of the flag, so the
+                      share above it is the sample's NULL rate
+          number      a score becomes a uniform by its rank among the
+                      model's own scores of that column (its non-NULL rows)
+          category    offsets per slot that make the shares of the largest
+                      slot the sample's (`_slot_offsets`)
+        """
+    scores: dict[str, np.ndarray] = {}
+    cuts: dict[str, float] = {}
+    offsets: dict[str, np.ndarray] = {}
+    start = 0
+    for codec in self.codecs:
+      value_width = 1 if isinstance(codec, NumberCodec) else codec.slots
+      held = np.ones(sample.shape[0], dtype=bool)
+      held_before = np.ones(reference.shape[0], dtype=bool)
+      if codec.null_flag:
+        flag = start + value_width
+        held_before = reference[:, flag] <= 0.0
+        rate = 1.0 - float(held_before.mean())
+        cut = float(np.quantile(sample[:, flag], 1.0 - rate))
+        cuts[codec.name] = cut
+        held = sample[:, flag] <= cut
+      if int(held.sum()) >= _MIN_POINTS and held_before.any():
+        if isinstance(codec, NumberCodec):
+          scores[codec.name] = np.sort(sample[held, start].astype("float64"))
+        else:
+          before = reference[held_before, start:start + value_width]
+          target = np.bincount(
+              np.argmax(before, axis=1),
+              minlength=value_width) / before.shape[0]
+          offsets[codec.name] = _slot_offsets(
+              sample[held, start:start + value_width].astype("float64"), target)
+      start += codec.width
+    return Calibration(scores=scores, cuts=cuts, offsets=offsets)
 
 
 def _key(value: object) -> object:
@@ -508,6 +626,6 @@ def fit_encoder(
 
 
 __all__ = [
-    "OFF", "ON", "SCORE_LIMIT", "CategoryCodec", "Codec", "NumberCodec",
-    "TableEncoder", "fit_encoder", "supported"
+    "OFF", "ON", "SCORE_LIMIT", "Calibration", "CategoryCodec", "Codec",
+    "NumberCodec", "TableEncoder", "fit_encoder", "supported"
 ]

@@ -116,10 +116,6 @@ class FittedModel:
   params: dict[str, Any]
   low: np.ndarray
   high: np.ndarray
-  # Per feature, the encoded sample's mean and variance: where the sampler
-  # starts (`model.noised_start`).
-  mean: np.ndarray
-  variance: np.ndarray
   device: str
   sample_steps: int
   # What the fit did, for the `b3_fit` milestone.
@@ -149,16 +145,13 @@ class FittedModel:
         model.signal_levels(), dtype=torch.float32, device=self.device)
     low = torch.as_tensor(self.low, device=self.device)
     high = torch.as_tensor(self.high, device=self.device)
-    mean = torch.as_tensor(self.mean, device=self.device)
-    variance = torch.as_tensor(self.variance, device=self.device)
     steps = model.sampling_steps(self.sample_steps)
     out = np.empty((n, self.width), dtype="float32")
     for first in range(0, n, SAMPLE_CHUNK_ROWS):
       count = min(SAMPLE_CHUNK_ROWS, n - first)
       noise = torch.randn((count, self.width), generator=generator)
-      start = model.noised_start(torch, noise.to(self.device), levels[steps[0]],
-                                 mean, variance)
-      rows = model.denoise(torch, self.params, start, levels, steps, low, high)
+      rows = model.denoise(torch, self.params, noise.to(self.device), levels,
+                           steps, low, high)
       out[first:first + count] = rows.cpu().numpy()
     return out
 
@@ -206,7 +199,8 @@ def fit_model(matrix: np.ndarray,
     clean = data[picked.to(device)]
     level = levels[at.to(device)][:, None]
     noised = torch.sqrt(level) * clean + torch.sqrt(1.0 - level) * noise
-    predicted = model.predict_noise(torch, params, noised, at.to(device))
+    predicted = model.predict_noise(torch, params, noised, at.to(device),
+                                    levels)
     loss = torch.mean((predicted - noise)**2)
     for group in optimiser.param_groups:
       group["lr"] = _rate(step, steps)
@@ -224,8 +218,6 @@ def fit_model(matrix: np.ndarray,
       },
       low=np.asarray(low, dtype="float32"),
       high=np.asarray(high, dtype="float32"),
-      mean=np.asarray(matrix.mean(axis=0), dtype="float32"),
-      variance=np.asarray(matrix.var(axis=0), dtype="float32"),
       device=device,
       sample_steps=settings.sample_steps,
       rows=rows,

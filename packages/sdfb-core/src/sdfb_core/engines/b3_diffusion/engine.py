@@ -95,6 +95,9 @@ OUTSIDE_CONSTANT = "constant"
 OUTSIDE_NESTED = "nested"
 OUTSIDE_WIDTH = "width_cap"
 OUTSIDE_NOT_ENCODED = "not_encoded"
+# Rows of the model's own output the decoder is calibrated on: one sampling
+# chunk. At 8,192 rows a share is known to about half a point.
+CALIBRATION_ROWS = fit.SAMPLE_CHUNK_ROWS
 # The seeds PyTorch's generators take.
 _SEED_SPAN = (1 << 63) - 1
 
@@ -121,6 +124,7 @@ class B3DiffusionEngine(GenerationEngine):
     self._outside: dict[str, str] = {}
     self._encoder: encoding.TableEncoder | None = None
     self._model: fit.FittedModel | None = None
+    self._calibration: encoding.Calibration | None = None
     self._empirical: EmpiricalBackend | None = None
     # Nested / REPEATED columns: the sample's own values, drawn whole.
     self._observed: dict[str, list] = {}
@@ -240,6 +244,7 @@ class B3DiffusionEngine(GenerationEngine):
     inside = [c for c in ctx.table_schema.columns if c.name not in outside]
     self._encoder = None
     self._model = None
+    self._calibration = None
     if inside and ctx.reference_rows:
       encoder = encoding.fit_encoder(
           inside,
@@ -257,6 +262,10 @@ class B3DiffusionEngine(GenerationEngine):
         self._encoder = encoder
         self._model = fit.fit_model(
             matrix, settings, seed=seed, low=low, high=high)
+        # The decoder is fitted to what this model returns: one chunk of
+        # its own rows, drawn once, against the encoded sample.
+        self._calibration = encoder.calibration(
+            self._model.sample(CALIBRATION_ROWS, seed), matrix)
         self._log_fit(ctx, seed)
     self._outside = outside
     # Outside, not free text (the hook's), not nested (drawn whole): b2's
@@ -353,6 +362,7 @@ class B3DiffusionEngine(GenerationEngine):
   def teardown(self) -> None:
     self._model = None
     self._encoder = None
+    self._calibration = None
     self._empirical = None
     self._observed = {}
     self._freetext_hook = None
@@ -389,7 +399,7 @@ class B3DiffusionEngine(GenerationEngine):
       columns[name] = [observed[i] for i in picks] if observed else [None] * n
     if self._model is not None and self._encoder is not None:
       matrix = self._model.sample(n, int(rng.integers(0, _SEED_SPAN)))
-      columns.update(self._encoder.decode(matrix, rng))
+      columns.update(self._encoder.decode(matrix, rng, self._calibration))
     for name in self._free_text_cols:
       columns[name] = self._freetext_hook.sample(self._profiles[name], n, cfg,
                                                  rng)
