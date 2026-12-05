@@ -2152,7 +2152,7 @@
       "settable_via": [
         "constant"
       ],
-      "source": "packages/sdfb-core/src/sdfb_core/engines/base.py:180",
+      "source": "packages/sdfb-core/src/sdfb_core/engines/base.py:181",
       "source_token": "max_retries",
       "related_adrs": [],
       "docs": []
@@ -2318,7 +2318,7 @@
         "derived"
       ],
       "comment": "Sampling temperatures for free-text pool retries, ascending from ``start`` up to 1.3. An LLM pool call whose NOVEL yield is empty (every value a verbatim copy of a reference value — the 2026-07-16 corp run, where Qwen3-4B echoed the seed exemplars on all 32 choices) is retried at each successive temperature before the engine gives up. Higher temperature diversifies sampling away from the exemplar echoes; 1.3 is the ceiling B.2 already uses for maximum divergence (`similarity_to_temperature`).",
-      "source": "packages/sdfb-core/src/sdfb_core/engines/base.py:74",
+      "source": "packages/sdfb-core/src/sdfb_core/engines/base.py:75",
       "source_token": "def escalating_temperatures",
       "related_adrs": [],
       "docs": []
@@ -2350,7 +2350,7 @@
         "derived"
       ],
       "comment": "Sampling configurations for free-text pool retries. Temperature alone is NOT enough: a served model can pin sampling truncation via its shipped ``generation_config.json`` (Qwen3-4B: ``top_k=20, top_p=0.8`` — vLLM logs an override warning). When the model is confident in echoing an exemplar, that nucleus collapses to the echo token and temperature has nothing left to diversify — the 2026-07-16 corp run produced 96/96 verbatim copies at 0.7, 1.0 AND 1.3. So the first attempt keeps the vendor-tuned defaults, and every retry escalates temperature (via `escalating_temperatures`) with the truncation fully unclamped: ``top_p=1.0`` and ``top_k=0`` (vLLM: consider all tokens). A ``start`` already at the temperature ceiling still gets one unclamped retry — that is the retry that can actually change the outcome.",
-      "source": "packages/sdfb-core/src/sdfb_core/engines/base.py:104",
+      "source": "packages/sdfb-core/src/sdfb_core/engines/base.py:105",
       "source_token": "def escalating_sampling",
       "related_adrs": [],
       "docs": []
@@ -2635,7 +2635,7 @@
       "code_does": "b1 uses it only to blend temporal draws (anchored vs uniform); numeric and categorical draws and every free-text pool ignore it. b2 maps it to a categorical sampling temperature 2(1 - s) and an LLM temperature 1.3 - 1.2 s.",
       "evidence": [
         {
-          "source": "packages/sdfb-core/src/sdfb_core/engines/base.py:172",
+          "source": "packages/sdfb-core/src/sdfb_core/engines/base.py:173",
           "role": "docs",
           "excerpt": "B.1 maps it to a retrieval-vs-perturbation balance"
         },
@@ -2655,12 +2655,12 @@
           "excerpt": "in-range and novel-by-interpolation; `similarity` is unused here."
         },
         {
-          "source": "packages/sdfb-core/src/sdfb_core/engines/b1_rag/engine.py:1062",
+          "source": "packages/sdfb-core/src/sdfb_core/engines/b1_rag/engine.py:1102",
           "role": "code",
           "excerpt": "del similarity  # Unused: pool, routed and expansion draws ignore it."
         },
         {
-          "source": "packages/sdfb-core/src/sdfb_core/engines/b2_library/engine.py:423",
+          "source": "packages/sdfb-core/src/sdfb_core/engines/b2_library/engine.py:441",
           "role": "code",
           "excerpt": "return round(2.0 * (1.0 - s), 4)"
         },
@@ -3834,7 +3834,7 @@
     }
   ],
   "exported_from": {
-    "commit": "13238f08adef770348d8cbd00afd31e14d897d0c",
+    "commit": "76798b18c7c50c327ebb12391f759e5be1aebdcb",
     "dirty": []
   }
 }
