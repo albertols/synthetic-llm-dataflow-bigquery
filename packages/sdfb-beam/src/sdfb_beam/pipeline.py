@@ -30,9 +30,10 @@ REFs:
   - https://beam.apache.org/documentation/programming-guide/#additional-outputs
 
 Design: docs/DESIGN.md §2 Engines; §4 Relational generation; §5 Fidelity;
-§6 Throughput; §7 Validation and the dead-letter queue; §8 Configuration
+§6 Throughput; §7 Validation and the dead-letter queue; §8 Configuration;
+§11 Evaluation (sdfb-evaluation)
 (ADR 0019, 0022, 0023, 0024, 0028, 0030, 0031, 0032, 0034, 0036, 0037, 0038,
-0039, 0043, 0044, 0045, 0046).
+0039, 0043, 0044, 0045, 0046, 0051).
 """
 
 # Heavy or optional dependencies are imported lazily, where they are used.
@@ -275,6 +276,47 @@ def _default_requests(p: beam.Pipeline, config: PipelineConfig,
   return p | f"{label_prefix}CreateRequests" >> beam.Create(request_specs)
 
 
+def generation_context(config: PipelineConfig,
+                       reference_rows: list[dict]) -> GenerationContext:
+  """What an engine is set up with for one table: the launch's config and
+    the reference sample. Built here for the job, and by the launcher when
+    it asks an engine for its column plan before the job (ADR 0051)."""
+  return GenerationContext(
+      table_schema=config.table_schema,
+      reference_rows=reference_rows,
+      reference_digest=compute_reference_digest(reference_rows),
+      pipeline_run_id=config.run_id,
+      model_uri=config.model_uri,
+      embedder_uri=config.embedder_uri,
+      identity_columns=list(config.identity_columns),
+      pk_columns=list(config.pk_columns),
+      strict_freetext=config.strict_freetext,
+      num_rows=config.num_rows,
+      embedder_id=config.embedder_id,
+      embedder_version=config.embedder_version,
+      rag_chunks_table=config.rag_chunks_table,
+      rag_row_docs_limit=config.rag_row_docs_limit,
+      pool_pattern_guidance=config.pool_pattern_guidance,
+      freetext_pools_table=config.freetext_pools_table,
+      pool_seed_strategy=config.pool_seed_strategy,
+      freetext_expansion=config.freetext_expansion,
+      prompt_constraints=config.prompt_constraints,
+      prompt_debug=config.prompt_debug,
+      fk_pools=config.fk_pools,
+      fk_key_pools=[dict(e) for e in config.fk_key_pools],
+      fk_edges=[dict(e) for e in config.fk_edges],
+      landing_table=config.landing_table,
+      log_table_prefix=config.log_table_prefix,
+      relationship_card=config.relationship_card,
+      source_distinct=config.source_distinct,
+      source_values_table=config.source_values_table,
+      fanout=config.fanout,
+      candidate_keys=[dict(e) for e in config.candidate_keys],
+      generator_config=config.generator_config,
+      pool_store_key=config.pool_store_key,
+  )
+
+
 def build_pipeline(
     p: beam.Pipeline,
     *,
@@ -326,41 +368,8 @@ def build_pipeline(
         raise ValueError(f"{label} not found on {config.table_schema.fqn}: "
                          f"{unknown}. Valid columns: {sorted(valid_columns)}")
 
-  digest = compute_reference_digest(reference_rows)
-  ctx = GenerationContext(
-      table_schema=config.table_schema,
-      reference_rows=reference_rows,
-      reference_digest=digest,
-      pipeline_run_id=config.run_id,
-      model_uri=config.model_uri,
-      embedder_uri=config.embedder_uri,
-      identity_columns=list(config.identity_columns),
-      pk_columns=list(config.pk_columns),
-      strict_freetext=config.strict_freetext,
-      num_rows=config.num_rows,
-      embedder_id=config.embedder_id,
-      embedder_version=config.embedder_version,
-      rag_chunks_table=config.rag_chunks_table,
-      rag_row_docs_limit=config.rag_row_docs_limit,
-      pool_pattern_guidance=config.pool_pattern_guidance,
-      freetext_pools_table=config.freetext_pools_table,
-      pool_seed_strategy=config.pool_seed_strategy,
-      freetext_expansion=config.freetext_expansion,
-      prompt_constraints=config.prompt_constraints,
-      prompt_debug=config.prompt_debug,
-      fk_pools=config.fk_pools,
-      fk_key_pools=[dict(e) for e in config.fk_key_pools],
-      fk_edges=[dict(e) for e in config.fk_edges],
-      landing_table=config.landing_table,
-      log_table_prefix=config.log_table_prefix,
-      relationship_card=config.relationship_card,
-      source_distinct=config.source_distinct,
-      source_values_table=config.source_values_table,
-      fanout=config.fanout,
-      candidate_keys=[dict(e) for e in config.candidate_keys],
-      generator_config=config.generator_config,
-      pool_store_key=config.pool_store_key,
-  )
+  ctx = generation_context(config, reference_rows)
+  digest = ctx.reference_digest
 
   if requests is None:
     requests = _default_requests(p, config, label_prefix)

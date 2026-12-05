@@ -80,7 +80,11 @@ from sdfb_evaluation.catalogue import load_catalogue
 from sdfb_evaluation.context import offline
 from sdfb_evaluation.context.bq import normalize_fqn
 from sdfb_evaluation.context.budget import predict_shuffle_gb
-from sdfb_evaluation.context.launch import LaunchContext, RunRecord
+from sdfb_evaluation.context.launch import (
+    LaunchContext,
+    RunRecord,
+    column_routes,
+)
 from sdfb_evaluation.context.plan import (
     EvaluationPlan,
     Knobs,
@@ -351,6 +355,7 @@ class Fixture:
         role=role,
         panel=panel,
         pair_max_columns=knobs.pair_max_columns,
+        routes=column_routes(run.config, table.landing_table) if run else None,
         run_id=run.run_id if run else f"{evaluation_id}-{table.name}",
         model=self.launch.get("model_name") if run else "fixture",
         reference_digest=panel.digest if panel is not None else None,

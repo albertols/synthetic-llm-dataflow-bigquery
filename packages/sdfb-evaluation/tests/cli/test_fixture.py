@@ -18,6 +18,9 @@ BigQuery (here `PlanBq`, which answers the planning SQL from its text,
 an implementation of its own).
 
 Design: docs/designs/2026-07-07-evaluation-framework-design.md
+
+Design: docs/DESIGN.md §11 Evaluation (sdfb-evaluation)
+(ADR 0051).
 """
 
 from __future__ import annotations
@@ -52,6 +55,7 @@ from sdfb_evaluation.context.plan import (
     table_roles,
 )
 from sdfb_evaluation.context.relationships import Edge
+from sdfb_evaluation.types import ColumnKind
 
 from .helpers import NOW, write_fixture
 
@@ -294,7 +298,9 @@ _SNAPSHOT = {
 }
 
 
-def _launch_rows(directory: Path, digests: dict[str, str]) -> list[dict]:
+def _launch_rows(directory: Path,
+                 digests: dict[str, str],
+                 snapshot: dict | None = None) -> list[dict]:
   """The rows a relational launch of the fixture's two tables writes."""
   plain = load_fixture(str(directory))
   return [{
@@ -313,7 +319,7 @@ def _launch_rows(directory: Path, digests: dict[str, str]) -> list[dict]:
       "similarity": 0.5,
       "generator_version": _VERSION,
       "config_digest": "0123456789ab",
-      "config": json.dumps(_SNAPSHOT),
+      "config": json.dumps(snapshot or _SNAPSHOT),
       "relationships_uri": "config/relationships/example.yaml",
       "relationships_digest": "feedfacecafe",
   } for index, table in enumerate(plain.tables)]
@@ -331,8 +337,14 @@ def _own_digests(directory: Path) -> dict[str, str]:
   return {t.name: t.reference_digest for t in plan.tables}
 
 
-def _linked(tmp_path, rows, directory, *, digests=None, launch=None):
-  runs = _launch_rows(directory, digests or _own_digests(directory))
+def _linked(tmp_path,
+            rows,
+            directory,
+            *,
+            digests=None,
+            launch=None,
+            snapshot=None):
+  runs = _launch_rows(directory, digests or _own_digests(directory), snapshot)
   extra: dict[str, Any] = {"validation_runs": runs}
   if launch is not None:
     extra["launch"] = launch
@@ -405,6 +417,38 @@ def test_a_fixture_with_its_runs_is_the_launch_it_scores(
   manual = _plan(directory)
   assert [t.encoding_plan_digest for t in plan.tables
          ] == [t.encoding_plan_digest for t in manual.tables]
+
+
+def test_a_column_the_launch_asked_a_model_for_is_planned_as_text(
+    tmp_path, rows, directory):
+  """ADR 0051: the launch's record says how each column was generated, and
+  a column routed to the model's pool is text for the evaluation that
+  scores it, where the statistics alone read a closed list."""
+  manual = _plan(directory)
+  table = manual.tables[0]
+  column = next(c for c in table.columns
+                if c.kind is ColumnKind.CATEGORICAL and c.bq_type == "STRING")
+  snapshot = {
+      **_SNAPSHOT, "derived": {
+          "generation_plan": {
+              table.landing_table: {
+                  column.name: "freetext_llm_pool"
+              }
+          }
+      }
+  }
+  plan = _plan(_linked(tmp_path, rows, directory, snapshot=snapshot))
+  kinds = {c.name: c.kind for c in plan.tables[0].columns}
+  assert kinds[column.name] is ColumnKind.TEXT
+  assert {
+      name: kind for name, kind in kinds.items() if name != column.name
+  } == {
+      c.name: c.kind for c in table.columns if c.name != column.name
+  }
+  # The other table's plan names no column of this one: nothing moves.
+  assert plan.tables[1].encoding_plan_digest == manual.tables[
+      1].encoding_plan_digest
+  assert plan.tables[0].encoding_plan_digest != table.encoding_plan_digest
 
 
 def test_a_panel_that_is_not_the_generators_sample_is_not_verified(

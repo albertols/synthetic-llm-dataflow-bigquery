@@ -23,9 +23,10 @@ REF: https://beam.apache.org/documentation/ml/large-language-modeling/
 REF: https://beam.apache.org/releases/pydoc/current/apache_beam.ml.inference.base.html
 
 Design: docs/DESIGN.md §3 Serving; §4 Relational generation; §5 Fidelity;
-§7 Validation and the dead-letter queue; §8 Configuration
+§7 Validation and the dead-letter queue; §8 Configuration;
+§11 Evaluation (sdfb-evaluation)
 (ADR 0011, 0014, 0018, 0021, 0022, 0023, 0024, 0028, 0030, 0031, 0032, 0033,
-0036, 0037, 0043, 0044, 0046).
+0036, 0037, 0043, 0044, 0046, 0051).
 """
 
 from __future__ import annotations
@@ -394,6 +395,22 @@ class GenerationEngine(ABC):
         fit (B.2). Must be idempotent — a second call with the same
         arguments is a no-op (does not re-fit / re-embed).
         """
+
+  def plan_columns(self, ctx: GenerationContext) -> dict[str, str]:
+    """Column → how this engine generates it, decided from the context
+        alone: no model, no store, no fit.
+
+        The launcher asks a throwaway instance before the job starts and
+        writes the answer into the generation record
+        (`derived.generation_plan`, ADR 0051), where the evaluator and the
+        GUI read which columns a model wrote. The labels are those of the
+        `generation_plan` milestone (`engines/generation_plan.py`), with a
+        free-text column split by where its values come from. An engine
+        that does not say returns the empty mapping, and its columns are
+        read as before.
+        """
+    del ctx
+    return {}
 
   @abstractmethod
   def generate_batch(

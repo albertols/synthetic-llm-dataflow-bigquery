@@ -243,6 +243,16 @@ The loop's tables were one retailer's catalogue and one taxi fleet. Five more so
 - **Keys are derived where the source has none**, the same way every time: a card is its user and its index, a payment or an application its position, a person their accident and a number within it. A claim that continues on a second row is one row.
 
 What the nine tables are made of and what they score before any change: [`docs/designs/2026-12-04-open-data-for-the-loop.md`](../designs/2026-12-04-open-data-for-the-loop.md).
+
+### D18 — a million rows of a table with a parent, or with text a model wrote
+
+D15 made a million rows of one table fit. Three things still stood in the way of the open datasets at that size, and of two branches measured side by side:
+
+- **A relational launch can be evaluated on a closed sample** (`loop.py --eval_roots N`): `N` rows of each root table a side, in the launch's own ranking, and every row that hangs from them, so no kept row points at one left out. The fixture carries the tables' true counts. It claims no reference panel it does not hold: a child table's kept rows are not the launch's sample of that table, so the evaluator is given none and leaves the reference-against-held-out tests out for it, instead of running them on other rows. A table with two parents in the launch is refused; such a launch is evaluated whole, as before.
+- **The free-text pools survive a reset** on request (`pools.py`, `loop.py --keep_pools`). They are kept as stored, under `runs/` (never committed: a pool holds values a model wrote from a source's rows), and found again only under their own key. A run that had pools put back says so on its scoreboard: its launch time is not a cold launch's.
+- **One measurement at a time** (`runlock.py`): an advisory lock outside every checkout, taken by `loop.py` and `run_local.py`, because several git worktrees share the one stack and a `--fresh` run resets it under whatever else is running.
+
+`--source_rows 0` now seeds every row of an open dataset (it seeded the default subset), and `run_local.py` says before a launch, not minutes into it, that the local client's package is missing.
 - **The landing tables are provisioned empty and described**, as a deployment's Terraform does, because a launch reads its descriptions and constraints from the landing table.
 - **The relationship models of the three pairs live under `scripts/local/relationships/`.** A model under `config/relationships/` ships in the image, in the Solution Guides copy and in the GUI's contracts.
 
@@ -318,6 +328,7 @@ Falsifiable, on a set-up Mac (`scripts/local/bootstrap_macos.sh --weights --data
 13. `scripts/local/stack.sh vm` reports a VM of 4 CPU and about 8 GiB; `uv run pytest -m "local_llm or emulator" -q`, with the RAG chunk store named in the local config, passes three sessions in a row and `stack.sh status` reports no container killed for memory (D14).
 14. `loop.py run --table trips --source_dataset nyc_taxi --fresh --source_rows 1200000 --num_rows 1000000 -- --client_type=fake` lands 1,000,000 rows from every trip in the public files, evaluates a uniform sample of 100,000 rows per side with the tables' true counts in the plan, and ends with no container killed; `loop.py run --table order_items --source_dataset thelook_ecommerce --relationships config/relationships/gcp_public_fk_example.yaml --fresh --users 0 --num_rows 100000 -- --client_type=fake` does the same on every row of the public tables, evaluated whole (D15).
 15. `loop.py sweep --seeds 5` writes a mean and a standard deviation per reading; `loop.py compare` of that sweep with itself reports every reading `within noise`, of two sweeps of the same code on different seeds `0 of N readings moved` nineteen times in twenty, and of two single runs `spread unknown` (D16).
+17. Two loop commands started together run one after the other, the second naming the first while it waits; a relational launch with `--eval_roots` is scored on the rows that hang from that many roots, with `relationship.orphan_rate` as on the whole tables; a second `--fresh --keep_pools` launch of the same source and settings logs `freetext_pool_store_hit` and builds no pool. *(Unit-tested; the three on the running stack are open until the first large runs.)*
 16. `open_data.py fetch all` then `check` prints every table with its rows and no problem; `stack.sh seed --open all` loads each dataset beside a described landing dataset; a launch of one table of each lands and is scored by `loop.py run`, and `peek.py fk` passes on each of the three pairs after a relational launch.
 
 ## Figure provenance

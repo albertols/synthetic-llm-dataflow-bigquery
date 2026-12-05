@@ -16,8 +16,8 @@ per launch, one record per Dataflow job, and today's row when the table
 cannot take the record.
 
 Design: docs/DESIGN.md §7 Validation and the dead-letter queue;
-§8 Configuration
-(ADR 0043, 0044).
+§8 Configuration; §11 Evaluation (sdfb-evaluation)
+(ADR 0043, 0044, 0051).
 """
 from __future__ import annotations
 
@@ -37,6 +37,7 @@ from sdfb_beam.pipeline import PipelineConfig, TableSpec
 from sdfb_core.config.defaults import defaults_digest
 from sdfb_core.config.model import DEFAULT_CONFIG
 from sdfb_core.config.salt import pool_store_model_key
+from sdfb_core.contracts import TableSchema
 from sdfb_core.contracts.relationships import RelationshipRegistry
 from sdfb_core.record import RECORD_COLUMNS, SCHEMA_PATH, config_digest
 from sdfb_core.validation import Thresholds
@@ -176,6 +177,41 @@ def test_a_launch_writes_every_record_column_and_its_values_replay(
   args, _ = rp.parse_args(["--run_id=r1", f"--config_uri={replay}"])
   assert config_digest(rp.config_of(args)) == row["config_digest"]
   assert args.similarity == 0.7
+
+
+def test_the_record_says_how_each_column_is_generated(tmp_path, launcher):
+  """ADR 0051: the engine's column plan, asked before the job, is in
+    `derived` under the landing table, where the evaluator and the GUI read
+    which columns a model wrote."""
+  assert _main(launcher, tmp_path) == 0
+  snapshot = json.loads(_only_row(tmp_path, "vr_t")["config"])
+  (table, plan), = snapshot["derived"]["generation_plan"].items()
+  assert table == _only_row(tmp_path, "vr_t")["landing_table"]
+  assert plan and set(plan.values()) <= {
+      "constant", "numeric", "categorical", "temporal", "freetext_llm_pool",
+      "shaped_identifier", "shape_expansion", "foreign_key",
+      "constraint_pattern", "constraint_byte_template"
+  }
+
+
+def test_a_plan_that_cannot_be_built_never_costs_the_launch(
+    tmp_path, launcher, monkeypatch):
+  said = []
+
+  def broken(name):
+    del name
+    raise RuntimeError("no such engine here")
+
+  milestone = rp.log_milestone
+  monkeypatch.setattr(rp, "get_engine", broken)
+  monkeypatch.setattr(
+      rp, "log_milestone", lambda name, **fields: (said.append(
+          (name, fields)), milestone(name, **fields))[1])
+  assert _main(launcher, tmp_path) == 0
+  snapshot = json.loads(_only_row(tmp_path, "vr_t")["config"])
+  assert "generation_plan" not in snapshot["derived"]
+  (fields,) = [f for name, f in said if name == "generation_plan_unrecorded"]
+  assert "no such engine here" in fields["error"]
 
 
 def test_the_record_carries_the_dag_digest_beside_the_images(
@@ -380,3 +416,38 @@ def test_a_direct_runner_record_reads_no_job():
   assert record.columns["job_name"] is None
   assert record.read_job_id is False
   assert json.loads(record.columns["config"])["beam"]["region"] is None
+
+
+def test_the_source_stats_rows_carry_the_engines_plan():
+  """ADR 0051: `source_table_stats.generation_plan` was written empty; it
+    now holds the route the engine gives each column, from the same hook the
+    record asks. An engine that cannot be asked leaves it empty."""
+  schema = TableSchema.model_validate({
+      "table_info": {
+          "table_id": "p.d.shops"
+      },
+      "schema": [{
+          "name": "amount",
+          "type": "FLOAT64",
+          "mode": "NULLABLE"
+      }, {
+          "name": "status",
+          "type": "STRING",
+          "mode": "NULLABLE"
+      }],
+  })
+  rows = [{
+      "amount": 1.5 * i,
+      "status": ("open", "closed")[i % 2]
+  } for i in range(40)]
+  args, _ = rp.parse_args(list(ARGV_BASE))
+  plan = rp.stats_plan(args, schema, rows, None, rp.config_of(args))
+  assert plan == {"amount": "numeric", "status": "categorical"}
+  stats = rp.compute_source_stats(args, schema, rows, None)
+  assert {
+      name: entry["generation_plan"]
+      for name, entry in stats.stats.items()
+      if name in plan
+  } == plan
+  args.engine = "no_such_engine"
+  assert not rp.stats_plan(args, schema, rows, None, rp.config_of(args))

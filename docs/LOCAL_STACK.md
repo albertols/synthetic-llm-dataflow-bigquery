@@ -576,7 +576,7 @@ The evaluator's offline mode holds both sides in memory, and the emulator keeps 
 - each side goes to the evaluator as a uniform sample of that many rows. The source's is the first rows in the launch's own row-hash order, so the reference sample and its holdout are still its first rows; the evaluation says it was sampled, with the tables' true counts and the rate;
 - the partition spread is counted over both whole tables by SQL, and printed beside the sample's readings.
 
-A relational launch is never sampled: rows sampled table by table would lose the parents their children point at. Its tables go to the evaluator whole, so its size is bounded by the evaluator's memory and not by the emulator.
+A relational launch is never sampled table by table: the rows would lose the parents their children point at. Its tables go to the evaluator whole, so its size is bounded by the evaluator's memory, unless `--eval_roots N` asks for a **closed sample**: `N` rows of each root table a side (the first in the launch's own ranking) and every row that hangs from them. Orphans and fan-out read as on the whole tables. What a closed sample cannot give is the reference panel of a child table (its kept rows are not the launch's sample of that table), so the tests that compare the reference sample with held-out rows are left out for child tables, and for a root that kept fewer rows than twice `--reference_rows`; the evaluation says so. A table with two parents in the launch is refused.
 
 ```bash
 uv run python scripts/local/loop.py run --table trips --source_dataset nyc_taxi --fresh \
@@ -584,13 +584,23 @@ uv run python scripts/local/loop.py run --table trips --source_dataset nyc_taxi 
 uv run python scripts/local/loop.py run --table order_items --source_dataset thelook_ecommerce \
     --relationships config/relationships/gcp_public_fk_example.yaml --fresh \
     --users 20000 --num_rows 20000 -- --client_type=fake              # the public tables at 20,000 users
+uv run python scripts/local/loop.py run --table transactions --source_dataset payments \
+    --relationships scripts/local/relationships/open_payments.yaml --fresh --keep_pools \
+    --source_rows 0 --num_rows 2300 --eval_roots 300                  # every card seeded, about a million payments, 300 cards a side evaluated
 ```
 
 | Flag | With `--fresh`, on | Does |
 |---|---|---|
 | `--source_rows N` | a skew scenario (`nyc_taxi`) | rebuilds the scenario at `N` rows, up to every trip in the two public files |
 | `--users N` | the public tables (`thelook_ecommerce`) | reloads the referentially closed subset at `N` users; 0 is every row |
+| `--source_rows N` | an open dataset | seeds `N` rows of its root table and what hangs from them; 0 is every row |
 | `--eval_rows N` | any single table | the evaluation sample per side (0: always whole) |
+| `--eval_roots N` | a relational launch | a closed sample of `N` root rows a side (0: whole) |
+| `--keep_pools` | any table | saves the free-text pools before the reset and puts them back after it |
+
+**Pools across a reset.** A reset empties the pool store, so the next launch asks the model for every pool again. `--keep_pools` (or `scripts/local/pools.py save | restore | list`) keeps them under `runs/local_loop/_pools/` and loads back the ones the fresh store lacks. A pool is found only under its own key (reference digest, model, column, target, settings), so a launch whose source or settings differ builds its own. The scoreboard says how many were put back: such a launch is not a cold one.
+
+**One measurement at a time.** `loop.py` and `run_local.py` take a machine-wide lock (`~/.cache/sdfb-local/run.lock`, `scripts/local/runlock.py`) for as long as they use the stack. A second run, from this checkout or from another git worktree, waits and says for whom; the steps a run starts itself do not wait for it.
 
 Each run's scoreboard and ledger entry record the seconds of every step, the emulator's peak memory and the peak memory of the pipeline's and the evaluator's processes. What the emulators carry, rung by rung, and why a million rows needed loads in parts, is in [the scale write-up](designs/2026-12-03-local-loop-at-scale.md); the headline numbers are in §12.
 

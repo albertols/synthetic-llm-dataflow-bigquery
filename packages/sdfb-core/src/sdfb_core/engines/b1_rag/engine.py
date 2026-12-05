@@ -102,7 +102,12 @@ from sdfb_core.engines.fanout import FanoutPlan, expand_keys
 from sdfb_core.engines.fk_keys import bind_fk_key_pools
 from sdfb_core.engines.generation_plan import (
     build_constraints_detail as _build_constraints_detail,)
+from sdfb_core.engines.generation_plan import CONSTRAINT_PREFIX as _CONSTRAINT_PREFIX
+from sdfb_core.engines.generation_plan import FOREIGN_KEY as _FOREIGN_KEY
+from sdfb_core.engines.generation_plan import MODEL_POOL as _MODEL_POOL
+from sdfb_core.engines.generation_plan import SHAPE_EXPANSION as _SHAPE_EXPANSION
 from sdfb_core.engines.generation_plan import build_plan as _build_plan
+from sdfb_core.engines.generation_plan import plan_labels as _plan_labels
 from sdfb_core.engines.generation_plan import (
     build_plan_detail as _build_plan_detail,)
 from sdfb_core.engines.generation_plan import (
@@ -688,6 +693,41 @@ class B1RagEngine(GenerationEngine):
     counts = Counter(values)
     return frozenset(
         v for v, c in counts.items() if c >= _NUMERIC_MULTI_KNOT_MIN)
+
+  def plan_columns(self, ctx: GenerationContext) -> dict[str, str]:
+    """Column → its route, from the context alone (the ABC's contract).
+
+        A free-text column is the model's only when no other route takes it
+        first, and the three questions are asked with the predicates the
+        build itself uses (`_route_one`, `_draws_from_expansion`), so the
+        answer cannot drift from what a worker does: a clause that defines
+        the value space is sampled from it (ADR 0028), an identifier-like
+        shape mix is expanded, and what is left is asked of the model.
+        """
+    self._ctx = ctx
+    profiles = profile_columns(
+        ctx.table_schema, ctx.reference_rows, config=ctx.generator_config)
+    foreign = {
+        column for edge in (getattr(ctx, "fk_edges", None) or ())
+        for column in (edge.get("cols") or ())
+    }
+    constraints = getattr(ctx, "prompt_constraints", True)
+    routes: dict[str, str] = {}
+    for name, kind in _plan_labels(profiles).items():
+      prof = profiles[name]
+      label = kind
+      if name in foreign:
+        label = _FOREIGN_KEY
+      elif kind == _MODEL_POOL:
+        routed = (
+            self._route_one(prof)
+            if constraints and prof.llm_prompt_constraint else None)
+        if routed is not None:
+          label = _CONSTRAINT_PREFIX + routed[0]
+        elif self._draws_from_expansion(prof):
+          label = _SHAPE_EXPANSION
+      routes[name] = label
+    return dict(sorted(routes.items()))
 
   def _log_generation_plan(self, ctx: GenerationContext) -> None:
     """ONE milestone mapping every column to its generation strategy.

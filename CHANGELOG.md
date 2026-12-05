@@ -10,11 +10,22 @@ Measured numbers behind these releases live in [`docs/releases/`](docs/releases/
 
 ### 🚀 Added
 
+- **A generation records how it produced each column** ([ADR 0051](docs/adr/0051-column-routes-on-record.md) D1): `GenerationEngine.plan_columns` is asked before the job, from the reference sample and the launch's switches alone, and the answer is written into the generation record as `derived.generation_plan` (landing table → column → route: `freetext_llm_pool`, `categorical`, `shape_expansion`, `constraint_pattern`, `foreign_key`, …). `b1_rag` answers with the predicates its build uses; `b2_library` with its profile labels. `source_table_stats.generation_plan`, written empty until now, carries the same routes. A plan that cannot be built logs `generation_plan_unrecorded` and never costs a launch.
+- **The local loop at a million rows on tables with a parent or with model-written text** ([ADR 0047](docs/adr/0047-local-macos-inference-and-emulators.md) D18; [`docs/LOCAL_STACK.md`](docs/LOCAL_STACK.md) §8):
+  - `loop.py --eval_roots N`: a relational launch is evaluated on a closed sample (the rows that hang from `N` root rows a side) instead of whole;
+  - `loop.py --keep_pools` and `scripts/local/pools.py save | restore | list`: the free-text pools are kept across a reset;
+  - `scripts/local/runlock.py`: `loop.py` and `run_local.py` take one machine-wide lock, so measurements from several checkouts queue on the one stack;
+  - `run_local.py` says before a launch that the `local` extra is not installed.
+
 ### 🔧 Changed
+
+- **The evaluator scores a column the generation asked a model for as text** ([ADR 0051](docs/adr/0051-column-routes-on-record.md) D2). A STRING column whose source holds 1,000 distinct values or fewer was `categorical` whatever generated it, so a model-written column failed `field.category_adherence` by construction and was never given the text metrics (`field.pool_memorization_lift`, `column.distinct_ceiling_hit`, the shape and length readings). With the route in the record it is `text`. Evaluations of launches that recorded no plan are unchanged, digests included; for a launch that did, the scores of such columns are not comparable with earlier ones.
 
 ### ⚡ Performance
 
 ### 🐛 Fixed
+
+- `scripts/local/loop.py --fresh --source_rows 0` seeds every row of an open dataset. It seeded the default subset: 0 was read as "not given".
 
 ### 🗑️ Removed
 
