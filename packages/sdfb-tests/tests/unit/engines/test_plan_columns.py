@@ -20,7 +20,8 @@ last test sets a `b1_rag` engine up for real and checks every column the
 build asked the model for, expanded or sampled from a clause against the
 plan.
 
-Design: docs/DESIGN.md §5 Fidelity; §7 Observability (ADR 0051).
+Design: docs/DESIGN.md §5 Fidelity; §11 Evaluation (sdfb-evaluation)
+(ADR 0024, 0028, 0051).
 """
 
 # Test module: white-box access is intentional.
