@@ -44,6 +44,7 @@ export const ADRS: Readonly<Record<string, { file: string; title: string }>> = {
   "0023": { file: "0023-source-domain-pool-rejection.md", title: "Pools reject against the full source domain" },
   "0024": { file: "0024-structured-prompt-constraint-templates.md", title: "Structured prompt-constraint templates" },
   "0025": { file: "0025-marginal-fidelity-by-construction.md", title: "Marginal fidelity by construction" },
+  "0026": { file: "0026-measurement-first-mask-integrity.md", title: "Measurement first, then mask integrity" },
   "0027": { file: "0027-verified-wave4-operational-integrity.md", title: "Wave 4 verified; operational integrity" },
   "0028": { file: "0028-constraint-router-relational-plan.md", title: "Constraint router + relational plan" },
   "0029": { file: "0029-fk-model-scenarios-and-history-mappings.md", title: "FK-model generation scenarios" },
@@ -69,6 +70,7 @@ export const ADRS: Readonly<Record<string, { file: string; title: string }>> = {
     file: "0047-local-macos-inference-and-emulators.md",
     title: "A local Apple Silicon stack: the production client over vllm-metal, BigQuery and GCS emulators",
   },
+  "0048": { file: "0048-row-coherent-sampling.md", title: "The columns of a row are drawn together" },
 };
 
 export const adrLink = (number: string): ConceptLink | null => {
@@ -360,7 +362,7 @@ const statsConcepts: Concept[] = [
         url: blob("docs/adr/0033-pool-ladder-integrity-at-scale.md", 58),
         kind: "adr",
       },
-      code("_pool_target (b1 engine)", "packages/sdfb-core/src/sdfb_core/engines/b1_rag/engine.py", 1563),
+      code("_pool_target (b1 engine)", "packages/sdfb-core/src/sdfb_core/engines/b1_rag/engine.py", 1746),
       P.hurlbert,
       doc("Source-table stats — why two tiers", STATS_DOC),
     ],

@@ -349,7 +349,7 @@ export const fkFanoutStatsRowSchema = z.object({
   source_table: z.string(),
   /** Comma-joined driving edge FK columns (child side). */
   edge_cols: z.string(),
-  /** Model/prompt sha the measurement is scoped to (cache key component). A non-default fan-out-shaping setting suffixes it with +cfg.<salt> (ADR 0043); recorded as derived.cache_keys.fk_fanout_stats (ADR 0044). */
+  /** Model/prompt sha the measurement is scoped to (cache key component). A fan-out-shaping setting other than the one the unsuffixed rows were built under suffixes it with +cfg.<salt> (ADR 0043); recorded as derived.cache_keys.fk_fanout_stats (ADR 0044). */
   model_sha: z.string(),
   /** Measurement write time (UTC). */
   measured_at: z.iso.datetime({ offset: true }),
@@ -439,7 +439,7 @@ export type ValidationRunsRow = z.infer<typeof validationRunsRowSchema>;
 export const freetextPoolsRowSchema = z.object({
   /** SHA-256 over the whole reference sample (ADR 0005). Together with model_uri this is the pool's identity: a new sample or a different LLM is a different pool. */
   reference_digest: z.string(),
-  /** LLM weights URI that produced these values. NOT an embedder identity — that is what makes this a sibling of rag_chunks rather than a chunk_kind of it (ADR 0020). A non-default pool-shaping setting suffixes it with +cfg.<salt> (ADR 0043); the launch records the effective key in validation_runs.config derived.cache_keys.freetext_pools (ADR 0044). */
+  /** LLM weights URI that produced these values. NOT an embedder identity — that is what makes this a sibling of rag_chunks rather than a chunk_kind of it (ADR 0020). A pool-shaping setting other than the one the unsuffixed rows were built under suffixes it with +cfg.<salt> (ADR 0043); the launch records the effective key in validation_runs.config derived.cache_keys.freetext_pools (ADR 0044). */
   model_uri: z.string(),
   /** Free-text column the pool belongs to. */
   column: z.string(),
@@ -474,7 +474,7 @@ export const ragChunksRowSchema = z.object({
   chunk_text: z.string(),
   /** Embedder family, e.g. 'bge-small-en-v1.5' (MODEL_LAYOUT path segment). */
   embedder_id: z.string(),
-  /** Embedder weight version, e.g. 'v1'. (embedder_id, embedder_version) pins the vector space. A non-default chunk-shaping setting suffixes it with +cfg.<salt> (ADR 0043); recorded as derived.cache_keys.rag_chunks (ADR 0044). */
+  /** Embedder weight version, e.g. 'v1'. (embedder_id, embedder_version) pins the vector space. A chunk-shaping setting other than the one the unsuffixed rows were built under suffixes it with +cfg.<salt> (ADR 0043); recorded as derived.cache_keys.rag_chunks (ADR 0044). */
   embedder_version: z.string(),
   /** L2-normalized embedding (dim fixed per embedder; 384 for bge-small-en-v1.5). */
   embedding: z.array(z.number()),
@@ -511,7 +511,7 @@ export const sourceTableStatsRowSchema = z.object({
   sample_rows: z.int().nullable(),
   /** sample = computed from the eager reference sample (distinct is sample-bound); exact = merged with the one-scan full-table aggregate pass (--source_stats=exact). */
   stats_tier: z.string().nullable(),
-  /** profile_source_table version; part of the append-skip key so profiler upgrades re-write stats for an unchanged reference_digest. A non-default stats-shaping setting suffixes it with +cfg.<salt> (ADR 0043); recorded as derived.cache_keys.source_stats (ADR 0044). */
+  /** profile_source_table version; part of the append-skip key so profiler upgrades re-write stats for an unchanged reference_digest. A stats-shaping setting other than the one the unsuffixed rows were built under suffixes it with +cfg.<salt> (ADR 0043); recorded as derived.cache_keys.source_stats (ADR 0044). */
   profiler_version: z.string().nullable(),
   computed_at: z.iso.datetime({ offset: true }),
 });

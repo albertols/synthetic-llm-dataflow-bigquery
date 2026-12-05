@@ -33,7 +33,7 @@ where NumPy is used and deferred-imported.
 REF: spec §2 fidelity primitives; ADR 0013 distribution-estimator spine.
 
 Design: docs/DESIGN.md §2 Engines; §5 Fidelity; §8 Configuration
-(ADR 0013, 0022, 0023, 0024, 0028, 0043).
+(ADR 0013, 0022, 0023, 0024, 0028, 0043, 0048).
 """
 
 # Heavy or optional dependencies are imported lazily, where they are used.
@@ -490,6 +490,17 @@ def _profile_string(
   is_free_text = force_llm or (
       len(distinct) > routing.free_text_max_categories or
       (unique_valued and mean_len >= routing.free_text_min_mean_len))
+  if is_free_text and not force_llm and _closed_vocabulary(
+      strings, routing.closed_vocabulary_unseen_mass):
+    # A code list, not text: its values are the source's and stay so
+    # (ADR 0048). The categorical fallthrough below samples them.
+    log_milestone(
+        "closed_vocabulary",
+        column=col.name,
+        distinct=len(distinct),
+        rows=n,
+    )
+    is_free_text = False
   head_values = _free_text_head_values(strings) if is_free_text else ()
   # Shape-mix input is ROWS minus head values (2026-08-11 R1 pair): the
   # distinct-set input weighted every mask by its distinct-value count and
@@ -582,6 +593,20 @@ def _profile_string(
       nullable,
       null_fraction,
   )
+
+
+def _closed_vocabulary(strings: list[str], unseen_mass: float | None) -> bool:
+  """True when the sample has all but stopped showing new values.
+
+    The share of rows holding a value seen exactly once is the Good-Turing
+    estimate of the probability that the next row holds a value not seen
+    yet (Good 1953). An identifier column scores near 1, a code list the
+    sample has saturated near 0, whatever the size of the list.
+    """
+  if unseen_mass is None or not strings:
+    return False
+  once = sum(1 for count in Counter(strings).values() if count == 1)
+  return once / len(strings) <= unseen_mass
 
 
 def _free_text_head_values(

@@ -108,7 +108,9 @@ def test_emitted_rows_carry_the_run_identity():
   assert rows
   for row in rows:
     assert row["reference_digest"] == _DIGEST
-    assert row["model_uri"] == _MODEL
+    # The key the pools are stored under: the model, and the suffix of the
+    # settings that shaped them.
+    assert row["model_uri"] == _ctx().pool_key()
     assert row["values"], "an empty pool must never be written"
 
 
@@ -119,8 +121,9 @@ def test_emitted_rows_round_trip_back_into_pools():
   pools = [row_to_pool(r) for r in dofn.process(None)]
   assert all(isinstance(p, FreeTextPool) for p in pools)
   store = InMemoryFreeTextPoolStore(pools)
-  assert store.exists(_DIGEST, _MODEL) is True
-  assert {p.column for p in store.fetch(_DIGEST, _MODEL)} == set(_COLS)
+  key = _ctx().pool_key()
+  assert store.exists(_DIGEST, key) is True
+  assert {p.column for p in store.fetch(_DIGEST, key)} == set(_COLS)
 
 
 def test_branch_ignores_an_attached_store_so_it_cannot_short_circuit_itself():

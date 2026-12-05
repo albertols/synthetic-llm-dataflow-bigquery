@@ -30,8 +30,11 @@ from sdfb_beam.cli.run_pipeline import (
     resolve_fanout,
     resolve_table_rows,
 )
+from sdfb_core.config.model import DEFAULT_CONFIG
+from sdfb_core.config.salt import salted, settings_salt
 from sdfb_core.contracts import TableSchema
 from sdfb_core.contracts.relationships import RelationshipRegistry
+from sdfb_tests.config_parity import masters_config
 
 _MODEL = """
 model: kw
@@ -57,6 +60,10 @@ tables:
 """
 _REG = RelationshipRegistry.from_sources([("config/relationships/kw.yaml",
                                            _MODEL)])
+# The fan-out cache key of a launch at the defaults: the model's digest, and
+# the suffix of the defaults that have moved since those rows were stored.
+_FANOUT_KEY = salted(_REG.sha12(),
+                     settings_salt(DEFAULT_CONFIG, "fk_fanout_stats"))
 _SCHEMA = TableSchema.model_validate({
     "table_info": {
         "table_id": "p.src.C_TABLE"
@@ -719,7 +726,6 @@ def test_an_independent_pk_member_gets_a_sized_key_pool(monkeypatch):
     into `in_set_parent_edges`, exactly as the random-draw path's caps
     do (ADR 0035)."""
   import sdfb_beam.cli.run_pipeline as rp
-  from sdfb_core.config.model import DEFAULT_CONFIG
 
   monkeypatch.setattr(rp, "load_reference_rows", lambda **kw: _STAR37_ROWS)
   monkeypatch.setattr(
@@ -1618,7 +1624,7 @@ def test_a_cache_entry_from_before_fix_j_measures_only_the_pk(monkeypatch):
 
   store = _Store()
   store.saved[("proj.src.C_TABLE", ("D_COL_001", "D_COL_024"),
-               _REG.sha12())] = _measure()
+               _FANOUT_KEY)] = _measure()
   calls: list[dict] = []
   monkeypatch.setattr(
       rp, "measure_fanout", lambda **kw:
@@ -1637,7 +1643,7 @@ def test_a_cache_entry_from_before_fix_j_measures_only_the_pk(monkeypatch):
   assert payload["pk_source"] == _PK_MEASURED
   assert len(calls) == 1
   assert store.saved[("proj.src.C_TABLE", ("D_COL_001", "D_COL_024"),
-                      _REG.sha12())]["pk"] == _PK_MEASURED
+                      _FANOUT_KEY)]["pk"] == _PK_MEASURED
 
 
 def test_a_failed_pk_measurement_is_a_preflight_stop(monkeypatch):
@@ -1667,7 +1673,6 @@ def test_resolve_fanout_passes_config_and_salts_the_cache_key(monkeypatch):
     model sha)."""
   import sdfb_beam.cli.run_pipeline as rp
   from sdfb_core.config.model import GeneratorConfig
-  from sdfb_core.config.salt import salted, settings_salt
 
   monkeypatch.setattr(rp, "measure_fanout", _measure)
   configs = []
@@ -1698,7 +1703,8 @@ def test_resolve_fanout_passes_config_and_salts_the_cache_key(monkeypatch):
     )
     return {k[2] for k in store.saved}
 
-  assert keys() == {_REG.sha12()}
+  assert keys() == {_FANOUT_KEY}
+  assert keys(config=masters_config()) == {_REG.sha12()}
   assert keys(config=non_default) == {
       salted(_REG.sha12(), settings_salt(non_default, "fk_fanout_stats"))
   }

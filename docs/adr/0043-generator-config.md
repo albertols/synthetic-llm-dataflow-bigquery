@@ -234,6 +234,10 @@ the defaults **every existing key is unchanged**. A derived default counts by
 its derived value, so a file that sets a shaping key to its default has
 provenance `file` but leaves the salt empty.
 
+*Revised 2026-12-04: "its default" is the value the unsuffixed rows were
+built under, which stops being the default when a default moves. See
+[the revision](#revision-2026-12-04-a-default-that-moves).*
+
 **Claim (Figure B):** a cache key changes only when a value that shapes it
 leaves its default.
 
@@ -643,6 +647,23 @@ as on master.
     reaches the same flag
     (`test_flag_abbreviations.py::test_every_master_abbreviation_reaches_the_same_dest`,
     `::test_short_master_spelling_reaches_masters_flag`).
+
+## Revision 2026-12-04: a default that moves
+
+**Claim:** a store row is served only under the value it was built under, also when that value was a default that has since moved.
+
+D8 compared each shaping value with its default, so "unsuffixed" meant "at the defaults". That holds while no default of a shaping key moves. When one does ([ADR 0048](0048-row-coherent-sampling.md) moved `free_text.closed_vocabulary_unseen_mass`), every row stored so far was built under the old value and carries no suffix, and the new default must not be served them.
+
+`sdfb_core/config/salt.py::BUILT_UNDER` names, for each shaping key whose default has moved, the value its unsuffixed rows were built under; `settings_salt` compares with that value, and with the default for every other key. The suffix itself is still the hash of the `{key: value}` pairs that differ, so it never depended on what the default was:
+
+| A launch runs with | Before the default moved | After |
+|---|---|---|
+| the old value | no suffix | no suffix (set in a file) |
+| the new value | suffix `s` (set in a file) | suffix `s` (the default) |
+
+- A default of a shaping key cannot move by its value line alone: `tests/unit/config/test_salt.py` freezes the built-under value of every shaping key, and fails until the table has the entry.
+- The first launch after a default moves is cold on the stores the key shapes. That is the point, and it is one launch.
+- AC-A1-5 reads: the values the stores were built under leave every store key unchanged; any other shaping value changes that store's key only.
 
 ## Alternatives rejected
 

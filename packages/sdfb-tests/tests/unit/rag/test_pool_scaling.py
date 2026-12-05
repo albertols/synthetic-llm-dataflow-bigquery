@@ -16,7 +16,7 @@ multiple bounded calls. Closes the 28-619x oversampling of the 2026-07-19
 run (3 FREE_TEXT columns capped at 32 values over 1000 rows).
 
 Design: docs/DESIGN.md §5 Fidelity; §8 Configuration
-(ADR 0022, 0043).
+(ADR 0022, 0043, 0048).
 """
 
 # Test module: pytest fixtures and white-box access are intentional.
@@ -24,7 +24,7 @@ Design: docs/DESIGN.md §5 Fidelity; §8 Configuration
 
 from __future__ import annotations
 
-from sdfb_core.config.model import DEFAULT_CONFIG
+from sdfb_core.config.model import DEFAULT_CONFIG, GeneratorConfig
 from sdfb_core.contracts import TableSchema
 from sdfb_core.engines import GenerationContext
 from sdfb_core.engines.b1_rag import B1RagEngine
@@ -34,6 +34,13 @@ from sdfb_core.rag.embedding import HashingEmbedder
 
 # The launch-default ladder (ADR 0043): what every engine here runs.
 _LADDER = DEFAULT_CONFIG.free_text
+# A fixture that repeats each of its values has no value seen once, so the
+# closed-vocabulary rule (on by default, ADR 0048) keeps the column
+# categorical. The tests that size the pool of such a column switch it off.
+_FREE_TEXT = GeneratorConfig.model_validate(
+    {"free_text": {
+        "closed_vocabulary_unseen_mass": None
+    }})
 
 
 class _BatchClient:
@@ -153,6 +160,7 @@ def test_pool_target_respects_column_distinct():
       reference_digest="d",
       pipeline_run_id="pool-cap",
       num_rows=500,
+      generator_config=_FREE_TEXT,
   )
   engine.setup(client, ctx)
   pool = engine._free_text_pools["notes"]
@@ -363,6 +371,7 @@ def test_pool_target_takes_the_source_filter_cardinality_when_exact_stats_are_ab
       pipeline_run_id="pool-target-filter",
       num_rows=1_000_000,
       freetext_expansion="off",
+      generator_config=_FREE_TEXT,
       source_value_store=_FakeSourceValueStore(
           {"notes": frozenset(f"src ref {i:05d}" for i in range(4022))}),
   )
