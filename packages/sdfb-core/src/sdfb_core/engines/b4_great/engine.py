@@ -122,6 +122,10 @@ class B4GreatEngine(B2LibraryEngine):
     # Before any work: a launch with no base model stops here.
     base_dir = resolve_base_model(ctx.generator_config.great.base_model_uri)
     super().setup(model_client, ctx)
+    if ctx.pool_branch:
+      # The pool-build DoFn sets an engine up to collect its free-text
+      # pools and never generates a row with it: no model to fit there.
+      return
     try:
       self._fit_row_model(ctx, base_dir)
       self._plan_ready = True
