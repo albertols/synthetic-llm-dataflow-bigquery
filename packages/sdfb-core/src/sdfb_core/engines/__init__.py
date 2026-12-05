@@ -19,8 +19,9 @@ worktrees and are merged into `main` via PRs:
 
   - B.1 RAG engine          → `engines/b1_rag/`        (worktrees/b1-rag)
   - B.2 library-wrapper     → `engines/b2_library/`    (worktrees/b2-library)
+  - B.3 tabular diffusion   → `engines/b3_diffusion/`  (ADR 0052)
 
-Both must pass the contract tests in
+All must pass the contract tests in
 `packages/sdfb-tests/tests/unit/engines/test_abc_contract.py`.
 """
 
@@ -83,11 +84,13 @@ __all__ = [
 
 # ---------------------------------------------------------------------------
 # Auto-register the bundled engines. Importing each subpackage fires its
-# `register_engine(...)`, so `get_engine("b1_rag" | "b2_library")` resolves
-# wherever `sdfb_core.engines` is imported (pipeline driver, CLI, tests) — not
-# only when a test imports the subpackage directly. Imports live at the BOTTOM
-# (after `register_engine` is defined) to avoid a circular import; the engines'
-# heavy deps (faiss / sdgx) stay deferred inside them.
+# `register_engine(...)`, so `get_engine("b1_rag" | "b2_library" |
+# "b3_diffusion")` resolves wherever `sdfb_core.engines` is imported (pipeline
+# driver, CLI, tests) — not only when a test imports the subpackage directly.
+# Imports live at the BOTTOM (after `register_engine` is defined) to avoid a
+# circular import; the engines' heavy deps (faiss / sdgx / torch) stay
+# deferred inside them.
 # ---------------------------------------------------------------------------
 from sdfb_core.engines import b1_rag as _b1_rag  # noqa: E402, F401  # pylint: disable=wrong-import-position
 from sdfb_core.engines import b2_library as _b2_library  # noqa: E402, F401  # pylint: disable=wrong-import-position
+from sdfb_core.engines import b3_diffusion as _b3_diffusion  # noqa: E402, F401  # pylint: disable=wrong-import-position

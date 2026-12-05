@@ -1,0 +1,520 @@
+#  Copyright 2026 The synthetic-llm-dataflow-bigquery Authors
+#
+#  Licensed under the Apache License, Version 2.0 (the "License");
+#  you may not use this file except in compliance with the License.
+#  You may obtain a copy of the License at
+#
+#      https://www.apache.org/licenses/LICENSE-2.0
+#
+#  Unless required by applicable law or agreed to in writing, software
+#  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#  See the License for the specific language governing permissions and
+#  limitations under the License.
+"""``B3DiffusionEngine``: rows from a tabular diffusion model (ADR 0052).
+
+The third engine behind the `GenerationEngine` ABC. `b1_rag` and
+`b2_library` draw each column from a profile of the reference sample;
+this one fits a model of whole rows on that sample and emits the values the
+model decodes:
+
+  setup(model_client, ctx):       # once per worker process, idempotent
+      profile the columns as b2 does, and split them:
+        inside   numbers, instants, categories and their NULLs
+        outside  keys, FK tuples, a driven child's fan-out columns, free
+                 text, shaped identifiers, constants, nested and REPEATED
+                 columns, and what the encoded-width cap leaves out
+      encode the reference rows, fit the diffusion model ONCE  (fit.py)
+  generate_batch(n, cfg):         # many times
+      sample n encoded rows and decode them          (model.py, encoding.py)
+      draw the outside columns with b2's samplers and the free-text hook
+      overlay FK tuples and candidate keys, validate, yield
+  generate_for_keys(keys, cfg):   # a driven child (ADR 0036, 0037)
+      the same rows, laid over the parent keys and their cells
+  teardown():                     # release the fitted model
+
+The engine never drops a row. One that fails the record model is yielded
+as it is, unvalidated, so that the pipeline's own validation stage routes it
+to the dead-letter queue with its error; `b3_rows_invalid` counts them.
+
+PURE sdfb-core: no ``apache_beam``, no GCP, and PyTorch only inside
+`model.py` and `fit.py`, imported when `setup()` runs. Without PyTorch,
+`setup()` raises `TorchMissingError` and says what to install.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from collections.abc import Iterator, Mapping, Sequence
+from typing import Any
+
+import numpy as np
+
+from sdfb_core.codegen import derive_record_model
+from sdfb_core.contracts import GeneratedRecord
+from sdfb_core.engines.b2_library.backends import EmpiricalBackend
+from sdfb_core.engines.b2_library.fidelity import (
+    ColumnKind,
+    ColumnProfile,
+    enforce_value,
+    profile_table,
+)
+from sdfb_core.engines.b2_library.freetext import FreeTextHook
+from sdfb_core.engines.b3_diffusion import encoding, fit, model
+from sdfb_core.engines.base import (
+    GenerationConfig,
+    GenerationContext,
+    GenerationEngine,
+    ModelClient,
+    apply_conditional_overrides,
+    conditional_draws,
+)
+from sdfb_core.engines.candidate_keys import (
+    apply_candidate_keys,
+    bind_candidate_keys,
+)
+from sdfb_core.engines.fanout import FanoutPlan, expand_keys
+from sdfb_core.engines.fk_keys import bind_fk_key_pools
+from sdfb_core.engines.generation_plan import (
+    build_constraints_detail,
+    build_plan,
+    build_plan_detail,
+    log_plan_pretty,
+    should_log_plan,
+)
+from sdfb_core.observability import log_milestone
+
+# Why a column stays outside the model, as the plan names it.
+OUTSIDE_KEY = "key"
+OUTSIDE_FOREIGN_KEY = "foreign_key"
+OUTSIDE_FANOUT = "fanout"
+OUTSIDE_CANDIDATE_KEY = "candidate_key"
+OUTSIDE_FREE_TEXT = "free_text"
+OUTSIDE_CONSTANT = "constant"
+OUTSIDE_NESTED = "nested"
+OUTSIDE_WIDTH = "width_cap"
+OUTSIDE_NOT_ENCODED = "not_encoded"
+# The seeds PyTorch's generators take.
+_SEED_SPAN = (1 << 63) - 1
+
+
+class B3DiffusionEngine(GenerationEngine):
+  """Tabular diffusion engine: one model of whole rows, fitted per worker.
+
+    Every column the model does not hold is produced as `b2_library`
+    produces it: the empirical samplers for constants and for the columns
+    the width cap leaves out, the free-text hook for model pools and shaped
+    identifiers, the shared key machinery for FK tuples, fan-out cells and
+    candidate keys. A nested or REPEATED column is drawn as a whole
+    observed value.
+    """
+
+  name = "b3_diffusion"
+
+  def __init__(self) -> None:
+    self._ctx: GenerationContext | None = None
+    self._record_model: type[GeneratedRecord] | None = None
+    self._profiles: dict[str, ColumnProfile] = {}
+    self._free_text_cols: list[str] = []
+    # Column -> why it is outside the model (the constants above).
+    self._outside: dict[str, str] = {}
+    self._encoder: encoding.TableEncoder | None = None
+    self._model: fit.FittedModel | None = None
+    self._empirical: EmpiricalBackend | None = None
+    # Nested / REPEATED columns: the sample's own values, drawn whole.
+    self._observed: dict[str, list] = {}
+    self._freetext_hook: FreeTextHook | None = None
+    self._fk_key_pools: list = []
+    self._fanout: FanoutPlan | None = None
+    self._candidate_keys: list = []
+    self._fitted: bool = False
+
+  # -- lifecycle ----------------------------------------------------------
+
+  def setup(self, model_client: ModelClient, ctx: GenerationContext) -> None:
+    if self._fitted:
+      return  # idempotent: never re-profile, never re-fit.
+    model.require_torch()
+
+    self._ctx = ctx
+    self._record_model = derive_record_model(ctx.table_schema)
+    self._profiles = profile_table(
+        ctx.table_schema,
+        ctx.reference_rows,
+        max_age_years=ctx.generator_config.generation.temporal_max_age_years_b2)
+    self._bind_relational(ctx)
+    self._free_text_cols = [
+        name for name, p in self._profiles.items()
+        if p.kind is ColumnKind.FREE_TEXT
+    ]
+    self._freetext_hook = FreeTextHook(
+        model_client,
+        strict=ctx.strict_freetext,
+        source_value_store=getattr(ctx, "source_value_store", None),
+    )
+    self._fit_row_model(ctx)
+    self._log_generation_plan(ctx)
+    self._fitted = True
+
+  def _bind_relational(self, ctx: GenerationContext) -> None:
+    """FK tuples, candidate keys and the fan-out recipe, as b2 binds them:
+        their columns get placeholder profiles and are overlaid per batch."""
+    self._fk_key_pools = bind_fk_key_pools(ctx)
+    for pool in self._fk_key_pools:
+      for i, fk_name in enumerate(pool.cols):
+        base = self._profiles.get(fk_name)
+        if base is None:
+          continue
+        values = tuple(dict.fromkeys(k[i] for k in pool.keys))
+        self._profiles[fk_name] = ColumnProfile(
+            name=base.name,
+            bq_type=base.bq_type,
+            kind=ColumnKind.CATEGORICAL,
+            nullable=base.nullable,
+            null_fraction=pool.null_fraction,
+            categories=values,
+            weights=tuple(1.0 / len(values) for _ in values),
+        )
+    self._candidate_keys = bind_candidate_keys(ctx)
+    payload = getattr(ctx, "fanout", None)
+    self._fanout = FanoutPlan.from_payload(payload) if payload else None
+    if self._fanout is None:
+      return
+    for name in self._fanout.driving_cols:
+      base = self._profiles.get(name)
+      if base is not None:
+        self._profiles[name] = ColumnProfile(
+            name=base.name,
+            bq_type=base.bq_type,
+            kind=ColumnKind.CATEGORICAL,
+            nullable=base.nullable,
+            null_fraction=0.0,
+            categories=(),
+            weights=(),
+        )
+    fields: dict[str, Any] = {
+        "driving_cols": ",".join(self._fanout.driving_cols),
+        "cells": self._fanout.cells.size if self._fanout.cells else 0,
+        "exact_cells": self._fanout.exact_cells,
+        "mean_fanout": round(self._fanout.histogram.mean, 3),
+        "conditional": len(self._fanout.conditional),
+    }
+    candidate_cap = (payload or {}).get("candidate_cap")
+    if candidate_cap is not None:
+      fields["candidate_cap"] = candidate_cap
+    log_milestone("fanout_bound", **fields)
+
+  def _outside_by_role(self, ctx: GenerationContext) -> dict[str, str]:
+    """Columns the model never holds, whatever their values look like."""
+    outside: dict[str, str] = {}
+    keys = set(ctx.pk_columns) | set(ctx.identity_columns) | set(
+        ctx.table_schema.primary_keys or ())
+    for encoder in self._candidate_keys:
+      outside.update(dict.fromkeys(encoder.cols, OUTSIDE_CANDIDATE_KEY))
+    for pool in self._fk_key_pools:
+      outside.update(dict.fromkeys(pool.cols, OUTSIDE_FOREIGN_KEY))
+    if self._fanout is not None:
+      outside.update(dict.fromkeys(self._fanout.columns, OUTSIDE_FANOUT))
+    outside.update(dict.fromkeys(keys, OUTSIDE_KEY))
+    for column in ctx.table_schema.columns:
+      profile = self._profiles[column.name]
+      if column.name in outside:
+        continue
+      if column.is_repeated or column.is_struct:
+        outside[column.name] = OUTSIDE_NESTED
+      elif profile.kind is ColumnKind.FREE_TEXT:
+        outside[column.name] = OUTSIDE_FREE_TEXT
+      elif profile.kind is ColumnKind.CONSTANT:
+        outside[column.name] = OUTSIDE_CONSTANT
+      elif not encoding.supported(column, profile):
+        outside[column.name] = OUTSIDE_NOT_ENCODED
+    return outside
+
+  def _fit_row_model(self, ctx: GenerationContext) -> None:
+    """Split the columns, fit the model on the ones inside, and prepare
+        the samplers of the ones outside."""
+    settings = ctx.generator_config.diffusion
+    outside = self._outside_by_role(ctx)
+    inside = [c for c in ctx.table_schema.columns if c.name not in outside]
+    self._encoder = None
+    self._model = None
+    if inside and ctx.reference_rows:
+      encoder = encoding.fit_encoder(
+          inside,
+          self._profiles,
+          ctx.reference_rows,
+          max_categories=settings.max_categories,
+          max_width=settings.max_encoded_width)
+      outside.update(dict.fromkeys(encoder.left_out, OUTSIDE_WIDTH))
+      outside.update(dict.fromkeys(encoder.not_encoded, OUTSIDE_NOT_ENCODED))
+      if encoder.codecs:
+        seed = fit.fit_seed(ctx.reference_digest, ctx.table_schema.fqn,
+                            settings, encoder.layout())
+        matrix = encoder.encode(ctx.reference_rows, np.random.default_rng(seed))
+        low, high = encoder.bounds()
+        self._encoder = encoder
+        self._model = fit.fit_model(
+            matrix, settings, seed=seed, low=low, high=high)
+        self._log_fit(ctx, seed)
+    self._outside = outside
+    # Outside, not free text (the hook's), not nested (drawn whole): b2's
+    # empirical samplers. Key columns are overlaid afterwards where a key
+    # mechanism owns them, exactly as in b2.
+    nested = {name for name, why in outside.items() if why == OUTSIDE_NESTED}
+    self._observed = {
+        column.name: [
+            row.get(column.name)
+            for row in ctx.reference_rows
+            if column.is_nullable or row.get(column.name) is not None
+        ] for column in ctx.table_schema.columns if column.name in nested
+    }
+    self._empirical = EmpiricalBackend()
+    self._empirical.fit(
+        ctx.reference_rows,
+        {name: self._profiles[name] for name in outside if name not in nested})
+
+  def _log_fit(self, ctx: GenerationContext, seed: int) -> None:
+    assert self._model is not None and self._encoder is not None
+    fitted = self._model
+    log_milestone(
+        "b3_fit",
+        # A fit the clock stopped is not the fit the settings asked for.
+        level=logging.WARNING if fitted.stopped != "steps" else logging.INFO,
+        engine=self.name,
+        table=ctx.table_schema.fqn,
+        rows=fitted.rows,
+        columns=len(self._encoder.codecs),
+        width=fitted.width,
+        steps=fitted.steps,
+        planned_steps=fit.planned_steps(fitted.rows,
+                                        ctx.generator_config.diffusion),
+        seconds=fitted.seconds,
+        loss=fitted.loss,
+        device=fitted.device,
+        stopped=fitted.stopped,
+        seed=seed,
+    )
+
+  def _log_generation_plan(self, ctx: GenerationContext) -> None:
+    """ONE milestone mapping every column to how it is generated: b2's
+        plan, plus which columns the diffusion model holds and why each of
+        the others is outside it."""
+    if not should_log_plan(self.name, ctx.reference_digest,
+                           ctx.table_schema.fqn):
+      return
+    modelled = list(self._encoder.names) if self._encoder is not None else []
+    log_milestone(
+        "generation_plan",
+        engine=self.name,
+        table=ctx.table_schema.fqn,
+        columns=len(self._profiles),
+        backend="diffusion" if self._model is not None else "empirical",
+        plan=json.dumps(build_plan(self._profiles), separators=(",", ":")),
+        columns_detail=json.dumps(
+            build_plan_detail(self._profiles), separators=(",", ":")),
+        modelled=json.dumps(modelled, separators=(",", ":")),
+        outside=json.dumps(
+            dict(sorted(self._outside.items())), separators=(",", ":")),
+        width_capped=",".join(
+            sorted(
+                n for n, why in self._outside.items() if why == OUTSIDE_WIDTH)),
+    )
+    constraints = build_constraints_detail(self._profiles)
+    if constraints:
+      log_milestone(
+          "prompt_constraints_found",
+          engine=self.name,
+          table=ctx.table_schema.fqn,
+          columns=",".join(constraints),
+          count=len(constraints),
+          enabled=bool(getattr(ctx, "prompt_constraints", True)),
+          detail=json.dumps(constraints, separators=(",", ":")),
+      )
+    log_plan_pretty(self.name, ctx, self._profiles)
+
+  # -- pickling across the Beam worker boundary ---------------------------
+  #
+  # As in b2: the dynamically created record model is dropped on dump and
+  # rebuilt from the schema on load. The fitted model pickles as CPU tensors
+  # (`FittedModel.__getstate__`).
+
+  def __getstate__(self) -> dict:
+    state = self.__dict__.copy()
+    state["_record_model"] = None
+    return state
+
+  def __setstate__(self, state: dict) -> None:
+    self.__dict__.update(state)
+    if self._record_model is None and self._ctx is not None:
+      self._record_model = derive_record_model(self._ctx.table_schema)
+
+  def teardown(self) -> None:
+    self._model = None
+    self._encoder = None
+    self._empirical = None
+    self._observed = {}
+    self._freetext_hook = None
+    self._record_model = None
+    self._profiles = {}
+    self._free_text_cols = []
+    self._outside = {}
+    self._fk_key_pools = []
+    self._candidate_keys = []
+    self._fanout = None
+    self._ctx = None
+    self._fitted = False
+
+  # -- generation ---------------------------------------------------------
+
+  @property
+  def modelled_columns(self) -> tuple[str, ...]:
+    """The columns the diffusion model holds, in feature order."""
+    return self._encoder.names if self._encoder is not None else ()
+
+  @property
+  def outside_columns(self) -> dict[str, str]:
+    """Column -> why it is generated outside the model."""
+    return dict(self._outside)
+
+  def _draw(self, n: int, cfg: GenerationConfig,
+            rng: np.random.Generator) -> dict[str, list]:
+    """`n` values of every column, before any key is laid over them."""
+    assert self._empirical is not None and self._freetext_hook is not None
+    # Temperature 1: the reference marginal itself, whatever `similarity`.
+    columns = self._empirical.sample_columns(n, rng, temperature=1.0)
+    for name, observed in self._observed.items():
+      picks = rng.integers(0, len(observed), size=n) if observed else ()
+      columns[name] = [observed[i] for i in picks] if observed else [None] * n
+    if self._model is not None and self._encoder is not None:
+      matrix = self._model.sample(n, int(rng.integers(0, _SEED_SPAN)))
+      columns.update(self._encoder.decode(matrix, rng))
+    for name in self._free_text_cols:
+      columns[name] = self._freetext_hook.sample(self._profiles[name], n, cfg,
+                                                 rng)
+    return columns
+
+  def _records(
+      self,
+      columns: dict[str, list],
+      n: int,
+      *,
+      passthrough: frozenset[str] = frozenset(),
+      skip: Sequence[bool] = (),
+  ) -> Iterator[GeneratedRecord]:
+    """One record per row. A row the record model refuses is yielded
+        unvalidated: the pipeline's validation stage owns the rejection."""
+    assert self._ctx is not None and self._record_model is not None
+    modelled = set(self.modelled_columns)
+    plan = []
+    for column in self._ctx.table_schema.columns:
+      name = column.name
+      values = columns.get(name)
+      # A decoded value is final, and so are a key a mechanism wrote and a
+      # nested value drawn whole; every other column goes through b2's
+      # clamp to the observed support.
+      as_is = (
+          name in modelled or name in passthrough or name in self._observed)
+      plan.append((name, values, None if as_is else self._profiles.get(name)))
+    invalid = 0
+    first_error = ""
+    for i in range(n):
+      if skip and skip[i]:
+        continue
+      row: dict[str, Any] = {}
+      for name, values, profile in plan:
+        raw = values[i] if values is not None else None
+        row[name] = raw if profile is None else enforce_value(profile, raw)
+      try:
+        yield self._record_model.model_validate(row)
+      except Exception as exc:  # pylint: disable=broad-exception-caught
+        invalid += 1
+        first_error = first_error or f"{type(exc).__name__}: {exc}"[:200]
+        yield self._record_model.model_construct(**row)
+    if invalid:
+      log_milestone(
+          "b3_rows_invalid",
+          level=logging.WARNING,
+          engine=self.name,
+          table=self._ctx.table_schema.fqn,
+          rows=invalid,
+          of=n,
+          first_error=first_error,
+      )
+
+  def generate_batch(
+      self,
+      n: int,
+      cfg: GenerationConfig,
+  ) -> Iterator[GeneratedRecord]:
+    if not self._fitted or self._record_model is None:
+      raise RuntimeError(
+          "B3DiffusionEngine.generate_batch called before setup() "
+          "(or after teardown()).")
+    if self._ctx is None or not self._ctx.reference_rows or n <= 0:
+      return
+
+    rng = np.random.default_rng(cfg.seed)
+    columns = self._draw(n, cfg, rng)
+    # Enforced FK columns: whole parent key tuples (ADR 0031).
+    for pool in self._fk_key_pools:
+      drawn = pool.draw(n, rng, use_numpy=True)
+      for i, name in enumerate(pool.cols):
+        columns[name] = [t[i] for t in drawn]
+    # Adopted candidate keys (ADR 0046): the discriminator from the row
+    # ordinal, never clamped.
+    keyed = apply_candidate_keys(self._candidate_keys, columns, cfg, n)
+    yield from self._records(columns, n, passthrough=keyed)
+
+  def generate_for_keys(
+      self,
+      keys: Sequence[tuple],
+      cfg: GenerationConfig,
+      matches: Mapping[str, Sequence[Sequence[Sequence]]] | None = None,
+  ) -> Iterator[GeneratedRecord]:
+    if not self._fitted or self._record_model is None:
+      raise RuntimeError(
+          "B3DiffusionEngine.generate_for_keys called before setup()")
+    if self._fanout is None:
+      raise RuntimeError(
+          "B3DiffusionEngine.generate_for_keys: ctx.fanout is not set")
+    assert self._ctx is not None
+    plan = self._fanout
+    run_id = self._ctx.pipeline_run_id
+    rng = np.random.default_rng(cfg.seed)
+    chunk_rows = max(1, int(cfg.batch_size or 1000))
+    # The joint per-key draw of the conditional edges (ADR 0037), computed
+    # once: a child's cell and its candidate tuples are two halves of one
+    # combination index.
+    draws = conditional_draws(
+        plan,
+        keys,
+        run_id,
+        matches,
+        table=self._ctx.landing_table or self._ctx.log_table_prefix,
+    )
+    child_index: dict[tuple, int] = {}
+    for chunk in expand_keys(
+        plan,
+        keys,
+        run_id,
+        chunk_rows,
+        draws=draws if plan.conditional else None,
+    ):
+      n = len(chunk)
+      columns = self._draw(n, cfg, rng)
+      # Enforced edges outside the driving one still draw whole tuples;
+      # applied first, so the driving edge wins any overlap.
+      for pool in self._fk_key_pools:
+        drawn = pool.draw(n, rng, use_numpy=True)
+        for i, name in enumerate(pool.cols):
+          columns[name] = [t[i] for t in drawn]
+      cond_columns, skip = apply_conditional_overrides(plan, chunk, draws,
+                                                       child_index)
+      columns.update(cond_columns)
+      for j, name in enumerate(plan.driving_cols):
+        columns[name] = [key[j] for key, _ in chunk]
+      if plan.cells is not None:
+        for j, name in enumerate(plan.cells.cols):
+          columns[name] = [cell[j] for _, cell in chunk]
+      yield from self._records(columns, n, passthrough=plan.columns, skip=skip)

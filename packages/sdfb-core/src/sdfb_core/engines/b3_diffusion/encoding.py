@@ -1,0 +1,513 @@
+#  Copyright 2026 The synthetic-llm-dataflow-bigquery Authors
+#
+#  Licensed under the Apache License, Version 2.0 (the "License");
+#  you may not use this file except in compliance with the License.
+#  You may obtain a copy of the License at
+#
+#      https://www.apache.org/licenses/LICENSE-2.0
+#
+#  Unless required by applicable law or agreed to in writing, software
+#  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#  See the License for the specific language governing permissions and
+#  limitations under the License.
+"""Rows as vectors, and vectors back as rows (ADR 0052).
+
+The diffusion model of `b3_diffusion` sees one vector of floats per reference
+row and returns vectors of the same shape. This module is the two maps
+between a row and its vector, fitted once on the reference sample:
+
+  numbers, instants   one feature: the value's normal score. A value becomes
+                      a uniform through the sample's own ranks, a run of ties
+                      spread over the whole interval it fills, and the
+                      uniform a standard normal through `joint.normal.ppf`.
+                      Back, the score is read off the sorted sample: between
+                      two values seen once it interpolates (a new value,
+                      never outside the observed range); next to a value the
+                      sample repeats it returns a sample value as it is
+  categories          one feature per value, +1 for the row's value and -1
+                      for the others; back, the largest feature wins. Above
+                      `max_categories` values the most frequent keep a
+                      feature each and the rest share the last one, which is
+                      resolved by a draw from those values' own shares
+  NULL                one more feature per column that holds NULLs in the
+                      sample, +1 where the row has none. A REQUIRED column
+                      never has one, so it never comes back NULL
+
+Columns are encoded in schema order until the row is `max_width` wide; the
+ones that do not fit are listed in `TableEncoder.left_out`, for the engine
+to draw on their own.
+
+NumPy only: no torch here, and nothing of a reference row is kept beyond
+each column's sorted values and its category shares.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from decimal import Decimal, InvalidOperation
+from typing import Any, cast
+
+import numpy as np
+
+from sdfb_core.contracts.schema import FieldSchema
+from sdfb_core.engines.b2_library.fidelity import ColumnKind, ColumnProfile
+from sdfb_core.engines.b2_library.temporal import (
+    VT_DATE,
+    from_epoch,
+    to_epoch,
+    value_year,
+)
+from sdfb_core.engines.joint import normal
+
+# The two states of a NULL flag and of a category feature.
+ON, OFF = 1.0, -1.0
+# `joint.normal` tabulates the normal CDF on [-6, 6]: no score lies outside.
+SCORE_LIMIT = 6.0
+# Calendar years that are placeholders, not dates (0001-01-01, 9999-12-31).
+# An instant in one of them is never interpolated towards.
+_SENTINEL_YEARS = frozenset({1, 9999})
+# Decimal places BigQuery keeps: NUMERIC 9, BIGNUMERIC 38.
+_MAX_PLACES = {"NUMERIC": 9, "BIGNUMERIC": 38}
+# A FLOAT64 column whose values all have at most this many decimals is
+# decoded to that many; with more it is left as the model returns it.
+_FLOAT_PLACES_MAX = 6
+# How far from a multiple of a granularity an epoch may sit and still be on
+# it: float noise, far below the microsecond a timestamp resolves.
+_ON_STEP = 1e-6
+# A score decodes to the nearer of its two neighbours in the sorted sample.
+_HALF = 0.5
+# An axis needs two points.
+_MIN_POINTS = 2
+# The granularities, in seconds, an instant column is checked for.
+_INSTANT_STEPS = (86_400.0, 3_600.0, 60.0, 1.0)
+_INTEGER_TYPES = frozenset({"INTEGER", "INT64"})
+_FLOAT_TYPES = frozenset({"FLOAT", "FLOAT64"})
+_TEMPORAL_TYPES = frozenset({"DATE", "DATETIME", "TIME", "TIMESTAMP"})
+_SCALARS = (str, bytes, bool, int, float, Decimal)
+
+
+def _places(value: object) -> int:
+  """Decimal places `value` is written with (0 for an integer)."""
+  try:
+    exponent = Decimal(str(value)).normalize().as_tuple().exponent
+  except InvalidOperation:
+    return 0
+  return max(0, -exponent) if isinstance(exponent, int) else 0
+
+
+def _is_tied(grid: np.ndarray) -> np.ndarray:
+  """Per sorted value: whether the sample holds it more than once."""
+  same = grid[1:] == grid[:-1]
+  tied = np.zeros(grid.shape, dtype=bool)
+  tied[1:] |= same
+  tied[:-1] |= same
+  return tied
+
+
+@dataclass(frozen=True)
+class NumberCodec:
+  """A number or an instant: one normal score, plus a NULL flag if needed.
+
+    `grid` is the sample's values on one axis (the number itself, or the
+    instant's epoch as `b2_library.temporal` defines it), sorted. Integers
+    above 2**53 lose their last digits on that axis; such columns are keys,
+    and keys never reach this module.
+    """
+
+  name: str
+  grid: np.ndarray
+  # Per grid point: decoded as it is, never interpolated towards.
+  exact: np.ndarray
+  null_flag: bool
+  integer: bool = False
+  # Decoded as a Decimal with `places` decimals (NUMERIC, BIGNUMERIC).
+  decimal: bool = False
+  places: int | None = None
+  # Instants only: how `b2_library.temporal` reads and writes the value,
+  # the sample's values in `grid` order, and the granularity in seconds.
+  value_type: str | None = None
+  fmt: str | None = None
+  originals: tuple = ()
+  step: float = 0.0
+
+  @property
+  def width(self) -> int:
+    return 1 + int(self.null_flag)
+
+  @property
+  def kind(self) -> str:
+    return "instant" if self.value_type is not None else "number"
+
+  def axis(self, value: object) -> float:
+    """Where one value sits on the codec's axis; NaN for "no value"."""
+    if value is None:
+      return float("nan")
+    try:
+      if self.value_type is not None:
+        return float(to_epoch(value, self.value_type, self.fmt))
+      number = float(cast("Any", value))
+    except (TypeError, ValueError, OverflowError):
+      return float("nan")
+    return number if np.isfinite(number) else float("nan")
+
+  def scores(self, axis: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+    """Normal scores of axis values; 0 where there is none.
+
+        A value seen `k` times fills `k / len(grid)` of the unit interval,
+        and each of its rows takes its own point of that interval, so the
+        scores of a column are standard normal whatever its ties.
+        """
+    present = ~np.isnan(axis)
+    seen = axis[present]
+    below = np.searchsorted(self.grid, seen, side="left")
+    through = np.searchsorted(self.grid, seen, side="right")
+    span = np.maximum(through - below, 1)
+    # A value seen once sits in the middle of its interval, so that it
+    # decodes to itself; a tied one anywhere in its own.
+    within = np.where(span > 1, rng.random(seen.size), _HALF)
+    uniform = (below + within * span) / self.grid.size
+    out = np.zeros(axis.shape, dtype="float64")
+    out[present] = normal.ppf(uniform)
+    return out
+
+  def values(self, scores: np.ndarray) -> list:
+    """The column's values for these scores, in the column's own type."""
+    last = self.grid.size - 1
+    position = np.clip(normal.cdf(scores) * self.grid.size - _HALF, 0.0, last)
+    low = np.minimum(position.astype("int64"), last - 1)
+    share = position - low
+    nearest = np.where(share < _HALF, low, low + 1)
+    kept = self.exact[low] | self.exact[low + 1]
+    between = self.grid[low] + share * (self.grid[low + 1] - self.grid[low])
+    axis = np.where(kept, self.grid[nearest], between)
+    if self.value_type is not None:
+      return self._instants(axis, nearest, kept)
+    if self.integer:
+      return list(np.rint(axis).astype("int64").tolist())
+    if self.decimal:
+      places = self.places or 0
+      return [Decimal(f"{x:.{places}f}") for x in axis.tolist()]
+    if self.places is not None:
+      return list(np.round(axis, self.places).tolist())
+    return list(axis.tolist())
+
+  def _instants(self, axis: np.ndarray, nearest: np.ndarray,
+                kept: np.ndarray) -> list:
+    if self.step and self.value_type != VT_DATE:
+      axis = np.rint(axis / self.step) * self.step
+    value_type = cast("str", self.value_type)
+    return [
+        self.originals[j] if same else from_epoch(x, value_type, self.fmt)
+        for x, j, same in zip(
+            axis.tolist(), nearest.tolist(), kept.tolist(), strict=True)
+    ]
+
+
+@dataclass(frozen=True)
+class CategoryCodec:
+  """A category column: one feature per slot, plus a NULL flag if needed.
+
+    `values` have a slot each, most frequent first. `rest` share the last
+    slot when the column has more values than slots; `rest_cum` is the
+    cumulative share of each among them.
+    """
+
+  name: str
+  values: tuple
+  null_flag: bool
+  rest: tuple = ()
+  rest_cum: np.ndarray = field(
+      default_factory=lambda: np.zeros(0, dtype="float64"))
+
+  @property
+  def slots(self) -> int:
+    return len(self.values) + int(bool(self.rest))
+
+  @property
+  def width(self) -> int:
+    return self.slots + int(self.null_flag)
+
+  @property
+  def kind(self) -> str:
+    return "category"
+
+  def slot_of(self) -> dict:
+    """Value -> its slot; every value of `rest` maps to the last one."""
+    slots = {value: i for i, value in enumerate(self.values)}
+    slots.update(dict.fromkeys(self.rest, len(self.values)))
+    return slots
+
+  def decoded(self, block: np.ndarray, rng: np.random.Generator) -> list:
+    """The value of the largest feature of each row of `block`."""
+    winner = np.argmax(block, axis=1)
+    out = [self.values[i] if i < len(self.values) else None for i in winner]
+    if self.rest:
+      shared = np.flatnonzero(winner == len(self.values))
+      picks = np.searchsorted(
+          self.rest_cum, rng.random(shared.size), side="right")
+      picks = np.minimum(picks, len(self.rest) - 1)
+      for row, pick in zip(shared.tolist(), picks.tolist(), strict=True):
+        out[row] = self.rest[pick]
+    return out
+
+
+Codec = NumberCodec | CategoryCodec
+
+
+@dataclass(frozen=True)
+class TableEncoder:
+  """The fitted maps of one table: its codecs, in feature order."""
+
+  codecs: tuple[Codec, ...]
+  # Columns that would have made the row wider than the cap.
+  left_out: tuple[str, ...] = ()
+  # Columns whose sample values no codec can hold (a STRUCT, an ARRAY, a
+  # number column with fewer than two readable values).
+  not_encoded: tuple[str, ...] = ()
+
+  @property
+  def width(self) -> int:
+    return sum(codec.width for codec in self.codecs)
+
+  @property
+  def names(self) -> tuple[str, ...]:
+    return tuple(codec.name for codec in self.codecs)
+
+  def bounds(self) -> tuple[np.ndarray, np.ndarray]:
+    """The lowest and the highest value each feature can take."""
+    high = []
+    for codec in self.codecs:
+      if isinstance(codec, NumberCodec):
+        high.append(SCORE_LIMIT)
+      else:
+        high.extend([ON] * codec.slots)
+      if codec.null_flag:
+        high.append(ON)
+    top = np.asarray(high, dtype="float32")
+    return -top, top
+
+  def layout(self) -> list[dict[str, Any]]:
+    """Per column: its kind and how many features it takes (for the log)."""
+    return [{
+        "column": codec.name,
+        "kind": codec.kind,
+        "features": codec.width,
+        "null_flag": codec.null_flag,
+    } for codec in self.codecs]
+
+  def encode(self, rows: Sequence[Mapping[str, Any]],
+             rng: np.random.Generator) -> np.ndarray:
+    """One float32 vector per row. `rng` places tied values (see
+        `NumberCodec.scores`): the same generator state gives the same
+        matrix."""
+    out = np.full((len(rows), self.width), OFF, dtype="float32")
+    start = 0
+    for codec in self.codecs:
+      raw = [row.get(codec.name) for row in rows]
+      if isinstance(codec, NumberCodec):
+        axis = np.asarray([codec.axis(v) for v in raw], dtype="float64")
+        out[:, start] = codec.scores(axis, rng)
+        missing = np.isnan(axis)
+        value_width = 1
+      else:
+        slots = codec.slot_of()
+        index = np.asarray([slots.get(_key(v), -1) for v in raw], dtype="int64")
+        held = np.flatnonzero(index >= 0)
+        out[held, start + index[held]] = ON
+        missing = index < 0
+        value_width = codec.slots
+      if codec.null_flag:
+        out[missing, start + value_width] = ON
+      start += codec.width
+    return out
+
+  def decode(self, matrix: np.ndarray,
+             rng: np.random.Generator) -> dict[str, list]:
+    """Column name -> one value per row of `matrix`. `rng` resolves the
+        shared slot of a category column with more values than slots."""
+    out: dict[str, list] = {}
+    start = 0
+    for codec in self.codecs:
+      if isinstance(codec, NumberCodec):
+        values = codec.values(matrix[:, start].astype("float64"))
+        value_width = 1
+      else:
+        value_width = codec.slots
+        values = codec.decoded(matrix[:, start:start + value_width], rng)
+      if codec.null_flag:
+        null = (matrix[:, start + value_width] > 0.0).tolist()
+        values = [
+            None if gone else v for v, gone in zip(values, null, strict=True)
+        ]
+      out[codec.name] = values
+      start += codec.width
+    return out
+
+
+def _key(value: object) -> object:
+  """A value as a dictionary key; an unhashable one matches no slot."""
+  try:
+    hash(value)
+  except TypeError:
+    return None
+  return value
+
+
+def _instant_step(grid: np.ndarray) -> float:
+  """The coarsest granularity every instant of the sample sits on, or 0."""
+  for step in _INSTANT_STEPS:
+    ratio = grid / step
+    if np.all(np.abs(ratio - np.rint(ratio)) < _ON_STEP):
+      return step
+  return 0.0
+
+
+def _number_places(column: FieldSchema, values: Sequence[object],
+                   profile: ColumnProfile) -> int | None:
+  """Decimals a decoded number is written with; None leaves it as it is."""
+  if column.bq_type in _MAX_PLACES:
+    if column.scale is not None:
+      return int(column.scale)
+    seen = max((_places(v) for v in values), default=0)
+    return min(seen, _MAX_PLACES[column.bq_type])
+  if column.bq_type in _FLOAT_TYPES and not profile.is_integer:
+    seen = max((_places(v) for v in values), default=0)
+    return seen if seen <= _FLOAT_PLACES_MAX else None
+  return None
+
+
+def _number_codec(column: FieldSchema, profile: ColumnProfile,
+                  values: Sequence[object]) -> NumberCodec | None:
+  """The codec of a NUMERIC or TEMPORAL column, or None when fewer than
+    two of its sample values can be placed on an axis."""
+  present = [v for v in values if v is not None]
+  temporal = profile.kind is ColumnKind.TEMPORAL
+  probe = NumberCodec(
+      name=column.name,
+      grid=np.zeros(0),
+      exact=np.zeros(0, dtype=bool),
+      null_flag=False,
+      value_type=profile.temporal_value_type if temporal else None,
+      fmt=profile.temporal_format if temporal else None)
+  axis = np.asarray([probe.axis(v) for v in present], dtype="float64")
+  placed = ~np.isnan(axis)
+  if int(placed.sum()) < _MIN_POINTS:
+    return None
+  order = np.argsort(axis[placed], kind="stable")
+  grid = axis[placed][order]
+  exact = _is_tied(grid)
+  null_flag = bool(column.is_nullable and len(present) < len(values))
+  if not temporal:
+    return NumberCodec(
+        name=column.name,
+        grid=grid,
+        exact=exact,
+        null_flag=null_flag,
+        integer=column.bq_type in _INTEGER_TYPES,
+        decimal=column.bq_type in _MAX_PLACES,
+        places=_number_places(column, present, profile))
+  value_type = cast("str", profile.temporal_value_type)
+  kept = [v for v, ok in zip(present, placed.tolist(), strict=True) if ok]
+  originals = tuple(kept[i] for i in order.tolist())
+  sentinel = np.asarray([
+      value_year(v, value_type, profile.temporal_format) in _SENTINEL_YEARS
+      for v in originals
+  ],
+                        dtype=bool)
+  return NumberCodec(
+      name=column.name,
+      grid=grid,
+      exact=exact | sentinel,
+      null_flag=null_flag,
+      value_type=value_type,
+      fmt=profile.temporal_format,
+      originals=originals,
+      step=_instant_step(grid))
+
+
+def _category_codec(column: FieldSchema, profile: ColumnProfile,
+                    values: Sequence[object],
+                    max_categories: int) -> CategoryCodec | None:
+  """The codec of a CATEGORICAL column of scalars, or None for a column
+    whose values are not (a STRUCT, an ARRAY)."""
+  if not profile.categories or not all(
+      isinstance(c, _SCALARS) or type(c).__module__ == "datetime"
+      for c in profile.categories):
+    return None
+  # Most frequent first; the profile's own order breaks ties.
+  ranked = sorted(
+      range(len(profile.categories)), key=lambda i: -profile.weights[i])
+  null_flag = bool(column.is_nullable and any(v is None for v in values))
+  if len(ranked) <= max_categories:
+    return CategoryCodec(
+        name=column.name,
+        values=tuple(profile.categories[i] for i in ranked),
+        null_flag=null_flag)
+  head, tail = ranked[:max_categories - 1], ranked[max_categories - 1:]
+  shares = np.asarray([profile.weights[i] for i in tail], dtype="float64")
+  return CategoryCodec(
+      name=column.name,
+      values=tuple(profile.categories[i] for i in head),
+      null_flag=null_flag,
+      rest=tuple(profile.categories[i] for i in tail),
+      rest_cum=np.cumsum(shares / shares.sum()))
+
+
+def supported(column: FieldSchema, profile: ColumnProfile) -> bool:
+  """Whether a column's profile is one this module can encode: a top-level
+    scalar that the profiler read as a number, an instant or a category."""
+  if column.is_repeated or column.is_struct:
+    return False
+  if profile.kind is ColumnKind.NUMERIC:
+    return True
+  if profile.kind is ColumnKind.TEMPORAL:
+    return (profile.temporal_value_type is not None and
+            (column.bq_type in _TEMPORAL_TYPES or column.bq_type == "STRING"))
+  return profile.kind is ColumnKind.CATEGORICAL
+
+
+def fit_encoder(
+    columns: Sequence[FieldSchema],
+    profiles: Mapping[str, ColumnProfile],
+    rows: Sequence[Mapping[str, Any]],
+    *,
+    max_categories: int,
+    max_width: int,
+) -> TableEncoder:
+  """The encoder of `columns` (schema order) over the reference `rows`.
+
+    A column is skipped, and named in `left_out`, when adding it would make
+    the row wider than `max_width`; a later, narrower column may still fit.
+    One whose values no codec can hold is named in `not_encoded`.
+    """
+  codecs: list[Codec] = []
+  left_out: list[str] = []
+  not_encoded: list[str] = []
+  width = 0
+  for column in columns:
+    profile = profiles[column.name]
+    values = [row.get(column.name) for row in rows]
+    codec: Codec | None
+    if profile.kind is ColumnKind.CATEGORICAL:
+      codec = _category_codec(column, profile, values, max_categories)
+    else:
+      codec = _number_codec(column, profile, values)
+    if codec is None:
+      not_encoded.append(column.name)
+    elif width + codec.width > max_width:
+      left_out.append(column.name)
+    else:
+      codecs.append(codec)
+      width += codec.width
+  return TableEncoder(
+      codecs=tuple(codecs),
+      left_out=tuple(left_out),
+      not_encoded=tuple(not_encoded))
+
+
+__all__ = [
+    "OFF", "ON", "SCORE_LIMIT", "CategoryCodec", "Codec", "NumberCodec",
+    "TableEncoder", "fit_encoder", "supported"
+]

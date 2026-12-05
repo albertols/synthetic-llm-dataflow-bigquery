@@ -565,7 +565,7 @@ settings:
     label: Fit steps
     group: Diffusion fit
     purpose: Optimiser steps b3_diffusion fits its row model for, once per worker process. A small sample
-      stops earlier, at 200 passes over its rows.
+      stops earlier, at 500 passes over its rows.
     up: A closer fit of how the columns of a row move together; setup time grows linearly.
     down: A faster setup and a looser fit; dependence between columns weakens first.
     unit: steps

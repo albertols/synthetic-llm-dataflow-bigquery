@@ -527,7 +527,7 @@ rag:
 # =========================================================================
 diffusion:
   # Fit steps — Optimiser steps b3_diffusion fits its row model for, once per
-  # worker process. A small sample stops earlier, at 200 passes over its
+  # worker process. A small sample stops earlier, at 500 passes over its
   # rows. [ADR 0052]
   # ↑ A closer fit of how the columns of a row move together; setup time
   # grows linearly. · ↓ A faster setup and a looser fit; dependence between
