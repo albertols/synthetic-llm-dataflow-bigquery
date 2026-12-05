@@ -199,7 +199,8 @@ _KNOB_COLUMNS = (
 _KNOB_KEYS = frozenset({
     "reference_rows_limit", "source_stats", "num_rows", "similarity",
     "batch_size", "temporal_max_age_years_b1", "temporal_max_age_years_b2",
-    "b2_backend", "freetext_expansion", "pool_seed_strategy",
+    "b2_backend", "row_structure", "row_structure_llm", "min_value_count",
+    "closed_vocabulary_unseen_mass", "freetext_expansion", "pool_seed_strategy",
     "prompt_constraints", "free_text_pool_max", "pool_values_per_call",
     "pool_parallel_choices", "pool_stagnation_window",
     "pool_stagnation_min_novel", "pool_format_collapse_rounds",

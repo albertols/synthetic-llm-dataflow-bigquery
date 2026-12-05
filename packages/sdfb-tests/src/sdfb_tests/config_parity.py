@@ -24,6 +24,9 @@ table, `DELIBERATE_CHANGES`, which `master_golden` applies to a golden before
 it is compared (ADR 0043). A value a flag accepts since master, with its
 default untouched, is listed in `ADDED_CHOICES` instead (ADR 0047).
 
+The pipeline goldens are rows, and a default that moves changes them: their
+scenarios run under master's value for every such key (`MASTERS_VALUES`).
+
 One difference is not a key and cannot be applied to a golden: the seed of a
 batch in a launch with an explicit seed, which master summed and the pipeline
 now hashes. `observe_pipelines` puts master's sum back while it runs
@@ -424,7 +427,7 @@ def _read_jsonl(prefix: Path) -> list[dict]:
   return rows
 
 
-def _run_single(tmp: Path, engine: str, seed: int) -> dict:
+def _run_single(tmp: Path, engine: str, seed: int, generator_config) -> dict:
   import apache_beam as beam  # pylint: disable=import-outside-toplevel  # test-time only
   from apache_beam.options.pipeline_options import PipelineOptions  # pylint: disable=import-outside-toplevel  # test-time only
   from sdfb_beam.io.local_sinks import WriteToJsonLines  # pylint: disable=import-outside-toplevel  # test-time only
@@ -447,6 +450,7 @@ def _run_single(tmp: Path, engine: str, seed: int) -> dict:
       identity_columns=("customer_id",),
       thresholds=Thresholds(env="dev", blocker_failure_ratio=0.20),
       fail_on_blocker=False,
+      generator_config=generator_config,
   )
   with beam.Pipeline(options=PipelineOptions(["--runner=DirectRunner"])) as p:
     build_pipeline(
@@ -469,7 +473,7 @@ def _run_single(tmp: Path, engine: str, seed: int) -> dict:
   }
 
 
-def _run_relational(tmp: Path, seed: int) -> dict:
+def _run_relational(tmp: Path, seed: int, generator_config) -> dict:
   import apache_beam as beam  # pylint: disable=import-outside-toplevel  # test-time only
   from apache_beam.options.pipeline_options import PipelineOptions  # pylint: disable=import-outside-toplevel  # test-time only
   from sdfb_beam.io.local_sinks import WriteToJsonLines  # pylint: disable=import-outside-toplevel  # test-time only
@@ -518,7 +522,8 @@ def _run_relational(tmp: Path, seed: int) -> dict:
       run_id="parity-rel-parent",
       landing_table="p.land.customers",
       log_table_prefix="customers",
-      identity_columns=("customer_id",))
+      identity_columns=("customer_id",),
+      generator_config=generator_config)
   child = PipelineConfig(
       table_schema=child_schema,
       engine_name="b1_rag",
@@ -528,7 +533,8 @@ def _run_relational(tmp: Path, seed: int) -> dict:
       seed=seed + 1,
       run_id="parity-rel-child",
       landing_table="p.land.orders_flat",
-      log_table_prefix="orders_flat")
+      log_table_prefix="orders_flat",
+      generator_config=generator_config)
   specs = [
       TableSpec(
           config=parent,
@@ -560,6 +566,46 @@ def _run_relational(tmp: Path, seed: int) -> dict:
   }
 
 
+# dotted key -> master's default, for every key whose default has moved
+# since and shapes a generated row or a stored cache. The pipeline goldens
+# are master's rows,
+# so their scenarios run under these values (`masters_config`); every
+# cache-shaping key among them is also in `sdfb_core.config.salt.BUILT_UNDER`
+# with the same value (tests/unit/config/test_master_goldens.py).
+MASTERS_VALUES: dict[str, object] = {
+    "generation.row_structure": "independent",
+    "generation.min_value_count": 0,
+    "free_text.closed_vocabulary_unseen_mass": None,
+}
+
+
+def masters_sections(
+    extra: dict[str, dict[str, object]] | None = None
+) -> dict[str, dict[str, object]]:
+  """Master's value for every moved default, as config sections, with
+    `extra`'s keys set over them."""
+  nested: dict[str, dict[str, object]] = {}
+  for dotted, value in MASTERS_VALUES.items():
+    section, key = dotted.split(".")
+    nested.setdefault(section, {})[key] = value
+  for section, keys in (extra or {}).items():
+    nested.setdefault(section, {}).update(keys)
+  return nested
+
+
+def masters_config(extra: dict[str, dict[str, object]] | None = None):
+  """The default config with master's value for every moved default: the
+    config under which every stored cache key is unsuffixed."""
+  from sdfb_core.config.model import GeneratorConfig  # pylint: disable=import-outside-toplevel  # test-time only
+  return GeneratorConfig.model_validate(masters_sections(extra))
+
+
+def masters_file(extra: dict[str, dict[str, object]] | None = None) -> str:
+  """`masters_sections` as the text of a `--config_uri` file."""
+  import yaml  # pylint: disable=import-outside-toplevel  # test-time only
+  return yaml.safe_dump({"config_version": 1, **masters_sections(extra)})
+
+
 def masters_batch_seed(seed: int, batch_id: int) -> int:
   """Master's seed for one batch of a launch with an explicit seed: the sum.
 
@@ -571,26 +617,35 @@ def masters_batch_seed(seed: int, batch_id: int) -> int:
   return seed + batch_id
 
 
-def observe_pipelines(tmp: Path, *, masters_seeds: bool = True) -> dict:
+def observe_pipelines(tmp: Path,
+                      *,
+                      masters_seeds: bool = True,
+                      masters_values: bool = True) -> dict:
   """DirectRunner output of the three parity scenarios (fixed seeds).
 
     With `masters_seeds` (what the goldens are compared with) each batch is
     drawn from master's seed for it, `masters_batch_seed`; without, from the
     seed the pipeline derives today. The runner executes the DoFns in this
-    process, which is what lets the function be swapped for the run."""
+    process, which is what lets the function be swapped for the run.
+
+    With `masters_values` (also what the goldens are compared with) the
+    scenarios run under master's value for every default that has moved
+    (`masters_config`); without, under today's defaults."""
+  from sdfb_core.config.model import DEFAULT_CONFIG  # pylint: disable=import-outside-toplevel  # test-time only
   from sdfb_beam.dofns import generate  # pylint: disable=import-outside-toplevel  # test-time only
   from sdfb_beam.dofns.generate import _reset_engine_registry  # pylint: disable=import-outside-toplevel  # test-time only
   from sdfb_core.engines.b1_rag.engine import clear_free_text_pool_cache  # pylint: disable=import-outside-toplevel  # test-time only
   from sdfb_core.engines.generation_plan import clear_generation_plan_log  # pylint: disable=import-outside-toplevel  # test-time only
   out = {}
+  config = masters_config() if masters_values else DEFAULT_CONFIG
   derived = generate.derive_seeded_batch_seed
   if masters_seeds:
     generate.derive_seeded_batch_seed = masters_batch_seed
   try:
     for name, run in (
-        ("b1_rag", lambda d: _run_single(d, "b1_rag", 7)),
-        ("b2_library", lambda d: _run_single(d, "b2_library", 11)),
-        ("relational", lambda d: _run_relational(d, 13)),
+        ("b1_rag", lambda d: _run_single(d, "b1_rag", 7, config)),
+        ("b2_library", lambda d: _run_single(d, "b2_library", 11, config)),
+        ("relational", lambda d: _run_relational(d, 13, config)),
     ):
       _reset_engine_registry()
       clear_free_text_pool_cache()

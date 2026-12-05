@@ -38,16 +38,20 @@ _EXPECTED_CACHES = {
         "free_text.pool_format_collapse_rounds", "free_text.source_domain_cap",
         "free_text.free_text_unique_ratio", "free_text.free_text_min_mean_len",
         "free_text.free_text_max_categories",
-        "rag.max_free_text_values_per_column", "rag.rag_top_k"
+        "free_text.closed_vocabulary_unseen_mass",
+        "generation.row_structure_llm", "rag.max_free_text_values_per_column",
+        "rag.rag_top_k"
     },
     "rag_chunks": {
         "free_text.free_text_unique_ratio", "free_text.free_text_min_mean_len",
         "free_text.free_text_max_categories",
+        "free_text.closed_vocabulary_unseen_mass",
         "rag.max_free_text_values_per_column", "rag.bge_max_length"
     },
     "fk_fanout_stats": {
         "free_text.free_text_unique_ratio", "free_text.free_text_min_mean_len",
-        "free_text.free_text_max_categories"
+        "free_text.free_text_max_categories",
+        "free_text.closed_vocabulary_unseen_mass"
     },
 }
 

@@ -550,8 +550,10 @@ def test_every_generator_knob_has_a_guide(outputs):
   }
   assert set(outputs["knob_guides.json"]["guides"]) == ids
   # 97 + serving.launcher_machine_type (gpu and sdk_containers were knobs)
-  # + launch.generator_defaults_digest + ADR 0049's generation.b2_backend.
-  assert len(ids) == 100
+  # + launch.generator_defaults_digest + ADR 0048's four (row_structure,
+  # row_structure_llm, min_value_count, closed_vocabulary_unseen_mass)
+  # + ADR 0049's generation.b2_backend.
+  assert len(ids) == 104
 
 
 def test_knob_values_are_unchanged(knobs_module, outputs):

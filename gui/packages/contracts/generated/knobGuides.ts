@@ -36,7 +36,9 @@ export type GeneratorKnobId =
   | "batch_size"
   | "temporal_max_age_years_b1"
   | "temporal_max_age_years_b2"
-  | "b2_backend"
+  | "row_structure"
+  | "row_structure_llm"
+  | "min_value_count"
   | "free_text_pool_max"
   | "pool_values_per_call"
   | "pool_parallel_choices"
@@ -48,6 +50,7 @@ export type GeneratorKnobId =
   | "free_text_unique_ratio"
   | "free_text_min_mean_len"
   | "free_text_max_categories"
+  | "closed_vocabulary_unseen_mass"
   | "freetext_expansion"
   | "pool_seed_strategy"
   | "prompt_constraints"
@@ -210,8 +213,8 @@ export const generatorGuides: Readonly<Record<GeneratorKnobId, GeneratedGuide>> 
     "tip": "Set it in a config file (--config_uri); a cache it shapes is rebuilt under the new value."
   },
   "engine": {
-    "purpose": "Which GenerationEngine runs, by its ENGINE_REGISTRY name: b1_rag (retrieval plus bounded LLM pools) or b2_library (column profiles).",
-    "up": "b2_library draws each column from its profile, numerics through 11 deciles; b2_backend can pair them.",
+    "purpose": "Which GenerationEngine runs, by its ENGINE_REGISTRY name: b1_rag (retrieval plus bounded LLM pools) or b2_library (the sdgx wrapper).",
+    "up": "b2_library fits a library model once per worker and keeps more joint structure; numerics interpolate through 11 deciles.",
     "down": "b1_rag samples marginals from the whole sorted sample and seeds LLM pools by retrieval.",
     "tip": "Both engines sit behind one interface, so the pipeline, validation and audit are identical; swap with the flag."
   },
@@ -253,23 +256,43 @@ export const generatorGuides: Readonly<Record<GeneratorKnobId, GeneratedGuide>> 
     "down": "A tighter window; the decile vector's sub-floor points collapse onto the floor.",
     "tip": "Interim policy: per-column DDL-JSON descriptions will override the constant later."
   },
-  "b2_backend": {
-    "purpose": "What decides how the columns of a b2_library row go together: empirical draws each column on its own; sdgx_copula and sdgx_ctgan fit that sdgx model on the reference sample.",
-    "up": "sdgx_copula: columns that rise and fall together in the source do so in what lands, and columns NULL on the same rows stay NULL together. sdgx_ctgan: a GAN in its place, a minute of CPU per table and less predictable.",
-    "down": "empirical (default): every marginal kept, no dependence between columns.",
-    "tip": "Set it in a config file (--config_uri). The values come from the column profiles under every backend, so marginals, NULL rates and ranges do not move. Needs the image's library extra; when sdgx cannot fit, the table is generated as empirical and b2_backend_fallback says why.",
+  "row_structure": {
+    "purpose": "Whether b1_rag draws the columns of a row together: independent draws each from its own marginal, coupled through one Gaussian copula fitted on the reference sample.",
+    "up": "coupled (default): columns that move together in the source do so in what lands, and columns NULL on the same rows stay NULL together.",
+    "down": "independent: every marginal kept, no dependence between columns.",
+    "tip": "Change it in a config file (--config_uri); independent is every release before 2026-12-04. Coupled, every marginal is unchanged but a temporal column's, which follows its observed instants instead of the anchored and uniform blend. Judge it on pair metrics and on the copying tests together; scripts/local/loop.py compare prints both.",
+    "formula": "C(u_1,\\dots,u_k) = \\Phi_{\\Sigma}\\left(\\Phi^{-1}(u_1),\\dots,\\Phi^{-1}(u_k)\\right)",
     "refs": [
       {
-        "kind": "doc",
-        "label": "sdgx 0.2.4 (hitsz-ids, Apache-2.0)",
-        "url": "https://github.com/hitsz-ids/synthetic-data-generator"
+        "kind": "paper",
+        "label": "Sklar 1959, via Nelsen 2006 — An Introduction to Copulas",
+        "url": "https://doi.org/10.1007/0-387-28678-0"
       },
       {
         "kind": "paper",
-        "label": "Xu, Skoularidou, Cuesta-Infante & Veeramachaneni 2019 — Modeling Tabular Data using Conditional GAN",
-        "url": "https://arxiv.org/abs/1907.00503"
+        "label": "Patki, Wedge & Veeramachaneni 2016 — The Synthetic Data Vault",
+        "url": "https://doi.org/10.1109/DSAA.2016.49"
       }
     ]
+  },
+  "row_structure_llm": {
+    "purpose": "With coupled row structure, ask the model once per table which columns are computed from others; each proposal is verified on the reference sample before it is used.",
+    "up": "on: relations a search cannot afford (a total among many amounts, an order between two distant dates) can be found. One LLM call per table, in the pool branch.",
+    "down": "off (default): only the relations read off the data.",
+    "tip": "Set it in a config file (--config_uri). Described columns help the model most. Its proposals travel with the free-text pools, so turning it on rebuilds them once.",
+    "refs": [
+      {
+        "kind": "paper",
+        "label": "TabKG 2026 — LLM-proposed column relations, validated on data",
+        "url": "https://arxiv.org/abs/2605.26823"
+      }
+    ]
+  },
+  "min_value_count": {
+    "purpose": "b1_rag emits a categorical value, or a non-integer number the sample holds twice, exactly only when at least this many source rows share it.",
+    "up": "Rare categories are dropped and rare amounts moved a step off themselves, so no value of a few source rows comes back as it is.",
+    "down": "0: every observed value can be emitted exactly.",
+    "tip": "Change it in a config file (--config_uri); 10 is the floor the validation probes already use. It asks the source where a launch has a source-value store, and otherwise drops only what the sample holds once."
   },
   "free_text_pool_max": {
     "purpose": "The most distinct values a free-text pool can hold, shared by both engines' ladders and the launcher's PK-capacity preflight. A PK routed to a pool caps at it.",
@@ -344,6 +367,20 @@ export const generatorGuides: Readonly<Record<GeneratorKnobId, GeneratedGuide>> 
     "up": "More columns stay categorical (sampled from their observed values).",
     "down": "More columns become free text or shaped identifiers.",
     "tip": "The profiler's literal top-values cap mirrors it."
+  },
+  "closed_vocabulary_unseen_mass": {
+    "purpose": "A string column stays categorical, whatever its distinct count, when at most this share of the sample's rows hold a value seen once.",
+    "up": "More long code lists are sampled from their observed values instead of grown from their shape.",
+    "down": "Only lists that are nearly saturated in the sample qualify.",
+    "tip": "Change it in a config file (--config_uri); 0.01 keeps a list whose new values have all but stopped appearing. It does not reach a list the sample has not saturated. A launch logs closed_vocabulary for each column it keeps; a repeated identifier among them wants its key declared.",
+    "formula": "\\hat{p}_{\\text{unseen}} = N_1 / n",
+    "refs": [
+      {
+        "kind": "paper",
+        "label": "Good 1953 — The population frequencies of species and the estimation of population parameters",
+        "url": "https://doi.org/10.1093/biomet/40.3-4.237"
+      }
+    ]
   },
   "freetext_expansion": {
     "purpose": "The shape-preserving expander after pool draws: off (pool draws only), identifiers (code-like columns expand from their shape mix) or all.",

@@ -14,8 +14,9 @@
 """`generator.yaml` holds the defaults; the model keeps the types only
 (ADR 0043).
 
-Design: docs/DESIGN.md §2 Engines; §4 Relational generation; §8 Configuration
-(ADR 0043, 0045, 0049).
+Design: docs/DESIGN.md §2 Engines; §4 Relational generation; §5 Fidelity;
+§8 Configuration
+(ADR 0043, 0045, 0048, 0049).
 """
 from __future__ import annotations
 
@@ -187,9 +188,23 @@ _MAX_PARALLEL_JOBS_PURPOSE_LINE = 1
 # ADR 0049's generation.b2_backend names three values and what each keeps:
 # blank + 8 comment lines + the value.
 _B2_BACKEND_KEY_LINES = 10
+# ADR 0048's generation.row_structure: blank, three lines of purpose, three
+# of ↑/↓ (two modes, each said in full), the value.
+_ROW_STRUCTURE_KEY_LINES = 8
+# ADR 0048's free_text.closed_vocabulary_unseen_mass: blank, three lines of
+# purpose, three of ↑/↓, the `# null =` line, the value.
+_CLOSED_VOCABULARY_KEY_LINES = 9
+# ADR 0048's generation.row_structure_llm: blank, three lines of purpose,
+# four of ↑/↓, the value.
+_ROW_STRUCTURE_LLM_KEY_LINES = 9
+# ADR 0048's generation.min_value_count: blank, three lines of purpose,
+# three of ↑/↓, the value.
+_MIN_VALUE_COUNT_KEY_LINES = 8
 _LINE_BUDGET = (
     _BASE_BUDGET + _SERVING_LAUNCH_KEYS_LINES + _VLLM_DTYPE_NULL_LINE +
     _DEFAULTS_DIGEST_KEY_LINES + _MAX_PARALLEL_JOBS_PURPOSE_LINE +
+    _ROW_STRUCTURE_KEY_LINES + _CLOSED_VOCABULARY_KEY_LINES +
+    _ROW_STRUCTURE_LLM_KEY_LINES + _MIN_VALUE_COUNT_KEY_LINES +
     _B2_BACKEND_KEY_LINES)
 
 

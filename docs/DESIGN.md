@@ -519,6 +519,19 @@ per-column profile measured once and persisted ([ADR 0022](adr/0022-stats-driven
   decides per column whether a constraint is satisfied by construction or must
   reach the model ([ADR 0028](adr/0028-constraint-router-relational-plan.md)). Worked examples:
   [`DDL_CONTRACT_GUIDE.md`](DDL_CONTRACT_GUIDE.md).
+- **The columns of a row** are drawn together on `b1_rag`
+  (`generation.row_structure: coupled`, the default since 2026-12-04): the
+  same marginals, fed by one Gaussian copula fitted on the reference sample,
+  with the columns that are a function of others (a gap after its base, a
+  total, a calendar part, a label) computed instead of drawn, and the NULLs
+  of columns that are NULL on the same rows decided once
+  ([ADR 0048](adr/0048-row-coherent-sampling.md)). `independent`, every
+  release before it, draws each column on its own, which keeps every column
+  and no row. Measured on the local loop in
+  [the design document](designs/2026-12-03-row-coherent-sampling.md); not yet
+  on Dataflow.
+  Code: [`engines/joint/`](../packages/sdfb-core/src/sdfb_core/engines/joint/),
+  [`engines/b1_rag/_coupled.py`](../packages/sdfb-core/src/sdfb_core/engines/b1_rag/_coupled.py).
 
 ## 6. Throughput
 
@@ -765,11 +778,14 @@ file's `serving.client_type`, `gpu`, `sdk_containers` and
 `master`, string encodings included (`"true"`, `""`, `"8192"`), but for the
 seven deliberate changes [ADR 0043](adr/0043-generator-config.md) lists. With one, the file decides every key
 it sets, even against a value the Composer DAG passes; the launcher logs `config_resolved` with the count per source and one
-`config_override` WARNING per typed param the file replaced.* A non-default
-value of a constant that shapes a persisted store (`source_table_stats`,
-`freetext_pools`, `rag_chunks`, `fk_fanout_stats`) salts that store's key, so
-a store built under one value is never served under another; at the defaults
-every key is unchanged ([ADR 0043](adr/0043-generator-config.md) D8). Code:
+`config_override` WARNING per typed param the file replaced.* A value of a
+constant that shapes a persisted store (`source_table_stats`,
+`freetext_pools`, `rag_chunks`, `fk_fanout_stats`) salts that store's key
+unless it is the one the store's rows were built under, so a store built
+under one value is never served under another. That value is the default
+until a default moves: the first launch after it does rebuilds the stores
+the key shapes ([ADR 0043](adr/0043-generator-config.md) D8 and its revision
+of 2026-12-04). Code:
 [`config/resolve.py::resolve`](../packages/sdfb-core/src/sdfb_core/config/resolve.py),
 [`config/salt.py::settings_salt`](../packages/sdfb-core/src/sdfb_core/config/salt.py).
 
@@ -828,6 +844,7 @@ record; the section is where this document summarizes it.
 | 0045 | [§4 Relational generation](#4-relational-generation) | [Whole-model launches](adr/0045-whole-model-launches.md) |
 | 0046 | [§4 Relational generation](#4-relational-generation) | [A driving tuple is a candidate key of its owner](adr/0046-driving-key-candidate-keys.md) |
 | 0047 | [§3 Serving](#3-serving-a-vllm-server-owned-by-the-engine) | [A local Apple Silicon stack: the production client over vllm-metal, BigQuery and GCS emulators](adr/0047-local-macos-inference-and-emulators.md) |
+| 0048 | [§5 Fidelity](#5-fidelity-value-pools-and-constraints) | [The columns of a row are drawn together](adr/0048-row-coherent-sampling.md) |
 | 0049 | [§2 Engines](#2-engines-and-the-llm-as-a-distribution-estimator) | [`b2_library` fits an `sdgx` model for how the columns of a row go together; the profiles keep the values](adr/0049-b2-sdgx-joint-model.md) |
 <!-- adr-map:end -->
 

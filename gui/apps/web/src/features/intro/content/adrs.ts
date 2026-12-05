@@ -255,6 +255,12 @@ export const ADRS: readonly AdrRef[] = [
     file: "0047-local-macos-inference-and-emulators.md",
   },
   {
+    number: "0048",
+    section: 5,
+    title: "The columns of a row are drawn together",
+    file: "0048-row-coherent-sampling.md",
+  },
+  {
     number: "0049",
     section: 2,
     title: "`b2_library` fits an `sdgx` model for how the columns of a row go together; the profiles keep the values",

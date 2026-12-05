@@ -38,10 +38,11 @@ retrieval-conditioned twist:
 sampling variance: →1 mimics nearest exemplars with tight draws; →0 widens
 the neighborhood and the sampling spread (always within observed support).
 
-M1 samples each column from its own marginal (constants / numeric range /
-empirical categorical), with free-text retrieval-conditioned via the LLM
-pool. Joint/conditional sampling over correlated column groups is the next
-fidelity primitive (spec §2, NeMo dependency-aware ordering) — deferred.
+By default each column is sampled from its own marginal (constants /
+numeric range / empirical categorical), with free-text
+retrieval-conditioned via the LLM pool. `generation.row_structure: coupled`
+(ADR 0048) draws the columns of a row together instead: the same marginals,
+fed by one Gaussian copula fitted on the reference rows (`_coupled.py`).
 
 Pure-Python module: NO `apache_beam` / `torch` / `vllm` / `faiss` / `numpy`
 imports at module scope. Heavy deps are deferred into the seams.
@@ -49,7 +50,7 @@ imports at module scope. Heavy deps are deferred into the seams.
 Design: docs/DESIGN.md §2 Engines; §4 Relational generation; §5 Fidelity;
 §6 Throughput; §8 Configuration
 (ADR 0013, 0018, 0019, 0020, 0022, 0023, 0024, 0028, 0030, 0031, 0033, 0034,
-0036, 0037, 0043, 0046).
+0036, 0037, 0043, 0046, 0048).
 """
 
 # Heavy or optional dependencies are imported lazily, where they are used.
@@ -68,6 +69,13 @@ from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 from sdfb_core.codegen import derive_record_model
 from sdfb_core.config.salt import settings_salt
+from sdfb_core.engines.b1_rag._coupled import (
+    RowDraw,
+    RowPlan,
+    build_row_plan,
+    relation_columns,
+)
+from sdfb_core.engines.b1_rag import _value_floor
 from sdfb_core.engines.b1_rag._fidelity import ColumnSampler, numpy_available
 from sdfb_core.engines.b1_rag.profile import (
     ColumnKind,
@@ -187,6 +195,15 @@ _NUMERIC_MULTI_KNOT_MIN = 2
 # a sample frequency of 2 does not imply source frequency >= 10 (the
 # 2026-08-21 cycle measured that gap as COL_009's 0.25-vs-0.14 residual).
 _NUMERIC_KANON_MIN_COUNT = 10
+# Row relations the model proposes (ADR 0048) are stored with the free-text
+# pools under this name, which no column can have: a BigQuery column name
+# holds no dot.
+_ROW_RELATIONS_KEY = "__row.relations__"
+# One call per table: this many answers at a low temperature, pooled. The
+# data decides which candidates hold, so a vote among them would only save
+# checks.
+_ROW_RELATIONS_CHOICES = 4
+_ROW_RELATIONS_TEMPERATURE = 0.3
 # Process-level pool cache (2026-07-24 16:35 E2E): a strict failure in ONE
 # column's ladder crashes DoFn.setup() and Dataflow retries the bundle with
 # a FRESH engine in the SAME worker process — without this cache the retry
@@ -275,6 +292,13 @@ class B1RagEngine(GenerationEngine):
     self._numeric_domains: dict[str, frozenset[str]] = {}
     self._numeric_multi_knots: dict[str, frozenset[str]] = {}
     self._numeric_scrub_logged: set[str] = set()
+    # What a row draws together (ADR 0048), fitted in setup() when
+    # `generation.row_structure` is `coupled`; None draws every column on
+    # its own. Read-only once built.
+    self._row_plan: RowPlan | None = None
+    # column -> numbers a draw must not emit exactly
+    # (`generation.min_value_count`, ADR 0048); empty at the default.
+    self._soft_ties: dict[str, frozenset[float]] = {}
     self._column_order: list[str] = []
     self._ready: bool = False
 
@@ -301,9 +325,11 @@ class B1RagEngine(GenerationEngine):
     # drawn jointly at batch time, so the profile override here only
     # keeps them OFF the free-text/LLM path and out of the per-column
     # samplers; `_draw_fk_columns` owns their values.
-    self._bind_fk_key_pools(ctx)
-    self._bind_fanout(ctx)
-    self._candidate_keys = bind_candidate_keys(ctx)
+    self._bind_relational(ctx)
+    # A floor under what is emitted exactly (ADR 0048); nothing at the
+    # default of 0.
+    self._soft_ties = _value_floor.apply(
+        ctx, self._profiles, skip=self._fk_columns)
     self._samplers = {
         name: ColumnSampler(prof) for name, prof in self._profiles.items()
     }
@@ -407,11 +433,120 @@ class B1RagEngine(GenerationEngine):
     # (2026-08-11 A_TABLE R1: COL_001 mask recall 0.38). Wave 4 extends
     # the seam to identity-like integral NUMERIC columns (COL_009:
     # 52% substantive copies from dense-band interpolation).
-    self._fetch_identifier_domains(ctx)
-    self._fetch_numeric_domains(ctx)
+    self._fetch_source_domains(ctx)
+    self._row_plan = self._fit_row_plan(ctx)
     self._log_generation_plan(ctx)
 
     self._ready = True
+
+  def _fetch_source_domains(self, ctx: GenerationContext) -> None:
+    self._fetch_identifier_domains(ctx)
+    self._fetch_numeric_domains(ctx)
+
+  def _fit_row_plan(self, ctx: GenerationContext) -> RowPlan | None:
+    """The row plan when `generation.row_structure` asks for one (ADR
+        0048). Columns something else owns end to end keep their draw:
+        foreign keys and driving columns (ADR 0031, 0036), routed
+        constraints (ADR 0028) and identity columns."""
+    assert self._samplers is not None
+    mode = ctx.generator_config.generation.row_structure
+    if mode != "coupled" or not ctx.reference_rows or not numpy_available():
+      return None
+    started = time.monotonic()
+    skip = set(self._fk_columns) | set(self._routed) | set(ctx.identity_columns)
+    proposed = self._proposed_relations(ctx, skip)
+    plan = build_row_plan(
+        ctx.reference_rows,
+        self._samplers,
+        skip=skip,
+        drawn_only=set(self._numeric_domains),
+        proposed=proposed)
+    fields: dict[str, Any] = plan.summary() if plan is not None else {}
+    fields["proposed"] = len(proposed)
+    log_milestone(
+        "row_structure_plan",
+        engine="b1_rag",
+        table=ctx.table_schema.fqn,
+        mode=mode,
+        fitted=plan is not None,
+        seconds=round(time.monotonic() - started, 2),
+        **fields,
+    )
+    return plan
+
+  def _proposed_relations(self, ctx: GenerationContext,
+                          skip: set[str]) -> list[Any]:
+    """Candidate relations from the model, when
+        `generation.row_structure_llm` is on (ADR 0048).
+
+        They are asked for once per table and travel with the free-text
+        pools, so every worker verifies the same candidates: the pool
+        branch asks and stores them under a reserved column name; a
+        generate worker reads them back. With no pool store at all (a
+        laptop, a test) the one process asks for itself. Nothing here can
+        fail a run: a model that does not answer proposes nothing."""
+    from sdfb_core.engines.joint import propose
+
+    assert self._samplers is not None
+    if ctx.generator_config.generation.row_structure_llm != "on":
+      return []
+    columns = relation_columns(self._samplers, skip)
+    stored = self._stored_pools(ctx).get(_ROW_RELATIONS_KEY)
+    if stored:
+      candidates = propose.loads(stored[0], columns)
+      log_milestone("row_relations_store_hit", candidates=len(candidates))
+      return candidates
+    alone = getattr(ctx, "pool_store",
+                    None) is None and not ctx.freetext_pools_table
+    if self._client is None or not (ctx.pool_branch or alone):
+      # A generate worker whose store holds no proposals: asking here would
+      # give each worker process its own answer.
+      log_milestone("row_relations_absent", level=logging.WARNING)
+      return []
+    described = {c.name: c.description for c in ctx.table_schema.columns}
+    cards = [
+        propose.Card(name, self._samplers[name].profile.bq_type,
+                     described.get(name, "")) for name in columns
+    ]
+    rows = self._retrieve_exemplars(ctx, ctx.generator_config.rag.rag_top_k)
+    try:
+      answers = self._client.generate_json(
+          propose.prompt(cards, rows),
+          propose.schema(columns),
+          n=_ROW_RELATIONS_CHOICES,
+          temperature=_ROW_RELATIONS_TEMPERATURE,
+      )
+    except Exception as exc:  # pylint: disable=broad-exception-caught
+      log_milestone(
+          "row_relations_llm_error",
+          level=logging.WARNING,
+          error=type(exc).__name__,
+      )
+      answers = []
+    candidates = propose.parse(answers, columns)
+    log_milestone(
+        "row_relations_proposed",
+        columns=len(columns),
+        answers=len(answers),
+        candidates=len(candidates),
+    )
+    if ctx.pool_branch:
+      # `BuildFreeTextPoolsDoFn` writes every entry of this dict as a pool
+      # row; no column has this name, so no draw ever reads it.
+      self._free_text_pools[_ROW_RELATIONS_KEY] = [propose.dumps(candidates)]
+    return candidates
+
+  def _row_draw(self, n: int, cfg: GenerationConfig) -> RowDraw | None:
+    """One batch's coupled uniforms, from a stream of its own: the bulk
+        and free-text streams draw what they drew without a plan."""
+    if self._row_plan is None:
+      return None
+    return self._row_plan.draw(_mix_seed(cfg.seed, "row"), n)
+
+  def _bind_relational(self, ctx: GenerationContext) -> None:
+    self._bind_fk_key_pools(ctx)
+    self._bind_fanout(ctx)
+    self._candidate_keys = bind_candidate_keys(ctx)
 
   def _bind_fk_key_pools(self, ctx: GenerationContext) -> None:
     """Enforced FK edges → joint key pools, and their columns marked.
@@ -628,6 +763,8 @@ class B1RagEngine(GenerationEngine):
     self._numeric_domains = {}
     self._numeric_multi_knots = {}
     self._numeric_scrub_logged = set()
+    self._row_plan = None
+    self._soft_ties = {}
     self._routed = {}
     self._routed_forbidden = {}
     self._routed_emitted = {}
@@ -690,8 +827,9 @@ class B1RagEngine(GenerationEngine):
       return
 
     similarity = float(cfg.similarity)
-    columns = self._sample_columns(n, cfg, similarity)
-    free_text = self._sample_free_text(n, cfg, similarity)
+    draw = self._row_draw(n, cfg)
+    columns = self._sample_columns(n, cfg, similarity, draw)
+    free_text = self._sample_free_text(n, cfg, similarity, draw)
     columns.update(free_text)
     # Adopted candidate keys (ADR 0046): the discriminator from the row
     # ordinal, after every sampler (and the numeric scrub) has run.
@@ -756,8 +894,9 @@ class B1RagEngine(GenerationEngine):
           "seed": derive_batch_seed(f"{run_id}:{cfg.seed}", chunk_index)
       })
       n = len(chunk)
-      columns = self._sample_columns(n, chunk_cfg, similarity)
-      columns.update(self._sample_free_text(n, chunk_cfg, similarity))
+      draw = self._row_draw(n, chunk_cfg)
+      columns = self._sample_columns(n, chunk_cfg, similarity, draw)
+      columns.update(self._sample_free_text(n, chunk_cfg, similarity, draw))
       cond_columns, skip = apply_conditional_overrides(plan, chunk, draws,
                                                        child_index)
       columns.update(cond_columns)
@@ -777,9 +916,14 @@ class B1RagEngine(GenerationEngine):
 
   # -- internals ----------------------------------------------------------
 
-  def _sample_columns(self, n: int, cfg: GenerationConfig,
-                      similarity: float) -> dict[str, list]:
-    """Vectorized bulk sampling of all non-free-text columns."""
+  def _sample_columns(self,
+                      n: int,
+                      cfg: GenerationConfig,
+                      similarity: float,
+                      draw: RowDraw | None = None) -> dict[str, list]:
+    """Vectorized bulk sampling of all non-free-text columns. With a row
+        `draw` (ADR 0048), a column the plan covers takes its uniforms from
+        it; every other column draws as it does without one."""
     assert self._samplers is not None
     use_numpy = numpy_available()
     rng = self._make_rng(cfg.seed, use_numpy)
@@ -790,14 +934,28 @@ class B1RagEngine(GenerationEngine):
         continue  # patched separately from the LLM pool
       if name in self._fk_columns:
         continue  # drawn as whole parent key tuples below
-      if use_numpy:
+      if draw is not None and (name in draw.values or name in draw.nulls):
+        import numpy as np
+
+        values = sampler.sample_coupled(np, rng, n, similarity,
+                                        draw.values.get(name),
+                                        draw.nulls.get(name),
+                                        draw.spikes.get(name))
+      elif use_numpy:
         values = sampler.sample_numpy(rng, n, similarity)
       else:
         values = sampler.sample_python(rng, n, similarity)
       if name in self._numeric_domains:
         values = self._scrub_numeric_collisions(name, sampler, rng, values,
                                                 similarity, use_numpy)
+      if use_numpy and name in self._soft_ties:
+        values = _value_floor.soften(rng, sampler, values,
+                                     self._soft_ties[name])
       out[name] = values
+    if draw is not None and self._row_plan is not None:
+      # The columns that are a function of others, computed from what was
+      # just drawn (ADR 0048).
+      self._row_plan.derive(out, draw, self._samplers, rng)
     out.update(self._draw_fk_columns(n, rng, use_numpy))
     return out
 
@@ -893,9 +1051,14 @@ class B1RagEngine(GenerationEngine):
       )
     return values
 
-  def _sample_free_text(self, n: int, cfg: GenerationConfig,
-                        similarity: float) -> dict[str, list]:
-    """Sample free-text columns from their bounded LLM pools (w/ repl)."""
+  def _sample_free_text(self,
+                        n: int,
+                        cfg: GenerationConfig,
+                        similarity: float,
+                        draw: RowDraw | None = None) -> dict[str, list]:
+    """Sample free-text columns from their bounded LLM pools (w/ repl).
+        With a row `draw` (ADR 0048), a column whose NULLs the plan decides
+        is NULL where the plan says, with the rest of its group."""
     del similarity  # Unused: pool, routed and expansion draws ignore it.
     assert self._samplers is not None
     out: dict[str, list] = {}
@@ -913,15 +1076,17 @@ class B1RagEngine(GenerationEngine):
       # cause): one uniform draw decides null → empty → value, so the
       # two sparsity modes never double-count.
       empty_frac = prof.empty_fraction
+      # The plan's NULL decision for this column, when it has one.
+      forced = None
+      if draw is not None and name in draw.nulls:
+        forced = draw.nulls[name] < null_frac
       if name in self._routed:
         # ADR 0028 Tier P/B: sample the clause's value space
         # directly — format-exact, unbounded (the pool cap can
         # never truncate a PK again), source-rejecting.
         draw_routed = self._routed_draw(name, rng)
-        out[name] = [
-            self._sparsity_or(rng, null_frac, empty_frac, draw_routed)
-            for _ in range(n)
-        ]
+        out[name] = self._sparse_column(rng, n, null_frac, empty_frac,
+                                        draw_routed, forced)
         continue
       if prof.identifier_shape is not None:
         # Format-preserving per-row generation — a bounded pool
@@ -929,10 +1094,8 @@ class B1RagEngine(GenerationEngine):
         # distinctness (2026-07-17 E2E: ID_COL 30 distinct / 1000).
         draw_one = self._identifier_draw(prof, rng)
         draw_one = self._with_head_values(rng, prof.head_values, draw_one)
-        out[name] = [
-            self._sparsity_or(rng, null_frac, empty_frac, draw_one)
-            for _ in range(n)
-        ]
+        out[name] = self._sparse_column(rng, n, null_frac, empty_frac, draw_one,
+                                        forced)
         continue
       pool = self._free_text_pools.get(name) or list(prof.text_examples)
       expand = self._draws_from_expansion(prof)
@@ -968,10 +1131,30 @@ class B1RagEngine(GenerationEngine):
         return v
 
       value = self._with_head_values(rng, prof.head_values, _value)
-      out[name] = [
+      out[name] = self._sparse_column(rng, n, null_frac, empty_frac, value,
+                                      forced)
+    return out
+
+  def _sparse_column(  # pylint: disable=too-many-positional-arguments
+      self,
+      rng: random.Random,
+      n: int,
+      null_frac: float,
+      empty_frac: float,
+      value: Callable[[], object],
+      forced=None) -> list:
+    """`n` draws of `_sparsity_or`. With `forced` (ADR 0048) the NULL rows
+        are the ones it marks, decided with the rest of the column's group,
+        and the empties keep their share of all rows."""
+    if forced is None:
+      return [
           self._sparsity_or(rng, null_frac, empty_frac, value) for _ in range(n)
       ]
-    return out
+    kept = empty_frac / (1.0 - null_frac) if null_frac < 1.0 else 0.0
+    return [
+        None if forced[i] else self._sparsity_or(rng, 0.0, kept, value)
+        for i in range(n)
+    ]
 
   def _draws_from_expansion(self, prof: ColumnProfile) -> bool:
     """One truth for "this column's tail draws come from shape-mix
