@@ -77,7 +77,7 @@ from sdfb_core.engines.b1_rag.profile import (
 if TYPE_CHECKING:  # pragma: no cover - typing only
   from sdfb_core.engines.b1_rag._fidelity import ColumnSampler
 
-VALUE, NULL, SPIKE, LAG, REST = "value:", "null:", "spike:", "lag:", "rest:"
+VALUE, NULL, SPIKE = "value:", "null:", "spike:"
 # Reordering one column changes what the others are measured against.
 _ORDER_SWEEPS = 2
 # TIME has no date: it is neither a base nor a target of a rule on instants.
@@ -144,16 +144,15 @@ class RowPlan:
         """
     import numpy as np
 
-    for relation in self.relations:
-      target = relation.target
-      if target not in columns or any(
-          s not in columns for s in relation.sources):
-        continue
-      _DERIVE[relation.kind](np, relation, columns, draw, samplers, rng)
+    from sdfb_core.engines.joint import derive
+
+    derive.apply(self.relations, columns, draw.parts,
+                 _SamplerCells(np, samplers), rng)
 
   def summary(self) -> dict[str, Any]:
     """Counts for the `row_structure_plan` milestone, and the derived
         columns by name: no value."""
+    from sdfb_core.engines.joint import derive
     from sdfb_core.engines.joint import relations as rules
 
     return {
@@ -175,14 +174,8 @@ class RowPlan:
             self.accepted_proposals,
         **rules.summary(self.relations),
         "derived":
-            ",".join(_named(r) for r in self.relations),
+            ",".join(derive.named(r) for r in self.relations),
     }
-
-
-def _named(relation: Any) -> str:
-  """A relation in a log line: `target<-kind(source+source)`."""
-  sources = "+".join(relation.sources)
-  return f"{relation.target}<-{relation.kind}({sources})"
 
 
 # --------------------------------------------------------------------------
@@ -253,70 +246,18 @@ def _cell(sampler: ColumnSampler, number: float) -> Any:
   return float(number)
 
 
-# --------------------------------------------------------------------------
-# applying a relation to a batch
-# --------------------------------------------------------------------------
-def _overwrite(np, sampler: ColumnSampler, cells: list, numbers) -> None:
-  """Put `numbers` into `cells` wherever both have something."""
-  for i in np.flatnonzero(~np.isnan(numbers)).tolist():
-    if cells[i] is not None:
-      cells[i] = _cell(sampler, float(numbers[i]))
+class _SamplerCells:
+  """This engine's columns on a number line, for `joint.derive`."""
 
+  def __init__(self, np, samplers: Mapping[str, ColumnSampler]) -> None:
+    self._np = np
+    self._samplers = samplers
 
-def _derive_lag(np, relation, columns, draw, samplers, rng) -> None:
-  from sdfb_core.engines.joint.relations import draw_from
+  def axis(self, name: str, cells: Sequence[Any]):
+    return _axis(self._np, self._samplers[name], cells)
 
-  del rng
-  base = _axis(np, samplers[relation.base], columns[relation.base])
-  gap = draw_from(relation.gaps, draw.parts[relation.target])
-  _overwrite(np, samplers[relation.target], columns[relation.target],
-             base + gap)
-
-
-def _derive_sum(np, relation, columns, draw, samplers, rng) -> None:
-  from sdfb_core.engines.joint.relations import step_from
-
-  del rng
-  total = step_from(relation.rests, draw.parts[relation.target])
-  for name, sign in relation.parts:
-    # A part that is NULL adds nothing, as it did when the rule was read.
-    total = total + sign * np.nan_to_num(
-        _axis(np, samplers[name], columns[name]), nan=0.0)
-  _overwrite(np, samplers[relation.target], columns[relation.target], total)
-
-
-def _derive_calendar_part(np, relation, columns, draw, samplers, rng) -> None:
-  from sdfb_core.engines.joint.relations import calendar_part
-
-  del draw, rng
-  base = _axis(np, samplers[relation.base], columns[relation.base])
-  _overwrite(np, samplers[relation.target], columns[relation.target],
-             calendar_part(base, relation.part))
-
-
-def _derive_determines(np, relation, columns, draw, samplers, rng) -> None:
-  del draw, samplers
-  cells, bases = columns[relation.target], columns[relation.base]
-  uniforms = rng.random(len(cells))
-  for i, key in enumerate(bases):
-    if key is None or cells[i] is None:
-      continue
-    row = relation.table.get(key)
-    if row is None:
-      continue
-    values, upper = row
-    pick = min(
-        int(np.searchsorted(upper, uniforms[i], side="right")),
-        len(values) - 1)
-    cells[i] = values[pick]
-
-
-_DERIVE = {
-    "lag": _derive_lag,
-    "sum": _derive_sum,
-    "calendar_part": _derive_calendar_part,
-    "determines": _derive_determines,
-}
+  def cell(self, name: str, number: float) -> Any:
+    return _cell(self._samplers[name], number)
 
 
 # --------------------------------------------------------------------------
@@ -439,27 +380,16 @@ def _column_latents(np, reference_rows, samplers, skip) -> _Latents:
   return out
 
 
-def _part_latents(np, latents: _Latents, found: Sequence[Any]) -> None:
+def _part_latents(latents: _Latents, found: Sequence[Any]) -> None:
   """The latent of what a derived column still draws: a gap, a rest. It
     moves with the other columns as the column itself did (a long trip has
     a long gap)."""
-  from sdfb_core.engines.joint import rank_scores
-  from sdfb_core.engines.joint import relations as rules
+  from sdfb_core.engines.joint import derive
 
-  by_name = {view.name: view for view in latents.views}
-  for relation in found:
-    if isinstance(relation, rules.Lag):
-      part = by_name[relation.target].axis - by_name[relation.base].axis
-      latent = f"{LAG}{relation.target}"
-    elif isinstance(relation, rules.SumOfParts):
-      part = by_name[relation.target].axis - sum(
-          sign * np.nan_to_num(by_name[name].axis, nan=0.0)
-          for name, sign in relation.parts)
-      latent = f"{REST}{relation.target}"
-    else:
-      continue
-    latents.scores[latent] = rank_scores(part)
-    latents.part[relation.target] = latent
+  parts = derive.part_scores(found, latents.views)
+  for target, (latent, scores) in parts.items():
+    latents.scores[latent] = scores
+    latents.part[target] = latent
 
 
 def relation_columns(
@@ -514,7 +444,7 @@ def build_row_plan(
   found = tuple(
       r for r in rules.merged(rules.discover(latents.views), verified)
       if r.target not in drawn_only)
-  _part_latents(np, latents, found)
+  _part_latents(latents, found)
   if len(latents.scores
         ) < 2:  # noqa: PLR2004 - one latent has nothing to move with
     return None

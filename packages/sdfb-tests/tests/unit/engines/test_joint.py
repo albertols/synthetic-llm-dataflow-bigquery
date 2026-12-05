@@ -29,6 +29,8 @@ What is pinned:
     total finds its parts, a flat fee among them, and the amount it has no
     column for; a looked-up column must be a function, not a tendency; two
     columns that fix each other keep one direction
+  - derive: a drawn batch obeys its rules through any engine's cells, and a
+    row keeps its own NULLs
 """
 
 from __future__ import annotations
@@ -45,7 +47,7 @@ from sdfb_core.engines.joint import (
     rank_scores,
     state_scores,
 )
-from sdfb_core.engines.joint import propose
+from sdfb_core.engines.joint import derive, propose
 from sdfb_core.engines.joint import relations as rules
 
 N = 6_000
@@ -345,6 +347,64 @@ def test_relations_come_out_sources_first():
   if month_rule.base == "closed":
     assert by_target.index("closed") < by_target.index("month")
   assert rules.summary(found)["relations_lag"] == 1
+
+
+# ---------------------------------------------------------------------------
+# derive: a drawn batch made to obey the rules, whatever the engine
+# ---------------------------------------------------------------------------
+class _PlainCells:
+  """The simplest engine there is: every cell is a float or None."""
+
+  def axis(self, name, cells):
+    del name
+    return np.asarray([np.nan if c is None else float(c) for c in cells])
+
+  def cell(self, name, number):
+    return round(number) if name == "month" else number
+
+
+def test_a_batch_is_made_to_obey_its_rules_and_keeps_its_own_nulls():
+  rng = np.random.default_rng(13)
+  opened, closed = _instants(rng)
+  views = [
+      rules.Column("opened", rules.INSTANT, axis=opened),
+      rules.Column("closed", rules.INSTANT, axis=closed),
+      rules.Column(
+          "month",
+          rules.NUMBER,
+          axis=rules.calendar_part(opened, "month"),
+          integral=True),
+  ]
+  found = rules.discover(views)
+  assert sorted(derive.named(r) for r in found) == [
+      "closed<-lag(opened)", "month<-calendar_part(opened)"
+  ]
+  # What a lag still draws has a latent, named for its target; a calendar
+  # part draws nothing.
+  parts = derive.part_scores(found, views)
+  assert list(parts) == ["closed"]
+  latent, scores = parts["closed"]
+  assert latent == "lag:closed" and scores.shape == opened.shape
+  assert _rank_correlation(scores, closed - opened) > 0.999
+  # A batch drawn column by column: every rule broken somewhere.
+  n = 500
+  columns = {
+      "opened": rng.choice(opened, size=n).tolist(),
+      "closed": rng.choice(closed, size=n).tolist(),
+      "month": [0.0] * n,
+  }
+  columns["closed"][0] = None  # the column's own NULL
+  columns["opened"][1] = None  # a source that is NULL
+  kept = columns["closed"][1]
+  derive.apply(found, columns, {"closed": rng.random(n)}, _PlainCells(), rng)
+  assert columns["closed"][0] is None and columns["closed"][1] == kept
+  rows = range(2, n)
+  assert all(columns["closed"][i] >= columns["opened"][i] for i in rows)
+  months = rules.calendar_part(np.asarray(columns["opened"][2:]), "month")
+  assert [columns["month"][i] for i in rows] == months.tolist()
+  assert columns["month"][1] == 0.0
+  # A relation whose columns the batch does not hold is left alone.
+  derive.apply(found, {"closed": [1.0]}, {}, _PlainCells(), rng)
 
 
 # ---------------------------------------------------------------------------

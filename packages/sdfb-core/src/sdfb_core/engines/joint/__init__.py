@@ -23,7 +23,8 @@ sample and both independent of how a column's own values are drawn:
               stay the engine's, the uniforms that feed them are drawn
               together (`coupling.fit`, `Coupling.uniforms`)
   relations   rules a row obeys exactly: a column computed from others
-              instead of drawn (`relations`)
+              instead of drawn (`relations`), and how a drawn batch is made
+              to obey them (`derive`)
 
 and the order a column with none is cut in, so that a latent can carry what
 it moves with (`scaling.nominal_order`).
