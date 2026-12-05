@@ -206,17 +206,18 @@ class B3DiffusionEngine(GenerationEngine):
     log_milestone("fanout_bound", **fields)
 
   def _outside_by_role(self, ctx: GenerationContext) -> dict[str, str]:
-    """Columns the model never holds, whatever their values look like."""
-    outside: dict[str, str] = {}
+    """Columns the model never holds, whatever their values look like.
+        A column with several roles is named by the mechanism that writes
+        it last: the fan-out, then an FK tuple, then a candidate key."""
     keys = set(ctx.pk_columns) | set(ctx.identity_columns) | set(
         ctx.table_schema.primary_keys or ())
+    outside: dict[str, str] = dict.fromkeys(sorted(keys), OUTSIDE_KEY)
     for encoder in self._candidate_keys:
       outside.update(dict.fromkeys(encoder.cols, OUTSIDE_CANDIDATE_KEY))
     for pool in self._fk_key_pools:
       outside.update(dict.fromkeys(pool.cols, OUTSIDE_FOREIGN_KEY))
     if self._fanout is not None:
       outside.update(dict.fromkeys(self._fanout.columns, OUTSIDE_FANOUT))
-    outside.update(dict.fromkeys(keys, OUTSIDE_KEY))
     for column in ctx.table_schema.columns:
       profile = self._profiles[column.name]
       if column.name in outside:

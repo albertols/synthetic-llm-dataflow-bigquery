@@ -1,0 +1,355 @@
+#  Copyright 2026 The synthetic-llm-dataflow-bigquery Authors
+#
+#  Licensed under the Apache License, Version 2.0 (the "License");
+#  you may not use this file except in compliance with the License.
+#  You may obtain a copy of the License at
+#
+#      https://www.apache.org/licenses/LICENSE-2.0
+#
+#  Unless required by applicable law or agreed to in writing, software
+#  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#  See the License for the specific language governing permissions and
+#  limitations under the License.
+"""`b3_diffusion`'s encoding: a row to a vector and back (ADR 0052).
+
+NumPy only, so these run in the default selection. Every row here is
+invented.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
+
+import numpy as np
+import pytest
+from sdfb_core.codegen import derive_record_model
+from sdfb_core.contracts import TableSchema
+from sdfb_core.engines.b2_library.fidelity import profile_table
+from sdfb_core.engines.b3_diffusion import encoding
+
+_ROWS = 600
+_T0 = datetime(2026, 3, 1, 8, 0, tzinfo=UTC)
+_COLUMNS = [
+    ("amount", "FLOAT64", "REQUIRED", {}),
+    ("units", "INT64", "REQUIRED", {}),
+    ("price", "NUMERIC", "NULLABLE", {
+        "precision": 9,
+        "scale": 2
+    }),
+    ("rate", "NUMERIC", "REQUIRED", {}),
+    ("tier", "STRING", "REQUIRED", {
+        "max_length": 8
+    }),
+    ("region", "STRING", "NULLABLE", {}),
+    ("active", "BOOL", "REQUIRED", {}),
+    ("opened_on", "DATE", "REQUIRED", {}),
+    ("seen_at", "TIMESTAMP", "NULLABLE", {}),
+]
+
+
+def _schema(columns=tuple(_COLUMNS)) -> TableSchema:
+  return TableSchema.model_validate({
+      "table_info": {
+          "table_id": "p.d.invented"
+      },
+      "schema": [{
+          "name": name,
+          "type": bq_type,
+          "mode": mode,
+          **extra
+      } for name, bq_type, mode, extra in columns],
+  })
+
+
+def _rows(n: int = _ROWS) -> list[dict]:
+  rng = np.random.default_rng(5)
+  tiers = ["bronze", "silver", "gold"]
+  out = []
+  for i in range(n):
+    out.append({
+        "amount":
+            float(rng.gamma(2.0, 40.0)),
+        "units":
+            int(rng.integers(1, 6)),
+        "price":
+            None if i % 4 == 0 else Decimal(f"{rng.uniform(5, 900):.2f}"),
+        "rate":
+            Decimal(f"{rng.uniform(0, 1):.4f}"),
+        "tier":
+            tiers[int(rng.choice(3, p=[0.6, 0.3, 0.1]))],
+        "region":
+            None if i % 5 == 0 else f"R{int(rng.integers(0, 40)):02d}",
+        "active":
+            bool(rng.random() < 0.7),
+        "opened_on":
+            date(2025, 1, 1) + timedelta(days=int(rng.integers(0, 400))),
+        "seen_at": (None if i % 3 == 0 else _T0 +
+                    timedelta(seconds=int(rng.integers(0, 86_400 * 30)))),
+    })
+  return out
+
+
+def _encoder(rows, schema=None, *, max_categories=32, max_width=512):
+  schema = schema or _schema()
+  profiles = profile_table(schema, rows)
+  return encoding.fit_encoder(
+      schema.columns,
+      profiles,
+      rows,
+      max_categories=max_categories,
+      max_width=max_width)
+
+
+def test_a_row_survives_the_round_trip():
+  """Encoding the sample and decoding it gives the sample back: every
+    category, every NULL, every tied number and instant exactly, and a
+    number seen once as itself."""
+  rows = _rows()
+  # A slot for each of the 40 regions: none shares one.
+  encoder = _encoder(rows, max_categories=64)
+  assert not encoder.left_out and not encoder.not_encoded
+  matrix = encoder.encode(rows, np.random.default_rng(1))
+  assert matrix.shape == (len(rows), encoder.width)
+  assert matrix.dtype == np.float32
+  back = encoder.decode(matrix, np.random.default_rng(2))
+  for name in ("units", "price", "rate", "tier", "region", "active",
+               "opened_on", "seen_at"):
+    assert back[name] == [row[name] for row in rows], name
+  assert back["amount"] == pytest.approx([row["amount"] for row in rows])
+
+
+def test_encoding_is_reproducible_and_scores_are_standard_normal():
+  rows = _rows()
+  encoder = _encoder(rows)
+  first = encoder.encode(rows, np.random.default_rng(1))
+  again = encoder.encode(rows, np.random.default_rng(1))
+  assert np.array_equal(first, again)
+  # `units` has five values and every row ties: its scores still fill the
+  # normal, which is what the diffusion model is fitted on.
+  start = sum(c.width for c in encoder.codecs[:encoder.names.index("units")])
+  scores = first[:, start]
+  assert abs(float(scores.mean())) < 0.1
+  assert 0.9 < float(scores.std()) < 1.1
+  assert len(np.unique(scores)) > len(rows) // 2
+
+
+def test_null_flags_only_where_the_sample_has_nulls():
+  """One flag per column that holds NULLs. A REQUIRED column has none, and
+    neither has a NULLABLE one the sample never left empty: they cannot
+    come back NULL whatever the model returns."""
+  rows = _rows()
+  encoder = _encoder(rows)
+  flags = {codec.name: codec.null_flag for codec in encoder.codecs}
+  assert flags == {
+      "amount": False,
+      "units": False,
+      "price": True,
+      "rate": False,
+      "tier": False,
+      "region": True,
+      "active": False,
+      "opened_on": False,
+      "seen_at": True,
+  }
+  noise = np.random.default_rng(3).standard_normal(
+      (2000, encoder.width)).astype("float32")
+  decoded = encoder.decode(noise, np.random.default_rng(4))
+  for name, flagged in flags.items():
+    holds_null = any(v is None for v in decoded[name])
+    assert holds_null == flagged, name
+
+
+def test_null_rate_is_what_the_flag_says():
+  rows = _rows()
+  encoder = _encoder(rows)
+  matrix = encoder.encode(rows, np.random.default_rng(1))
+  back = encoder.decode(matrix, np.random.default_rng(2))
+  for name in ("price", "region", "seen_at"):
+    expected = sum(row[name] is None for row in rows)
+    assert sum(v is None for v in back[name]) == expected, name
+
+
+def test_any_vector_decodes_to_type_range_and_scale():
+  """Whatever the model returns, the decoded values are the column's own:
+    its Python type, inside the observed range, at the declared scale, one
+    of the observed categories. Every decoded row passes the record
+    model."""
+  rows = _rows()
+  schema = _schema()
+  encoder = _encoder(rows, schema)
+  rng = np.random.default_rng(9)
+  # Far wider than anything a fitted model returns.
+  wild = (rng.standard_normal((3000, encoder.width)) * 4.0).astype("float32")
+  decoded = encoder.decode(wild, np.random.default_rng(10))
+
+  def seen(name):
+    return [row[name] for row in rows if row[name] is not None]
+
+  for name, kind in (("amount", float), ("units", int), ("price", Decimal),
+                     ("rate", Decimal), ("opened_on", date), ("seen_at",
+                                                              datetime)):
+    values = [v for v in decoded[name] if v is not None]
+    # The exact type: a datetime is a date, a bool an int.
+    assert {type(v) for v in values} == {kind}, name
+    assert min(seen(name)) <= min(values), name
+    assert max(values) <= max(seen(name)), name
+  assert all(v.as_tuple().exponent == -2 for v in decoded["price"] if v)
+  # No declared scale: the most decimals the sample shows.
+  assert all(-v.as_tuple().exponent <= 4 for v in decoded["rate"])
+  assert set(decoded["tier"]) <= {"bronze", "silver", "gold"}
+  assert set(decoded["active"]) <= {True, False}
+  assert {v for v in decoded["region"] if v is not None} <= set(seen("region"))
+  assert all(v.tzinfo is not None for v in decoded["seen_at"] if v)
+  # Whole seconds in the sample, whole seconds out.
+  assert all(v.microsecond == 0 for v in decoded["seen_at"] if v)
+
+  record = derive_record_model(schema)
+  for i in range(len(wild)):
+    record.model_validate({name: values[i] for name, values in decoded.items()})
+
+
+def test_a_number_seen_once_decodes_between_its_neighbours():
+  """Away from a sample value's own score the decoder interpolates: a
+    new value, between two the sample holds, never a third row's."""
+  rows = [{"x": float(v)} for v in (10.0, 20.0, 40.0, 80.0)]
+  schema = _schema([("x", "FLOAT64", "REQUIRED", {})])
+  encoder = _encoder(rows, schema)
+  codec = encoder.codecs[0]
+  scores = codec.scores(
+      np.asarray([10.0, 20.0, 40.0, 80.0]), np.random.default_rng(0))
+  assert codec.values(scores) == pytest.approx([10.0, 20.0, 40.0, 80.0])
+  between = codec.values((scores[:-1] + scores[1:]) / 2.0)
+  for value, (low, high) in zip(
+      between, [(10.0, 20.0), (20.0, 40.0), (40.0, 80.0)], strict=True):
+    assert low < value < high
+  assert codec.values(np.asarray([-6.0, 6.0])) == [10.0, 80.0]
+
+
+def test_a_repeated_value_is_never_interpolated_towards():
+  """Price points, flags stored as numbers, placeholder dates: a value the
+    sample repeats comes back as it is or not at all."""
+  rows = [{"x": float(v)} for v in [0.0] * 50 + [9.99] * 30 + [19.99] * 20]
+  schema = _schema([("x", "FLOAT64", "REQUIRED", {})])
+  encoder = _encoder(rows, schema)
+  scores = np.linspace(-5.0, 5.0, 4001)
+  values = encoder.codecs[0].values(scores)
+  assert set(values) == {0.0, 9.99, 19.99}
+  shares = {v: values.count(v) / len(values) for v in set(values)}
+  # Evenly spaced scores are not evenly spaced uniforms; the order is kept.
+  assert values == sorted(values)
+  assert shares[0.0] > shares[19.99]
+
+
+def test_placeholder_dates_come_back_verbatim_or_not_at_all():
+  far = date(9999, 12, 31)
+  rows = [{"d": date(2026, 1, 1) + timedelta(days=i)} for i in range(60)]
+  # Fewer than 21 distinct values would make the column a category.
+  rows += [{"d": far}]
+  schema = _schema([("d", "DATE", "REQUIRED", {})])
+  encoder = _encoder(rows, schema)
+  assert encoder.codecs[0].kind == "instant"
+  values = encoder.codecs[0].values(np.linspace(-6.0, 6.0, 5001))
+  assert far in values
+  assert all(v == far or v <= date(2026, 3, 1) for v in values)
+
+
+def test_more_values_than_slots_share_the_last_slot():
+  """Above `max_categories` the most frequent values keep a slot each; the
+    rest share one and come back in their own proportions."""
+  rng = np.random.default_rng(11)
+  shares = np.asarray([30.0] * 3 + [1.0] * 9)
+  codes = rng.choice(12, size=6000, p=shares / shares.sum())
+  rows = [{"code": f"C{int(c):02d}"} for c in codes]
+  schema = _schema([("code", "STRING", "REQUIRED", {})])
+  encoder = _encoder(rows, schema, max_categories=4)
+  codec = encoder.codecs[0]
+  assert codec.slots == 4 and codec.width == 4
+  assert set(codec.values) == {"C00", "C01", "C02"}
+  assert set(codec.rest) == {f"C{i:02d}" for i in range(3, 12)}
+  matrix = encoder.encode(rows, np.random.default_rng(1))
+  back = encoder.decode(matrix, np.random.default_rng(2))["code"]
+  # A frequent value is itself; a rare one is one of the rare ones.
+  for value, row in zip(back, rows, strict=True):
+    if row["code"] in codec.values:
+      assert value == row["code"]
+    else:
+      assert value in codec.rest
+  rare = [v for v in back if v in codec.rest]
+  counts = np.asarray([rare.count(v) for v in codec.rest]) / len(rare)
+  assert counts.max() < 2.5 * counts.min()
+
+
+def test_the_width_cap_leaves_columns_out_in_schema_order():
+  rows = _rows()
+  schema = _schema()
+  full = _encoder(rows, schema)
+  widths = {codec.name: codec.width for codec in full.codecs}
+  # `region` is the widest: 32 slots and a NULL flag. A cap that holds every
+  # other column, with room to spare, still has none for it.
+  assert widths["region"] == 33
+  capped = _encoder(rows, schema, max_width=full.width - widths["region"] + 5)
+  assert capped.left_out == ("region",)
+  assert capped.width == full.width - widths["region"]
+  assert "region" not in capped.names
+  # A narrower column after the one left out still gets in.
+  assert capped.names[-1] == "seen_at"
+  # Three features: `price` needs two after the first two columns took
+  # theirs, and `rate`, one feature, takes the last.
+  tiny = _encoder(rows, schema, max_width=3)
+  assert tiny.names == ("amount", "units", "rate")
+  assert set(tiny.left_out) == set(widths) - {"amount", "units", "rate"}
+
+
+def test_bounds_and_layout_describe_the_vector():
+  rows = _rows()
+  encoder = _encoder(rows)
+  low, high = encoder.bounds()
+  assert low.shape == high.shape == (encoder.width,)
+  assert np.array_equal(low, -high)
+  matrix = encoder.encode(rows, np.random.default_rng(1))
+  assert np.all(matrix >= low) and np.all(matrix <= high)
+  layout = encoder.layout()
+  assert [entry["column"] for entry in layout] == list(encoder.names)
+  assert sum(entry["features"] for entry in layout) == encoder.width
+  kinds = {entry["column"]: entry["kind"] for entry in layout}
+  assert kinds["amount"] == "number" and kinds["tier"] == "category"
+  assert kinds["opened_on"] == "instant" and kinds["seen_at"] == "instant"
+
+
+def test_nested_columns_are_not_encoded():
+  schema = TableSchema.model_validate({
+      "table_info": {
+          "table_id": "p.d.nested"
+      },
+      "schema": [{
+          "name": "n",
+          "type": "INT64",
+          "mode": "REQUIRED"
+      }, {
+          "name": "tags",
+          "type": "STRING",
+          "mode": "REPEATED"
+      }, {
+          "name": "address",
+          "type": "RECORD",
+          "mode": "NULLABLE",
+          "fields": [{
+              "name": "city",
+              "type": "STRING"
+          }]
+      }],
+  })
+  rows = [{
+      "n": i,
+      "tags": ["a", "b"][:i % 3],
+      "address": {
+          "city": f"city {i % 4}"
+      }
+  } for i in range(30)]
+  profiles = profile_table(schema, rows)
+  by_name = {c.name: c for c in schema.columns}
+  assert encoding.supported(by_name["n"], profiles["n"])
+  assert not encoding.supported(by_name["tags"], profiles["tags"])
+  assert not encoding.supported(by_name["address"], profiles["address"])

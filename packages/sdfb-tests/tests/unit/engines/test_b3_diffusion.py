@@ -1,0 +1,659 @@
+#  Copyright 2026 The synthetic-llm-dataflow-bigquery Authors
+#
+#  Licensed under the Apache License, Version 2.0 (the "License");
+#  you may not use this file except in compliance with the License.
+#  You may obtain a copy of the License at
+#
+#      https://www.apache.org/licenses/LICENSE-2.0
+#
+#  Unless required by applicable law or agreed to in writing, software
+#  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#  See the License for the specific language governing permissions and
+#  limitations under the License.
+"""`B3DiffusionEngine`, fitted for real (ADR 0052).
+
+Every test here fits the diffusion model, so the module carries the opt-in
+`torch` marker and is skipped by the default selection (CI has no PyTorch):
+
+    uv sync --frozen --all-packages --group dev --extra embedding
+    uv run pytest -m torch -q
+
+The table is invented, with dependence planted in it: `tax` follows
+`amount`, `spend` follows `tier`, `closed_on` never precedes `opened_on`.
+An engine that draws each column on its own (`b2_library`'s empirical
+backend, used here as the yardstick) keeps every marginal and none of that.
+"""
+
+# Test module: pytest fixtures and white-box access are intentional.
+# pylint: disable=redefined-outer-name,protected-access
+
+from __future__ import annotations
+
+import pickle
+from datetime import date, timedelta
+from decimal import Decimal
+
+import numpy as np
+import pytest
+from sdfb_core.codegen import derive_record_model
+from sdfb_core.config.model import GeneratorConfig
+from sdfb_core.contracts import TableSchema
+from sdfb_core.engines import GenerationConfig, GenerationContext
+from sdfb_core.engines.b2_library import B2LibraryEngine
+from sdfb_core.engines.b3_diffusion import B3DiffusionEngine
+from sdfb_core.engines.b3_diffusion import engine as b3_engine
+from sdfb_core.engines.b3_diffusion import fit
+from sdfb_core.engines.generation_plan import clear_generation_plan_log
+from sdfb_tests.fakes import FakeModelClient
+
+pytestmark = pytest.mark.torch
+
+_ROWS = 3000
+_DRAWN = 4000
+_TIER_SPEND = {"bronze": 100.0, "silver": 400.0, "gold": 900.0}
+# Half the default width: fits in a few seconds on a laptop CPU, and holds
+# the seven columns as well as the default does (measured 2026-12-05).
+_SETTINGS = {
+    "fit_steps": 2500,
+    "batch_rows": 512,
+    "hidden_width": 256,
+    "layers": 3,
+    "max_encoded_width": 128,
+}
+
+
+def _config(**overrides) -> GeneratorConfig:
+  return GeneratorConfig.model_validate(
+      {"diffusion": {
+          **_SETTINGS,
+          **overrides
+      }})
+
+
+def _schema(tier_max_length: int = 16) -> TableSchema:
+  return TableSchema.model_validate({
+      "table_info": {
+          "table_id": "p.d.invented_orders"
+      },
+      "primary_keys": ["order_id"],
+      "schema": [
+          {
+              "name": "order_id",
+              "type": "INT64",
+              "mode": "REQUIRED"
+          },
+          {
+              "name": "amount",
+              "type": "FLOAT64",
+              "mode": "REQUIRED"
+          },
+          {
+              "name": "tax",
+              "type": "NUMERIC",
+              "mode": "REQUIRED",
+              "precision": 12,
+              "scale": 2
+          },
+          {
+              "name": "tier",
+              "type": "STRING",
+              "mode": "REQUIRED",
+              "max_length": tier_max_length
+          },
+          {
+              "name": "spend",
+              "type": "FLOAT64",
+              "mode": "REQUIRED"
+          },
+          {
+              "name": "discount",
+              "type": "FLOAT64",
+              "mode": "NULLABLE"
+          },
+          {
+              "name": "opened_on",
+              "type": "DATE",
+              "mode": "REQUIRED"
+          },
+          {
+              "name": "closed_on",
+              "type": "DATE",
+              "mode": "NULLABLE"
+          },
+          {
+              "name": "source",
+              "type": "STRING",
+              "mode": "REQUIRED"
+          },
+      ],
+  })
+
+
+def _rows(n: int = _ROWS) -> list[dict]:
+  rng = np.random.default_rng(20261205)
+  tiers = list(_TIER_SPEND)
+  out = []
+  for i in range(n):
+    amount = float(rng.gamma(2.0, 50.0))
+    tier = tiers[int(rng.choice(3, p=[0.6, 0.3, 0.1]))]
+    opened = date(2025, 1, 1) + timedelta(days=int(rng.integers(0, 500)))
+    closed = (None if rng.random() < 0.25 else opened +
+              timedelta(days=int(rng.integers(0, 60))))
+    out.append({
+        "order_id": 10_000 + i,
+        "amount": amount,
+        "tax": Decimal(f"{0.2 * amount + rng.normal(0.0, 1.5):.2f}"),
+        "tier": tier,
+        "spend": float(_TIER_SPEND[tier] + rng.normal(0.0, 40.0)),
+        "discount": None if rng.random() < 0.3 else float(rng.uniform(0, 0.5)),
+        "opened_on": opened,
+        "closed_on": closed,
+        "source": "import",
+    })
+  return out
+
+
+def _ctx(rows, schema=None, config=None, **kwargs) -> GenerationContext:
+  return GenerationContext(
+      table_schema=schema or _schema(),
+      reference_rows=rows,
+      reference_digest="b3-invented",
+      pipeline_run_id="b3-run",
+      generator_config=config or _config(),
+      **kwargs)
+
+
+def _client(rows) -> FakeModelClient:
+  return FakeModelClient(reference_pool=rows)
+
+
+def _dump(records) -> list[dict]:
+  return [record.model_dump() for record in records]
+
+
+def _corr(rows, a: str, b: str) -> float:
+  pairs = [(float(r[a]), float(r[b]))
+           for r in rows
+           if r[a] is not None and r[b] is not None]
+  x, y = np.asarray(pairs).T
+  return float(np.corrcoef(x, y)[0, 1])
+
+
+def _tier_gap(rows) -> float:
+  """Mean `spend` of gold rows minus that of bronze rows."""
+
+  def mean(tier):
+    return float(np.mean([r["spend"] for r in rows if r["tier"] == tier]))
+
+  return mean("gold") - mean("bronze")
+
+
+@pytest.fixture(scope="module")
+def reference() -> list[dict]:
+  return _rows()
+
+
+@pytest.fixture(scope="module")
+def fitted(reference):
+  clear_generation_plan_log()
+  engine = B3DiffusionEngine()
+  engine.setup(_client(reference), _ctx(reference))
+  return engine
+
+
+@pytest.fixture(scope="module")
+def drawn(fitted) -> list[dict]:
+  return _dump(fitted.generate_batch(_DRAWN, GenerationConfig(seed=7)))
+
+
+@pytest.fixture(scope="module")
+def independent(reference) -> list[dict]:
+  """The same table through per-column sampling: the yardstick."""
+  engine = B2LibraryEngine(use_sdgx=False)
+  engine.setup(_client(reference), _ctx(reference))
+  return _dump(engine.generate_batch(_DRAWN, GenerationConfig(seed=7)))
+
+
+def test_the_columns_are_split_between_the_model_and_b2s_samplers(fitted):
+  assert fitted.modelled_columns == ("amount", "tax", "tier", "spend",
+                                     "discount", "opened_on", "closed_on")
+  assert fitted.outside_columns == {
+      "order_id": b3_engine.OUTSIDE_KEY,
+      "source": b3_engine.OUTSIDE_CONSTANT,
+  }
+  assert fitted._model.device == "cpu"
+  assert fitted._model.steps == _SETTINGS["fit_steps"]
+  assert fitted._model.stopped == "steps"
+
+
+def test_every_requested_row_is_yielded_and_valid(reference, drawn):
+  """Type, range and scale: what the record model and the landing table
+    ask of a row, on rows the model produced."""
+  assert len(drawn) == _DRAWN
+  record = derive_record_model(_schema())
+  for row in drawn:
+    record.model_validate(row)
+
+  def seen(name):
+    return [r[name] for r in reference if r[name] is not None]
+
+  for name, kind in (("amount", float), ("tax", Decimal), ("spend", float),
+                     ("discount", float), ("opened_on", date), ("closed_on",
+                                                                date)):
+    values = [r[name] for r in drawn if r[name] is not None]
+    # The exact type: a datetime is a date, a bool an int.
+    assert {type(v) for v in values} == {kind}, name
+    assert min(seen(name)) <= min(values), name
+    assert max(values) <= max(seen(name)), name
+  assert all(r["tax"].as_tuple().exponent == -2 for r in drawn)
+  assert {r["tier"] for r in drawn} == set(_TIER_SPEND)
+  assert {r["source"] for r in drawn} == {"import"}
+  required = ("order_id", "amount", "tax", "tier", "spend", "opened_on",
+              "source")
+  assert all(r[name] is not None for r in drawn for name in required)
+
+
+def test_the_values_are_the_models_own(reference, drawn):
+  """Not a resample of the reference: a continuous column comes back as
+    values the sample does not hold."""
+  held = {r["amount"] for r in reference}
+  fresh = sum(r["amount"] not in held for r in drawn)
+  assert fresh / len(drawn) > 0.95
+  assert len({r["amount"] for r in drawn}) > 0.95 * len(drawn)
+
+
+def test_a_planted_dependence_between_two_numbers_is_kept(
+    reference, drawn, independent):
+  truth = _corr(reference, "amount", "tax")
+  assert truth > 0.95
+  assert abs(_corr(drawn, "amount", "tax") - truth) < 0.08
+  # Drawn column by column, the same two columns are unrelated.
+  assert abs(_corr(independent, "amount", "tax")) < 0.1
+
+
+def test_a_planted_dependence_between_a_category_and_a_number_is_kept(
+    reference, drawn, independent):
+  truth = _tier_gap(reference)
+  assert 700.0 < truth < 900.0
+  assert abs(_tier_gap(drawn) - truth) < 0.12 * truth
+  assert abs(_tier_gap(independent)) < 0.1 * truth
+  shares = {
+      tier: sum(r["tier"] == tier for r in drawn) / len(drawn)
+      for tier in _TIER_SPEND
+  }
+  expected = {
+      tier: sum(r["tier"] == tier for r in reference) / len(reference)
+      for tier in _TIER_SPEND
+  }
+  for tier, share in shares.items():
+    assert abs(share - expected[tier]) < 0.06, tier
+
+
+def test_an_order_between_two_dates_is_kept(reference, drawn, independent):
+  """`closed_on` is never before `opened_on` in the sample, and at most
+    59 days after it in a range of 500. Nothing tells the model; it learns
+    the order to within a few rows in a hundred (0.05 measured), where
+    independent draws break it on more than four in ten. A rule that must
+    hold on every row is not this engine's to give."""
+
+  def broken(rows):
+    both = [r for r in rows if r["closed_on"] is not None]
+    return sum(r["closed_on"] < r["opened_on"] for r in both) / len(both)
+
+  assert broken(reference) == 0.0
+  assert broken(independent) > 0.3
+  assert broken(drawn) < 0.10
+
+
+def test_null_rates_are_preserved(reference, drawn):
+  for name in ("discount", "closed_on"):
+    expected = sum(r[name] is None for r in reference) / len(reference)
+    got = sum(r[name] is None for r in drawn) / len(drawn)
+    assert abs(got - expected) < 0.05, name
+
+
+def test_marginals_stay_close_to_the_sample(reference, drawn):
+  for name in ("amount", "spend"):
+    ref = np.sort([r[name] for r in reference])
+    got = np.sort([r[name] for r in drawn])
+    grid = np.linspace(ref[0], ref[-1], 200)
+    ks = np.max(
+        np.abs(
+            np.searchsorted(ref, grid) / len(ref) -
+            np.searchsorted(got, grid) / len(got)))
+    assert ks < 0.08, (name, ks)
+
+
+def test_the_same_seed_gives_the_same_rows(fitted, drawn):
+  again = _dump(fitted.generate_batch(_DRAWN, GenerationConfig(seed=7)))
+  assert again == drawn
+  other = _dump(fitted.generate_batch(200, GenerationConfig(seed=8)))
+  assert other != drawn[:200]
+  # A batch is a function of its seed, not of the batches before it.
+  head = _dump(fitted.generate_batch(200, GenerationConfig(seed=8)))
+  assert head == other
+
+
+def test_two_fits_of_one_sample_are_the_same_model(reference, fitted, drawn):
+  """The fit seed derives from the digest, the table, the settings and the
+    encoded layout: a second worker process fits the same model."""
+  del fitted, drawn  # two fresh, short fits: the claim is about fitting
+
+  def fit_again(**settings):
+    engine = B3DiffusionEngine()
+    engine.setup(
+        _client(reference),
+        _ctx(reference[:600], config=_config(fit_steps=150, **settings)))
+    rows = _dump(engine.generate_batch(300, GenerationConfig(seed=7)))
+    return engine._model.loss, rows
+
+  first, second = fit_again(), fit_again()
+  assert first == second
+  # Another setting is another seed, and another model.
+  assert fit_again(sample_steps=51)[1] != first[1]
+  assert fit_again(batch_rows=500)[0] != first[0]
+
+
+def test_a_fitted_engine_survives_pickling(fitted):
+  clone = pickle.loads(pickle.dumps(fitted))
+  cfg = GenerationConfig(seed=11)
+  assert _dump(clone.generate_batch(50, cfg)) == _dump(
+      fitted.generate_batch(50, cfg))
+
+
+def test_teardown_releases_the_model(reference):
+  engine = B3DiffusionEngine()
+  ctx = _ctx(reference[:200], config=_config(fit_steps=20))
+  engine.setup(_client(reference), ctx)
+  engine.setup(_client(reference), ctx)  # a no-op: fitted once
+  assert len(list(engine.generate_batch(5, GenerationConfig(seed=1)))) == 5
+  engine.teardown()
+  assert engine._model is None and not engine.modelled_columns
+  with pytest.raises(RuntimeError):
+    list(engine.generate_batch(1, GenerationConfig(seed=1)))
+
+
+def test_the_width_cap_names_what_it_leaves_out(reference, monkeypatch):
+  """Six features: `amount`, `tax`, the three of `tier`, `spend`. The
+    rest are drawn independently and the plan says which."""
+  plans: list[dict] = []
+  real = b3_engine.log_milestone
+
+  def spy(name, **fields):
+    if name == "generation_plan":
+      plans.append(fields)
+    return real(name, **fields)
+
+  monkeypatch.setattr(b3_engine, "log_milestone", spy)
+  clear_generation_plan_log()
+  engine = B3DiffusionEngine()
+  ctx = _ctx(
+      reference[:500],
+      config=_config(fit_steps=30, hidden_width=16, max_encoded_width=6))
+  engine.setup(_client(reference), ctx)
+  assert engine.modelled_columns == ("amount", "tax", "tier", "spend")
+  capped = {
+      name for name, why in engine.outside_columns.items()
+      if why == b3_engine.OUTSIDE_WIDTH
+  }
+  assert capped == {"discount", "opened_on", "closed_on"}
+  assert len(plans) == 1
+  assert plans[0]["backend"] == "diffusion"
+  assert plans[0]["width_capped"] == "closed_on,discount,opened_on"
+  rows = _dump(engine.generate_batch(300, GenerationConfig(seed=3)))
+  record = derive_record_model(_schema())
+  assert len(rows) == 300
+  for row in rows:
+    record.model_validate(row)
+  assert any(r["discount"] is None for r in rows)
+
+
+def test_a_row_the_record_model_refuses_is_yielded_not_dropped(
+    reference, monkeypatch):
+  """The schema says `tier` holds four characters; the sample holds six.
+    The engine yields every row as it is, for the pipeline to dead-letter,
+    and says how many."""
+  seen: list[dict] = []
+  real = b3_engine.log_milestone
+
+  def spy(name, **fields):
+    if name == "b3_rows_invalid":
+      seen.append(fields)
+    return real(name, **fields)
+
+  monkeypatch.setattr(b3_engine, "log_milestone", spy)
+  schema = _schema(tier_max_length=4)
+  engine = B3DiffusionEngine()
+  engine.setup(
+      _client(reference),
+      _ctx(reference[:500], schema=schema, config=_config(fit_steps=30)))
+  records = list(engine.generate_batch(64, GenerationConfig(seed=5)))
+  assert len(records) == 64
+  record = derive_record_model(schema)
+  refused = 0
+  for item in records:
+    row = item.model_dump(warnings=False)
+    assert set(row) == {c.name for c in schema.columns}
+    try:
+      record.model_validate(row)
+    except ValueError:
+      refused += 1
+  # `gold` fits in four characters; `bronze` and `silver` do not.
+  assert 0 < refused < 64
+  assert seen == [{
+      "level": seen[0]["level"],
+      "engine": "b3_diffusion",
+      "table": "p.d.invented_orders",
+      "rows": refused,
+      "of": 64,
+      "first_error": seen[0]["first_error"],
+  }]
+  assert "tier" in seen[0]["first_error"]
+
+
+def test_the_wall_clock_stops_a_fit_and_the_milestone_says_so(
+    reference, monkeypatch):
+  fits: list[dict] = []
+  real = b3_engine.log_milestone
+
+  def spy(name, **fields):
+    if name == "b3_fit":
+      fits.append(fields)
+    return real(name, **fields)
+
+  monkeypatch.setattr(b3_engine, "log_milestone", spy)
+  clock = iter(range(0, 10**6, 10))
+  monkeypatch.setattr(fit.time, "monotonic", lambda: float(next(clock)))
+  engine = B3DiffusionEngine()
+  engine.setup(
+      _client(reference),
+      _ctx(reference[:500], config=_config(fit_steps=400, fit_seconds_max=45)))
+  assert len(fits) == 1
+  assert fits[0]["stopped"] == "seconds"
+  assert 0 < fits[0]["steps"] < 10 and fits[0]["planned_steps"] == 400
+  # It still generates: a short fit is a worse model, not a failure.
+  assert len(list(engine.generate_batch(5, GenerationConfig(seed=1)))) == 5
+
+
+def test_generate_for_keys_lays_the_rows_over_the_parent_keys():
+  """ADR 0036: a driven child. The driving column is the parent's key, the
+    cell completes the PK without a repeat, and the other columns are the
+    model's."""
+  schema = TableSchema.model_validate({
+      "table_info": {
+          "table_id": "p.src.invented_lines"
+      },
+      "schema": [
+          {
+              "name": "PID",
+              "type": "STRING",
+              "mode": "REQUIRED"
+          },
+          {
+              "name": "CAT",
+              "type": "STRING",
+              "mode": "REQUIRED"
+          },
+          {
+              "name": "QTY",
+              "type": "INT64",
+              "mode": "REQUIRED"
+          },
+          {
+              "name": "COST",
+              "type": "FLOAT64",
+              "mode": "REQUIRED"
+          },
+      ]
+  })
+  rng = np.random.default_rng(3)
+  rows = []
+  for i in range(900):
+    qty = int(rng.integers(1, 40))
+    rows.append({
+        "PID": f"P{i // 3:04d}",
+        "CAT": "abc"[i % 3],
+        "QTY": qty,
+        "COST": float(qty * 2.5 + rng.normal(0.0, 1.0)),
+    })
+  ctx = GenerationContext(
+      table_schema=schema,
+      reference_rows=rows,
+      reference_digest="b3-fanout",
+      pipeline_run_id="b3-run",
+      pk_columns=["PID", "CAT"],
+      generator_config=_config(fit_steps=600),
+      fanout={
+          "driving_cols": ["PID"],
+          "histogram": {
+              "1": 1,
+              "3": 1
+          },
+          "cells": {
+              "cols": ["CAT"],
+              "rows": [["a"], ["b"], ["c"]],
+              "counts": [1, 1, 1]
+          },
+          "exact_cells": True
+      },
+  )
+  engine = B3DiffusionEngine()
+  engine.setup(_client(rows), ctx)
+  assert engine.modelled_columns == ("QTY", "COST")
+  assert engine.outside_columns == {
+      "PID": b3_engine.OUTSIDE_FANOUT,
+      "CAT": b3_engine.OUTSIDE_FANOUT,
+  }
+  keys = [(f"K{i}",) for i in range(120)]
+  cfg = GenerationConfig(seed=2, batch_size=32)
+  out = _dump(engine.generate_for_keys(keys, cfg))
+  assert out and all((r["PID"],) in keys for r in out)
+  per_key: dict = {}
+  for r in out:
+    per_key.setdefault(r["PID"], []).append(r["CAT"])
+  assert all(len(v) == len(set(v)) for v in per_key.values())
+  assert {len(v) for v in per_key.values()} <= {1, 3}
+  assert all(1 <= r["QTY"] <= 39 for r in out)
+  # The model's columns keep their dependence under the keys.
+  assert _corr(out, "QTY", "COST") > 0.9
+  assert out == _dump(engine.generate_for_keys(keys, cfg))
+  with pytest.raises(RuntimeError, match="fanout"):
+    plain = B3DiffusionEngine()
+    plain.setup(
+        _client(rows),
+        ctx.model_copy(update={
+            "fanout": None,
+            "reference_digest": "b3-plain"
+        }))
+    list(plain.generate_for_keys(keys, cfg))
+
+
+def test_fk_tuples_keys_free_text_and_nested_columns_stay_outside():
+  """One table with every kind of column the model must not hold."""
+  schema = TableSchema.model_validate({
+      "table_info": {
+          "table_id": "p.src.invented_visits"
+      },
+      "primary_keys": ["visit_id"],
+      "schema": [
+          {
+              "name": "visit_id",
+              "type": "INT64",
+              "mode": "REQUIRED"
+          },
+          {
+              "name": "site_code",
+              "type": "STRING",
+              "mode": "REQUIRED"
+          },
+          {
+              "name": "badge",
+              "type": "STRING",
+              "mode": "REQUIRED"
+          },
+          {
+              "name": "note",
+              "type": "STRING",
+              "mode": "NULLABLE"
+          },
+          {
+              "name": "minutes",
+              "type": "INT64",
+              "mode": "REQUIRED"
+          },
+          {
+              "name": "kind",
+              "type": "STRING",
+              "mode": "REQUIRED"
+          },
+          {
+              "name": "tags",
+              "type": "STRING",
+              "mode": "REPEATED"
+          },
+      ],
+  })
+  rng = np.random.default_rng(8)
+  rows = [{
+      "visit_id": i,
+      "site_code": f"S{i % 6}",
+      "badge": f"BX-{int(rng.integers(0, 10**6)):06d}",
+      "note": f"an invented remark number {i} about nothing in particular",
+      "minutes": int(rng.integers(5, 240)),
+      "kind": ["walk-in", "booked"][i % 2],
+      "tags": [["a"], ["a", "b"], []][i % 3],
+  } for i in range(400)]
+  parents = [("S100",), ("S200",), ("S300",)]
+  ctx = GenerationContext(
+      table_schema=schema,
+      reference_rows=rows,
+      reference_digest="b3-outside",
+      pipeline_run_id="b3-run",
+      pk_columns=["visit_id"],
+      identity_columns=["visit_id"],
+      generator_config=_config(fit_steps=60),
+      fk_key_pools=[{
+          "cols": ["site_code"],
+          "keys": [list(k) for k in parents]
+      }],
+  )
+  engine = B3DiffusionEngine()
+  engine.setup(_client(rows), ctx)
+  assert engine.modelled_columns == ("minutes", "kind")
+  assert engine.outside_columns == {
+      "visit_id": b3_engine.OUTSIDE_KEY,
+      "site_code": b3_engine.OUTSIDE_FOREIGN_KEY,
+      "badge": b3_engine.OUTSIDE_FREE_TEXT,
+      "note": b3_engine.OUTSIDE_FREE_TEXT,
+      "tags": b3_engine.OUTSIDE_NESTED,
+  }
+  out = _dump(engine.generate_batch(200, GenerationConfig(seed=4)))
+  assert len(out) == 200
+  assert {r["site_code"] for r in out} <= {k[0] for k in parents}
+  assert all(r["tags"] in (["a"], ["a", "b"], []) for r in out)
+  assert all(5 <= r["minutes"] <= 239 for r in out)
+  assert {r["kind"] for r in out} == {"walk-in", "booked"}
+  held = {r["badge"] for r in rows}
+  assert all(r["badge"] not in held for r in out)
+  assert all(len(r["badge"]) == 9 and r["badge"].startswith("BX-") for r in out)

@@ -26,14 +26,17 @@ import pytest
 from sdfb_tests.fixtures import load_ddl, load_reference
 
 # ---------------------------------------------------------------------------
-# Opt-in markers: tests that need one machine's local stack (ADR 0047).
+# Opt-in markers: tests that need one machine's local stack (ADR 0047), or
+# an optional heavy library (ADR 0052).
 # ---------------------------------------------------------------------------
 
 # A test carrying one of these runs only when `-m` names the marker, e.g.
 # `pytest -m "local_llm or emulator"`. The documented default selection
-# (`-m "not gpu and not gcp"`) names neither, so it stays green in CI and on
-# a machine with no server, no weights and no emulators.
-OPT_IN_MARKERS = ("local_llm", "emulator")
+# (`-m "not gpu and not gcp"`) names none, so it stays green in CI and on
+# a machine with no server, no weights, no emulators and no PyTorch.
+# `torch` marks the tests that fit the b3_diffusion model: `pytest -m torch`
+# after `uv sync --group dev --extra embedding`.
+OPT_IN_MARKERS = ("local_llm", "emulator", "torch")
 
 
 def pytest_collection_modifyitems(config, items):

@@ -18,6 +18,9 @@ new engines (B1RagEngine, B2LibraryEngine, …) to the `engine_class`
 fixture's `params` list as they land in the codebase — that's how the
 contract gate is enforced for all engines.
 
+`B3DiffusionEngine` fits a PyTorch model in `setup()`, so its five carry
+the opt-in `torch` marker: `uv run pytest -m torch -q` (ADR 0052).
+
 Contract (from `.claude/skills/engine-contract.md`):
 
   1. `test_setup_idempotent`        — `setup()` may be called twice safely.
@@ -40,6 +43,7 @@ from sdfb_core.contracts import GeneratedRecord, TableSchema
 from sdfb_core.engines import GenerationConfig, GenerationContext, ModelClient
 from sdfb_core.engines.b1_rag import B1RagEngine
 from sdfb_core.engines.b2_library import B2LibraryEngine
+from sdfb_core.engines.b3_diffusion import B3DiffusionEngine
 from sdfb_tests.fakes import FakeModelClient, MinimalEngine
 
 
@@ -54,6 +58,8 @@ from sdfb_tests.fakes import FakeModelClient, MinimalEngine
         pytest.param(B1RagEngine, id="B1RagEngine"),
         pytest.param(
             lambda: B2LibraryEngine(use_sdgx=False), id="B2LibraryEngine"),
+        pytest.param(
+            B3DiffusionEngine, id="B3DiffusionEngine", marks=pytest.mark.torch),
     ],)
 def engine_class(request):
   """A zero-arg factory for the engine under test.
@@ -204,12 +210,16 @@ def test_context_carries_the_fanout_payload():
 
 
 def test_both_engines_implement_generate_for_keys():
-  """ADR 0036: a driven child is generated from parent keys; both
-    engines must own the entry point (the base refuses)."""
+  """ADR 0036: a driven child is generated from parent keys; every
+    bundled engine must own the entry point (the base refuses)."""
   from sdfb_core.engines import GenerationEngine, get_engine
   from sdfb_core.engines.b1_rag import B1RagEngine
   from sdfb_core.engines.b2_library import B2LibraryEngine
+  from sdfb_core.engines.b3_diffusion import B3DiffusionEngine
 
   assert B1RagEngine.generate_for_keys is not GenerationEngine.generate_for_keys
   assert B2LibraryEngine.generate_for_keys is not GenerationEngine.generate_for_keys
+  assert (B3DiffusionEngine.generate_for_keys
+          is not GenerationEngine.generate_for_keys)
+  assert get_engine("b3_diffusion") is B3DiffusionEngine
   assert get_engine("b1_rag") is B1RagEngine

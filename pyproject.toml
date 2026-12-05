@@ -115,4 +115,5 @@ markers = [
     "slow: takes >1s — run nightly, not on every commit",
     "local_llm: needs the local vLLM server and weights (Apple Silicon, ADR 0047) — runs only when named in -m",
     "emulator: needs the BigQuery and GCS emulators (scripts/local/stack.sh, ADR 0047) — runs only when named in -m",
+    "torch: needs PyTorch (the embedding extra; the b3_diffusion fit, ADR 0052) — runs only when named in -m",
 ]
