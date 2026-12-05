@@ -23,6 +23,8 @@ What is pinned:
     scoring whole intervals understates a correlation, and the fit puts
     back what it loses
   - two copies of one column do not break the factorisation
+  - a column with no order of its own is ordered along the latent it
+    explains best
   - relations: a gap is derived only for a pair that is ordered AND tight; a
     total finds its parts, a flat fee among them, and the amount it has no
     column for; a looked-up column must be a function, not a tendency; two
@@ -38,6 +40,7 @@ import pytest
 from sdfb_core.engines.joint import (
     correlation,
     fit,
+    nominal_order,
     normal,
     rank_scores,
     state_scores,
@@ -161,6 +164,30 @@ def test_a_pair_seen_together_on_too_few_rows_is_left_independent():
   assert matrix[0, 1] == 0.0
   assert matrix[0, 2] == matrix[1, 2] == 0.0
   assert np.linalg.eigvalsh(matrix).min() > 0
+
+
+def test_a_nominal_column_is_ordered_along_the_latent_it_explains_best():
+  """Three states that are thirds of `a`, numbered in no order of `a`'s:
+    the order comes back as `a`'s, whichever latent is listed first, and a
+    column no latent tells apart keeps the order it has."""
+  rng = np.random.default_rng(6)
+  a = rng.normal(size=N)
+  low, high = np.quantile(a, [1 / 3, 2 / 3])
+  codes = np.where(a > high, 0, np.where(a < low, 1, 2))  # high, low, middle
+  scores = {
+      "noise": rank_scores(rng.normal(size=N)),
+      "own": state_scores(codes, np.full(3, 1 / 3)),
+      "a": rank_scores(a),
+  }
+  assert nominal_order(codes, scores, own="own").tolist() == [1, 2, 0]
+  # Its own latent would explain it perfectly, and says nothing.
+  assert nominal_order(codes, {"own": scores["own"]}, own="own") is None
+  # Rows with no state are left out; two states need no order.
+  codes[:100] = -1
+  assert nominal_order(codes, scores, own="own").tolist() == [1, 2, 0]
+  assert nominal_order(np.minimum(codes, 1), scores, own="own") is None
+  flat = {"flat": np.zeros(N)}
+  assert nominal_order(codes, flat) is None
 
 
 # ---------------------------------------------------------------------------

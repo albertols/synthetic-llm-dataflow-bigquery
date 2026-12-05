@@ -78,10 +78,6 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
   from sdfb_core.engines.b1_rag._fidelity import ColumnSampler
 
 VALUE, NULL, SPIKE, LAG, REST = "value:", "null:", "spike:", "lag:", "rest:"
-# A category seen on a handful of rows says little about where it belongs:
-# its mean is pulled toward the column's by this many rows of prior, which
-# also keeps one row from deciding a rare category's place.
-_ORDER_PRIOR_ROWS = 5.0
 # Reordering one column changes what the others are measured against.
 _ORDER_SWEEPS = 2
 # TIME has no date: it is neither a base nor a target of a rule on instants.
@@ -369,44 +365,18 @@ def _key(value: Any) -> Any:
 
 def _order_nominal(np, name: str, sampler: ColumnSampler, values: Sequence[Any],
                    scores: Mapping[str, Any]) -> bool:
-  """Order this column's categories along the latent they explain best.
+  """Order this column's categories along the latent they explain best
+    (`joint.nominal_order`: optimal scaling of a nominal variable). Returns
+    True when the order changed."""
+  from sdfb_core.engines.joint import nominal_order
 
-    A latent carries dependence along one line. Numbers have theirs; a
-    category column (a zone, a status) has none, and cut by falling share
-    its place on the line means nothing: whatever it moves with is lost.
-    The remedy is the one optimal scaling gives a nominal variable (Gifi,
-    "Nonlinear Multivariate Analysis", Wiley 1990): among the other
-    latents, take the one whose score the categories separate best (the
-    largest correlation ratio), and order the categories by its mean in
-    each. Returns True when the order changed.
-    """
-  codes = sampler.category_codes(np, values)
-  seen = codes >= 0
-  count = int(codes.max()) + 1 if seen.any() else 0
-  if count < 3:  # noqa: PLR2004 - two categories are in order either way
-    return False
-  best, best_ratio = None, 0.0
-  for other, score in scores.items():
-    if other == f"{VALUE}{name}":
-      continue
-    both = seen & ~np.isnan(score)
-    if both.sum() < len(score) // 2:
-      continue
-    held = np.bincount(codes[both], minlength=count).astype("float64")
-    centred = score[both] - score[both].mean()
-    total = float((centred**2).sum())
-    if total <= 0.0:
-      continue
-    sums = np.bincount(codes[both], weights=centred, minlength=count)
-    means = sums / (held + _ORDER_PRIOR_ROWS)
-    ratio = float((held * means**2).sum()) / total
-    if ratio > best_ratio:
-      best, best_ratio = means, ratio
-  if best is None:
+  ranked = nominal_order(
+      sampler.category_codes(np, values), scores, own=f"{VALUE}{name}")
+  if ranked is None:
     return False
   categories, _, _ = sampler._ordered_categories(np)  # pylint: disable=protected-access
   # Stable: categories the latent does not tell apart keep their order.
-  order = [categories[int(i)] for i in np.argsort(best, kind="stable")]
+  order = [categories[int(i)] for i in ranked]
   if order == list(categories):
     return False
   sampler.set_category_order(order)

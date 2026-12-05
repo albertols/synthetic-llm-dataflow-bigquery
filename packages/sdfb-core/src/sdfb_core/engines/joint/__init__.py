@@ -25,6 +25,9 @@ sample and both independent of how a column's own values are drawn:
   relations   rules a row obeys exactly: a column computed from others
               instead of drawn (`relations`)
 
+and the order a column with none is cut in, so that a latent can carry what
+it moves with (`scaling.nominal_order`).
+
 Engine-agnostic and Beam-free: NumPy only, no engine import. An engine
 supplies each column's normal scores on the reference rows and maps the
 uniforms it gets back through its own inverse CDFs.
@@ -40,5 +43,9 @@ from sdfb_core.engines.joint.coupling import (
     rank_scores,
     state_scores,
 )
+from sdfb_core.engines.joint.scaling import nominal_order
 
-__all__ = ["Coupling", "correlation", "fit", "rank_scores", "state_scores"]
+__all__ = [
+    "Coupling", "correlation", "fit", "nominal_order", "rank_scores",
+    "state_scores"
+]
