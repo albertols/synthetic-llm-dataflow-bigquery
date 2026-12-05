@@ -247,9 +247,12 @@ class GenerationSettings(_Section):
   temporal_max_age_years_b2: int = _const(ge=1)
   # ADR 0049: what decides how the columns of a b2_library row go together.
   # `empirical` is every release before it: nothing does, each column is
-  # drawn on its own. The two others fit an sdgx model on the reference
-  # rows; the values still come from the column profiles.
-  b2_backend: Literal["empirical", "sdgx_copula", "sdgx_ctgan"] = _const()
+  # drawn on its own. `copula` fits a Gaussian copula on the reference rows
+  # and `sdgx_ctgan` sdgx's GAN; the values still come from the column
+  # profiles. `sdgx_copula` is the name `copula` had while sdgx fitted it:
+  # deprecated, and it selects `copula`.
+  b2_backend: Literal["empirical", "copula", "sdgx_ctgan",
+                      "sdgx_copula"] = _const()
   # ADR 0048: whether the draws of one row are made together. `independent`
   # is every release before it: each column from its own marginal.
   row_structure: Literal["independent", "coupled"] = _const()

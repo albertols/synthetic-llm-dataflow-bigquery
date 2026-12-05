@@ -11,11 +11,14 @@
 #  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
-"""The B.2 backend that fits an ``sdgx`` model (ADR 0049).
+"""The B.2 backend that fits ``sdgx``'s CTGAN (ADR 0049).
 
-``sdgx`` decides how the columns of a row go together; the engine's own
-profiles decide what each value is. The split is what lets a fitted model
-keep every guarantee the empirical backend gives:
+``sdgx``'s GAN decides how the columns of a row go together; the engine's
+own profiles decide what each value is. It is the one ``sdgx`` model left:
+the Gaussian copula this module also fitted until 2026-12-05 is now this
+repository's own (``copula_backend.py``, ``generation.b2_backend: copula``).
+The split between pairing and values is what lets a fitted model keep every
+guarantee the empirical backend gives:
 
 1. **Fit.** The reference rows become a frame the model can learn from: a
    number or an instant as the normal score of its rank, a category as a
@@ -23,9 +26,8 @@ keep every guarantee the empirical backend gives:
    per row, which of the columns are NULL (the row's NULL pattern). Where
    a value is missing the frame holds the value of a row that resembles
    it, so the model sees no marker that is not data and a column that is
-   mostly NULL still shows what it follows. One of ``sdgx``'s models is
-   fitted on that frame, on the CPU, from a seed, with nothing written to
-   disk.
+   mostly NULL still shows what it follows. ``sdgx``'s CTGAN is fitted on
+   that frame, on the CPU, from a seed, with nothing written to disk.
 
 2. **Read the model's own marginals.** A sample of the fitted model, taken
    once, gives the distribution of each frame column as the model draws it.
@@ -69,19 +71,19 @@ from sdfb_core.engines.b2_library.backends import (
     _samplable_profiles,
     sdgx_incompatibility,
 )
-from sdfb_core.engines.b2_library.fidelity import (
-    ColumnKind,
-    ColumnProfile,
-    _hashable,
+from sdfb_core.engines.b2_library.fidelity import ColumnKind, ColumnProfile
+from sdfb_core.engines.b2_library.frame import (
+    MIN_DISTINCT,
+    null_patterns,
+    reference_axes,
 )
-from sdfb_core.engines.b2_library.temporal import to_epoch
 from sdfb_core.observability import log_milestone
 
 if TYPE_CHECKING:
   from collections.abc import Collection, Iterator
 
 # The models `generation.b2_backend` can name, after its `sdgx_` prefix.
-MODELS = ("copula", "ctgan")
+MODELS = ("ctgan",)
 # sdgx's own default for CTGAN. Fewer leave the generator close to its
 # initial state (design 2026-12-03, the epochs figure).
 CTGAN_EPOCHS = 300
@@ -94,11 +96,6 @@ _MAX_CATEGORIES = 512
 # The model needs something to couple, and rows to learn it from.
 _MIN_COLUMNS = 2
 _MIN_ROWS = 50
-# A column with one value has no order to give.
-_MIN_DISTINCT = 2
-# The NULL patterns a table keeps as they are, most frequent first; a rarer
-# one is counted as the kept pattern it differs least from.
-_MAX_NULL_PATTERNS = 64
 # A missing value is filled from a row close in another column only when
 # the two columns move together at least this much (rank correlation);
 # below it, from any row.
@@ -145,47 +142,14 @@ def _seeded(seed: int) -> Iterator[None]:
       torch.set_rng_state(torch_state)
 
 
-def _codes(profile: ColumnProfile, raw: list) -> np.ndarray | None:
-  """A column's reference values as floats, NaN where there is none.
-
-    None when the column has nothing a joint model can use: a constant, a
-    category list too wide to encode, a kind this backend does not couple.
-    """
-  out = np.full(len(raw), np.nan)
-  if profile.kind is ColumnKind.NUMERIC:
-    for i, value in enumerate(raw):
-      if value is not None:
-        out[i] = float(value)
-    return out
-  if profile.kind is ColumnKind.TEMPORAL and profile.temporal_value_type:
-    for i, value in enumerate(raw):
-      if value is None:
-        continue
-      # A sentinel date or a value of another shape has no place on the
-      # axis: the row takes another row's instant, like a missing one.
-      with contextlib.suppress(Exception):
-        out[i] = to_epoch(value, profile.temporal_value_type,
-                          profile.temporal_format)
-    return out
-  if (profile.kind is ColumnKind.CATEGORICAL and
-      _MIN_DISTINCT <= len(profile.categories) <= _MAX_CATEGORIES):
-    position = {category: i for i, category in enumerate(profile.categories)}
-    for i, value in enumerate(raw):
-      if value is not None:
-        out[i] = position.get(_hashable(value), np.nan)
-    return out
-  return None
-
-
 def _normal_scores(values: np.ndarray) -> np.ndarray:
   """Each value as the standard normal quantile of its mid-rank.
 
     Only the order of a column reaches the rows (the module docstring), so
     the frame may hold any increasing function of it, and this is the one
-    the models fit best: sdgx's copula fits a beta distribution to every
-    column, and on a raw amount with one extreme value that fit puts all
-    the rows in one corner and the correlation it reads is a fraction of
-    the real one. Equal values share one score, so a spike stays a spike.
+    a model fits best: a raw amount with one extreme value puts every other
+    row in one corner of its range. Equal values share one score, so a
+    spike stays a spike.
     """
   _, inverse, counts = np.unique(
       values, return_inverse=True, return_counts=True)
@@ -250,23 +214,12 @@ def _fill(codes: np.ndarray, hole: np.ndarray, guides: list[np.ndarray],
 def _null_patterns(nullable: dict[str, np.ndarray],
                    token: str) -> tuple[np.ndarray, _Part] | None:
   """The frame column that says which columns of a row are NULL."""
-  if not nullable:
+  found = null_patterns(nullable)
+  if found is None:
     return None
-  names = tuple(nullable)
-  matrix = np.stack([nullable[name] for name in names], axis=1)
-  patterns, inverse, counts = np.unique(
-      matrix, axis=0, return_inverse=True, return_counts=True)
-  order = np.argsort(-counts, kind="stable")
-  kept = order[:_MAX_NULL_PATTERNS]
-  position = np.empty(len(patterns), dtype=int)
-  position[kept] = np.arange(kept.size)
-  for rare in order[_MAX_NULL_PATTERNS:]:
-    position[rare] = int(
-        np.argmin((patterns[kept] != patterns[rare]).sum(axis=1)))
-  codes = position[np.ravel(inverse)]
-  weights = np.bincount(codes, minlength=kept.size) / codes.size
+  codes, patterns, weights = found
   part = _Part(
-      token, names, int(kept.size), patterns=patterns[kept], weights=weights)
+      token, tuple(nullable), len(weights), patterns=patterns, weights=weights)
   return _tokens(codes), part
 
 
@@ -277,23 +230,12 @@ def joint_frame(
     rng: np.random.Generator,
 ) -> tuple[dict[str, np.ndarray], list[_Part]]:
   """The frame a model is fitted on, and what each of its columns is."""
-  encoded: dict[str, np.ndarray] = {}
-  nullable: dict[str, np.ndarray] = {}
-  for name, profile in profiles.items():
-    if name in skip:
-      continue
-    raw = [row.get(name) for row in reference_rows]
-    missing = np.asarray([value is None for value in raw], dtype=bool)
-    if (profile.nullable and profile.null_fraction > 0.0 and missing.any() and
-        not missing.all()):
-      nullable[name] = missing
-    codes = _codes(profile, raw)
-    if codes is None:
-      continue
-    present = codes[~np.isnan(codes)]
-    if present.size < _MIN_ROWS or np.unique(present).size < _MIN_DISTINCT:
-      continue
-    encoded[name] = codes
+  encoded, nullable = reference_axes(
+      reference_rows,
+      profiles,
+      skip,
+      min_rows=_MIN_ROWS,
+      max_categories=_MAX_CATEGORIES)
 
   def discrete(name: str) -> bool:
     return profiles[name].kind is ColumnKind.CATEGORICAL
@@ -317,7 +259,7 @@ def joint_frame(
     frame[token] = _tokens(codes) if size else _normal_scores(codes)
     parts.append(_Part(token, (name,), size))
   flags = _null_patterns(nullable, f"n{len(parts)}")
-  if flags is not None and flags[1].size >= _MIN_DISTINCT:
+  if flags is not None and flags[1].size >= MIN_DISTINCT:
     frame[flags[1].token] = flags[0]
     parts.append(flags[1])
   return frame, parts
@@ -325,7 +267,7 @@ def joint_frame(
 
 def _fit_model(kind: str, frame: dict[str, np.ndarray], parts: list[_Part],
                epochs: int) -> Any:
-  """One of sdgx's models, fitted on the frame, in memory, on the CPU."""
+  """sdgx's CTGAN, fitted on the frame, in memory, on the CPU."""
   import pandas as pd
   from loguru import logger
   from sdgx.data_connectors.dataframe_connector import DataFrameConnector
@@ -348,18 +290,13 @@ def _fit_model(kind: str, frame: dict[str, np.ndarray], parts: list[_Part],
       discrete_columns=discrete,
       float_columns=set(table.columns) - discrete,
   )
-  model: Any
-  if kind == "ctgan":
-    from sdgx.models.ml.single_table.ctgan import CTGANSynthesizerModel
+  if kind not in MODELS:
+    raise ValueError(f"unknown sdgx model {kind!r}; one of {MODELS}")
+  from sdgx.models.ml.single_table.ctgan import CTGANSynthesizerModel
 
-    # The default device is the GPU when torch sees one, and on a worker
-    # that GPU is the one the vLLM server holds.
-    model = CTGANSynthesizerModel(epochs=epochs, device="cpu")
-  else:
-    from sdgx.models.statistics.single_table.copula import (
-        GaussianCopulaSynthesizerModel,)
-
-    model = GaussianCopulaSynthesizerModel()
+  # The default device is the GPU when torch sees one, and on a worker
+  # that GPU is the one the vLLM server holds.
+  model: Any = CTGANSynthesizerModel(epochs=epochs, device="cpu")
   model.fit(metadata, loader)
   return model
 
@@ -367,11 +304,10 @@ def _fit_model(kind: str, frame: dict[str, np.ndarray], parts: list[_Part],
 class SdgxBackend:
   """A joint model from ``sdgx`` over the engine's own marginals.
 
-    ``model`` is ``"copula"`` (sdgx's Gaussian copula: a correlation matrix
-    over the columns, fitted in a second or two) or ``"ctgan"`` (its GAN:
-    minutes on a CPU, and not the same model twice from one seed). ``skip``
-    names the columns the engine overwrites after sampling (keys); they stay
-    out of the model.
+    ``model`` is ``"ctgan"`` (sdgx's GAN: minutes on a CPU, and not the same
+    model twice from one seed), the one sdgx model this backend fits.
+    ``skip`` names the columns the engine overwrites after sampling (keys);
+    they stay out of the model.
 
     When ``sdgx`` cannot be fitted here (:func:`sdgx_incompatibility`), when
     the table has nothing to couple, or when the fit raises, the columns are
@@ -385,7 +321,7 @@ class SdgxBackend:
 
   def __init__(
       self,
-      model: str = "copula",
+      model: str = "ctgan",
       *,
       skip: Collection[str] = (),
       seed: int = 0,
@@ -458,7 +394,7 @@ class SdgxBackend:
             part.size for part in parts if part.patterns is not None),
         independent=len(self._profiles) - len(values),
         rows=len(reference_rows),
-        epochs=self.epochs if self.model == "ctgan" else 0,
+        epochs=self.epochs,
         seconds=round(time.monotonic() - started, 2),
     )
 

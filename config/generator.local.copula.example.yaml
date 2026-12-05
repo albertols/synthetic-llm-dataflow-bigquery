@@ -1,0 +1,43 @@
+#  Copyright 2026 The synthetic-llm-dataflow-bigquery Authors
+#
+#  Licensed under the Apache License, Version 2.0 (the "License");
+#  you may not use this file except in compliance with the License.
+#  You may obtain a copy of the License at
+#
+#      https://www.apache.org/licenses/LICENSE-2.0
+#
+#  Unless required by applicable law or agreed to in writing, software
+#  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#  See the License for the specific language governing permissions and
+#  limitations under the License.
+
+# Generator config for the local stack with b2_library's COPULA BACKEND on
+# (ADR 0049, revised 2026-12-05): generator.local.example.yaml plus the one
+# key that makes b2_library draw the columns of a row together. It has no
+# flag, which is why it needs a file:
+#
+#   uv run python scripts/local/loop.py run --table trips --engine b2_library \
+#       --source_dataset nyc_taxi --config config/generator.local.copula.example.yaml
+#
+# The copula is the one of sdfb_core.engines.joint (ADR 0048): NumPy only, no
+# extra to install, the same model on every worker.
+#
+# Sparse on purpose, like every environment file: it pins only what differs
+# from config/generator.yaml.
+config_version: 1
+io:
+  # Tables `scripts/local/seed_emulators.py` creates in the emulator.
+  dlq_table: sdfb-local.synthetic_data_quality.dlq
+  validation_runs_table: sdfb-local.synthetic_data_quality.validation_runs
+  freetext_pools_table: sdfb-local.synthetic_rag.freetext_pools
+  source_stats_table: sdfb-local.synthetic_rag.source_table_stats
+  fk_fanout_stats_table: sdfb-local.synthetic_data_quality.fk_fanout_stats
+  rag_chunks_table: sdfb-local.synthetic_rag.rag_chunks
+  create_if_not_exists: 'true'
+guardrails:
+  env: dev
+generation:
+  # A Gaussian copula over b2_library's own column profiles, fitted in a
+  # fraction of a second. `sdgx_copula` is its deprecated name.
+  b2_backend: copula

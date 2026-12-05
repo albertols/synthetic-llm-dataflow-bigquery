@@ -574,6 +574,7 @@ def test_compose_pins_its_images_and_binds_loopback_only():
     "config/generator.local.example.yaml",
     "config/generator.local.fixtures.example.yaml",
     "config/generator.local.sdgx.example.yaml",
+    "config/generator.local.copula.example.yaml",
     "config/generator.local.coupled.example.yaml",
     "config/generator.local.independent.example.yaml"
 ])
@@ -617,17 +618,19 @@ def test_only_the_fixture_config_changes_free_text():
   }
 
 
-def test_the_sdgx_config_is_the_local_one_with_the_backend_on():
+@pytest.mark.parametrize("name,backend", [("sdgx", "sdgx_ctgan"),
+                                          ("copula", "copula")])
+def test_a_backend_config_is_the_local_one_with_the_backend_on(name, backend):
   """One key apart from generator.local.example.yaml: the b2 backend, which
     has no flag (ADR 0049)."""
 
-  def values(name: str) -> dict:
-    return parse_config_text((_REPO / name).read_text(), source=name)
+  def values(path: str) -> dict:
+    return parse_config_text((_REPO / path).read_text(), source=path)
 
   plain = values("config/generator.local.example.yaml")
-  sdgx = values("config/generator.local.sdgx.example.yaml")
-  assert sdgx.pop("generation") == {"b2_backend": "sdgx_copula"}
-  assert sdgx == plain
+  backed = values(f"config/generator.local.{name}.example.yaml")
+  assert backed.pop("generation") == {"b2_backend": backend}
+  assert backed == plain
 
 
 def test_the_coupled_config_is_the_local_one_plus_the_row_structure_keys():

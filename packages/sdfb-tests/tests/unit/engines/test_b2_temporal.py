@@ -448,7 +448,7 @@ def test_sdgx_fit_success_emits_backend_milestone(sdgx_probe, caplog,
   assert not backend.used_fallback
   text = "\n".join(r.getMessage() for r in caplog.records)
   assert "SDFB_MILESTONE name=b2_backend_fitted" in text
-  assert "backend=sdgx_copula" in text
+  assert "backend=sdgx_ctgan" in text
   assert "b2_backend_fallback" not in text
 
 

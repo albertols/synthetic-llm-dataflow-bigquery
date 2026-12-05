@@ -312,13 +312,13 @@ generation:
   temporal_max_age_years_b2: 10
 
   # Backend, b2 — What decides how the columns of a b2_library row go
-  # together: empirical draws each column on its own; sdgx_copula and
-  # sdgx_ctgan fit that sdgx model on the reference sample. [ADR 0049]
-  # ↑ sdgx_copula: columns that rise and fall together in the source do so in
-  # what lands, and columns NULL on the same rows stay NULL together.
-  # sdgx_ctgan: a GAN in its place, a minute of CPU per table and less
-  # predictable. · ↓ empirical (default): every marginal kept, no dependence
-  # between columns.
+  # together: empirical draws each column on its own; copula fits a Gaussian
+  # copula on the reference sample; sdgx_ctgan fits sdgx's GAN. [ADR 0049,
+  # 0048]
+  # ↑ copula: columns that rise and fall together in the source do so in what
+  # lands, and columns NULL on the same rows stay NULL together. sdgx_ctgan:
+  # a GAN in its place, a minute of CPU per table and less predictable. · ↓
+  # empirical (default): every marginal kept, no dependence between columns.
   b2_backend: empirical
 
   # Row structure — Whether b1_rag draws the columns of a row together:

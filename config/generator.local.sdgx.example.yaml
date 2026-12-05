@@ -14,7 +14,7 @@
 
 # Generator config for the local stack with b2_library's SDGX BACKEND on
 # (ADR 0049): generator.local.example.yaml plus the one key that makes
-# b2_library fit a joint model on the reference sample. It has no flag, which
+# b2_library fit sdgx's CTGAN on the reference sample. It has no flag, which
 # is why it needs a file:
 #
 #   uv sync --all-packages --group dev --extra local --extra library
@@ -24,6 +24,9 @@
 # The `library` extra installs sdgx and torch. Without it the launch still
 # runs: every table is generated as `empirical` and the log says so once
 # (`b2_backend_fallback reason=sdgx_not_installed`).
+#
+# The Gaussian copula this file selected until 2026-12-05 (`sdgx_copula`) is
+# no longer sdgx's: generator.local.copula.example.yaml.
 #
 # Sparse on purpose, like every environment file: it pins only what differs
 # from config/generator.yaml.
@@ -40,6 +43,6 @@ io:
 guardrails:
   env: dev
 generation:
-  # sdgx_copula: sdgx's Gaussian copula, fitted in seconds. sdgx_ctgan is its
-  # GAN: minutes of CPU per table, and it keeps less (design 2026-12-03).
-  b2_backend: sdgx_copula
+  # sdgx's GAN, the one sdgx model left: over a minute of CPU per table, and
+  # not the same model twice from one seed (design 2026-12-03).
+  b2_backend: sdgx_ctgan

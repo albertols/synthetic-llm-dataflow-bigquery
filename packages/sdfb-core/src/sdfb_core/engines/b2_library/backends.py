@@ -13,7 +13,7 @@
 #  limitations under the License.
 """Sampling-backend seam for the B.2 library engine (design §2).
 
-Two backends sit behind one interface:
+Three backends sit behind one interface:
 
 * :class:`EmpiricalBackend` — pure NumPy. Fits per-column empirical
   distributions and samples vectorized on CPU. Deterministic given a seed.
@@ -21,23 +21,28 @@ Two backends sit behind one interface:
   fallback, and what the 5 ``GenerationEngine`` ABC contract tests pin.
   It draws every column on its own.
 
-* ``SdgxBackend`` (``sdgx_backend.py``, ADR 0049) — fits one of ``sdgx``'s
-  models on the reference rows and lets it decide how the columns of a
-  row go together. The values still come from this module: the model's
-  sample is turned into one uniform per row and column, and
-  :meth:`EmpiricalBackend.sample_column` maps it through the column's own
-  profile.
+* ``CopulaBackend`` (``copula_backend.py``, ADR 0049) — a Gaussian copula
+  over the columns' own profiles, the one of ``sdfb_core.engines.joint``
+  (ADR 0048). NumPy only, deterministic given a seed.
+
+* ``SdgxBackend`` (``sdgx_backend.py``, ADR 0049) — fits ``sdgx``'s CTGAN
+  on the reference rows. Needs the ``library`` extra.
+
+The last two decide how the columns of a row go together, and nothing
+else. The values still come from this module: each hands one uniform per
+row and column to :meth:`EmpiricalBackend.sample_column`, which maps it
+through the column's own profile.
 
 This module also holds the probe (:func:`sdgx_incompatibility`) that says,
 once per process, whether ``sdgx`` can be fitted here at all.
 
 A fitted :class:`EmpiricalBackend` is plain data and pickles across the
-Beam worker boundary. Free-text columns are **excluded** from both
-backends — they are produced by the ``ModelClient`` free-text hook
+Beam worker boundary. Free-text columns are **excluded** from every
+backend — they are produced by the ``ModelClient`` free-text hook
 (``freetext.py``), not sampled here.
 
 Design: docs/DESIGN.md §2 Engines; §4 Relational generation; §5 Fidelity
-(ADR 0022, 0036, 0049).
+(ADR 0022, 0036, 0048, 0049).
 """
 
 # Heavy or optional dependencies are imported lazily, where they are used.

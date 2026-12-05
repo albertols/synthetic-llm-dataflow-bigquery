@@ -226,15 +226,21 @@ settings:
     label: Backend, b2
     group: Row structure
     purpose: 'What decides how the columns of a b2_library row go together: empirical draws each column
-      on its own; sdgx_copula and sdgx_ctgan fit that sdgx model on the reference sample.'
-    up: 'sdgx_copula: columns that rise and fall together in the source do so in what lands, and columns
+      on its own; copula fits a Gaussian copula on the reference sample; sdgx_ctgan fits sdgx''s GAN.'
+    up: 'copula: columns that rise and fall together in the source do so in what lands, and columns
       NULL on the same rows stay NULL together. sdgx_ctgan: a GAN in its place, a minute of CPU per
       table and less predictable.'
     down: 'empirical (default): every marginal kept, no dependence between columns.'
     tip: Set it in a config file (--config_uri). The values come from the column profiles under every
-      backend, so marginals, NULL rates and ranges do not move. Needs the image's library extra; when
-      sdgx cannot fit, the table is generated as empirical and b2_backend_fallback says why.
+      backend, so marginals, NULL rates and ranges do not move. copula is NumPy only and the same on
+      every worker. sdgx_ctgan needs the image's library extra; when sdgx cannot fit, the table is
+      generated as empirical and b2_backend_fallback says why. sdgx_copula is the deprecated name of
+      copula.
+    formula: C(u_1,\dots,u_k) = \Phi_{\Sigma}\left(\Phi^{-1}(u_1),\dots,\Phi^{-1}(u_k)\right)
     refs:
+    - kind: paper
+      label: Patki, Wedge & Veeramachaneni 2016 — The Synthetic Data Vault
+      url: https://doi.org/10.1109/DSAA.2016.49
     - kind: doc
       label: sdgx 0.2.4 (hitsz-ids, Apache-2.0)
       url: https://github.com/hitsz-ids/synthetic-data-generator
@@ -244,6 +250,7 @@ settings:
       url: https://arxiv.org/abs/1907.00503
     adrs:
     - '0049'
+    - '0048'
     docs:
     - docs/designs/2026-12-03-b2-sdgx-backend.md
   generation.row_structure:

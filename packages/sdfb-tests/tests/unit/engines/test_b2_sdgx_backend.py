@@ -13,14 +13,16 @@
 #  limitations under the License.
 """b2_library's sdgx backend (ADR 0049).
 
-Two layers of tests:
+The backend fits ``sdgx``'s CTGAN, the one sdgx model left: its Gaussian
+copula was replaced on 2026-12-05 by this repository's own
+(``test_b2_copula_backend.py``). Two layers of tests:
 
 * with a stand-in model (a bootstrap of the fit frame), everything this
   repository owns: the frame a model is fitted on, the uniforms read off
   its sample, the profiles that turn them into values, the fallbacks. These
   run on any laptop;
 * with ``sdgx`` itself, when the ``library`` extra is installed (it is not
-  in the default CI environment): both models fit on Python 3.14 beside
+  in the default CI environment): the model fits on Python 3.14 beside
   numpy 2 and pandas 3, on the CPU, with nothing written to disk.
 
 Design: docs/DESIGN.md §2 Engines
@@ -51,6 +53,7 @@ from sdfb_core.engines.b2_library import backends as b2_backends
 from sdfb_core.engines.b2_library import sdgx_backend
 from sdfb_core.engines.b2_library.backends import EmpiricalBackend
 from sdfb_core.engines.b2_library.fidelity import ColumnKind, profile_table
+from sdfb_core.engines.b2_library.frame import null_patterns, reference_axes
 from sdfb_core.engines.b2_library.sdgx_backend import SdgxBackend, joint_frame
 
 _ROWS = 2_000
@@ -261,14 +264,15 @@ def test_a_mostly_null_column_still_shows_what_it_follows():
   assert tie > 0.95  # a random row in each hole leaves about 0.2
 
 
-def test_rare_null_patterns_join_the_one_they_differ_least_from(
-    table, monkeypatch):
+def test_rare_null_patterns_join_the_one_they_differ_least_from(table):
   rows, profiles = table
-  monkeypatch.setattr(sdgx_backend, "_MAX_NULL_PATTERNS", 2)
-  _, parts = joint_frame(rows, profiles, (), np.random.default_rng(0))
-  (pattern,) = [part for part in parts if part.patterns is not None]
-  assert pattern.size == 2
-  assert abs(float(pattern.weights.sum()) - 1.0) < 1e-9
+  _, masks = reference_axes(rows, profiles, (), min_rows=1)
+  codes, patterns, weights = null_patterns(masks, keep=2)
+  # Nothing NULL, and the tip alone: the two-column block joins the first,
+  # the rows with all three NULL the second.
+  assert patterns.tolist() == [[False, False, False], [False, False, True]]
+  assert set(codes.tolist()) == {0, 1}
+  assert abs(float(weights.sum()) - 1.0) < 1e-9
 
 
 def test_a_number_enters_the_frame_as_the_normal_score_of_its_rank(table):
@@ -298,7 +302,7 @@ def test_what_the_model_knows_reaches_the_rows(stand_in, table):
   backend = SdgxBackend()
   backend.fit(rows, profiles)
   assert not backend.used_fallback
-  assert backend.describe() == "sdgx_copula"
+  assert backend.describe() == "sdgx_ctgan"
   out = backend.sample_columns(4_000, np.random.default_rng(5))
 
   # A fare that rises with the distance.
@@ -441,9 +445,11 @@ def test_a_table_with_nothing_to_couple_is_generated_as_empirical(
       alone.sample_columns(50, np.random.default_rng(4)))
 
 
-def test_an_unknown_model_is_refused():
+@pytest.mark.parametrize("model", ["tvae", "copula"])
+def test_an_unknown_model_is_refused(model):
+  """`copula` is no longer sdgx's to fit: it has a backend of its own."""
   with pytest.raises(ValueError, match="unknown sdgx model"):
-    SdgxBackend("tvae")
+    SdgxBackend(model)
 
 
 def test_a_fitted_backend_says_it_does_not_pickle(stand_in, table):
@@ -485,9 +491,9 @@ def test_the_engine_keeps_its_keys_out_of_the_model(stand_in, monkeypatch):
     return fit(reference_rows, profiles, skip, rng)
 
   monkeypatch.setattr(sdgx_backend, "joint_frame", _spy)
-  engine = B2LibraryEngine(backend="sdgx_copula")
+  engine = B2LibraryEngine(backend="sdgx_ctgan")
   engine.setup(FakeModelClient(responses=[]), _ctx(_rides(400)))
-  assert engine._backend_descriptor() == "sdgx_copula"
+  assert engine._backend_descriptor() == "sdgx_ctgan"
   assert seen["skip"] == set()  # this table has no keys to overwrite
   records = list(
       engine.generate_batch(
@@ -511,21 +517,21 @@ def test_the_pool_branch_fits_no_model(stand_in, monkeypatch, caplog):
   ctx = _ctx(rows, digest="rides-pool-branch")
   pool_ctx = ctx.model_copy(update={"pool_branch": True})
   with caplog.at_level(logging.INFO, logger="sdfb.milestone"):
-    pools = B2LibraryEngine(backend="sdgx_copula")
+    pools = B2LibraryEngine(backend="sdgx_ctgan")
     pools.setup(FakeModelClient(responses=[]), pool_ctx)
     assert isinstance(pools._backend, EmpiricalBackend)
     assert not fits
     assert not any(
         "name=generation_plan" in r.getMessage() for r in caplog.records)
-    sampling = B2LibraryEngine(backend="sdgx_copula")
+    sampling = B2LibraryEngine(backend="sdgx_ctgan")
     sampling.setup(FakeModelClient(responses=[]), ctx)
-  assert fits == ["copula"]
+  assert fits == ["ctgan"]
   plans = [
       r.getMessage()
       for r in caplog.records
       if "name=generation_plan" in r.getMessage()
   ]
-  assert len(plans) == 1 and "backend=sdgx_copula" in plans[0]
+  assert len(plans) == 1 and "backend=sdgx_ctgan" in plans[0]
 
 
 # --- sdgx itself (the `library` extra) --------------------------------------
@@ -539,51 +545,21 @@ needs_sdgx = pytest.mark.skipif(
 
 
 @needs_sdgx
-@pytest.mark.parametrize("model,epochs", [("copula", 0), ("ctgan", 2)])
-def test_sdgx_fits_in_memory_on_the_cpu(model, epochs, table, tmp_path,
-                                        monkeypatch, caplog):
-  """Both models fit and sample on this interpreter, and leave no file."""
+def test_sdgx_fits_in_memory_on_the_cpu(table, tmp_path, monkeypatch, caplog):
+  """The model fits and samples on this interpreter, and leaves no file."""
   rows, profiles = table
   monkeypatch.setattr(b2_backends, "_SDGX_PROBE", {})
   monkeypatch.chdir(tmp_path)
-  backend = SdgxBackend(model, seed=7, epochs=epochs or 1)
+  backend = SdgxBackend("ctgan", seed=7, epochs=2)
   with caplog.at_level(logging.INFO, logger="sdfb.milestone"):
     backend.fit(rows, profiles)
   assert not _fallbacks(caplog), _fallbacks(caplog)
-  assert backend.describe() == f"sdgx_{model}"
+  assert backend.describe() == "sdgx_ctgan"
   out = backend.sample_columns(1_000, np.random.default_rng(1))
   assert all(len(values) == 1_000 for values in out.values())
   # sdgx's own caches default to the working directory.
   assert not os.listdir(tmp_path)
-  if model == "ctgan":
-    assert backend._fitted._device.type == "cpu"
-
-
-@needs_sdgx
-def test_the_copula_keeps_what_the_columns_share(table, monkeypatch):
-  rows, profiles = table
-  monkeypatch.setattr(b2_backends, "_SDGX_PROBE", {})
-  backend = SdgxBackend("copula", seed=7)
-  backend.fit(rows, profiles)
-  out = backend.sample_columns(4_000, np.random.default_rng(5))
-  assert _rank_correlation(out["distance"], out["fare"]) > 0.75
-  surcharge = np.asarray([v is None for v in out["surcharge"]])
-  fee = np.asarray([v is None for v in out["fee"]])
-  assert (surcharge == fee).mean() > 0.99
-  assert 0.15 < surcharge.mean() < 0.25
-
-
-@needs_sdgx
-def test_the_copula_is_the_same_model_from_the_same_seed(table, monkeypatch):
-  rows, profiles = table
-  monkeypatch.setattr(b2_backends, "_SDGX_PROBE", {})
-
-  def batch():
-    backend = SdgxBackend("copula", seed=7)
-    backend.fit(rows, profiles)
-    return backend.sample_columns(400, np.random.default_rng(3))
-
-  assert batch() == batch()
+  assert backend._fitted._device.type == "cpu"
 
 
 @needs_sdgx
@@ -598,7 +574,7 @@ def test_fitting_leaves_the_process_generators_where_they_were(
   expected = (np.random.random(), float(torch.rand(1)))
   np.random.seed(123)
   torch.manual_seed(123)
-  backend = SdgxBackend("copula", seed=7)
+  backend = SdgxBackend("ctgan", seed=7, epochs=2)
   backend.fit(rows, profiles)
   backend.sample_columns(100, np.random.default_rng(3))
   assert (np.random.random(), float(torch.rand(1))) == expected
