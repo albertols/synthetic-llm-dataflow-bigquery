@@ -574,7 +574,8 @@ def test_compose_pins_its_images_and_binds_loopback_only():
     "config/generator.local.example.yaml",
     "config/generator.local.fixtures.example.yaml",
     "config/generator.local.coupled.example.yaml",
-    "config/generator.local.independent.example.yaml"
+    "config/generator.local.independent.example.yaml",
+    "config/generator.local.great.example.yaml"
 ])
 def test_local_example_configs_pin_the_environment_not_the_run(name):
   """A key in the file wins over its flag, so a file must not pin what a
@@ -629,6 +630,25 @@ def test_the_coupled_config_is_the_local_one_plus_the_row_structure_keys():
       "min_value_count": 10
   }
   assert coupled["free_text"] == {"closed_vocabulary_unseen_mass": 0.01}
+
+
+def test_the_great_config_is_the_local_one_plus_the_base_model():
+  """ADR 0053: the one key b4_great cannot run without, a local directory
+    under models/ (gitignored), and the path the bootstrap fetches into."""
+
+  def values(name: str) -> dict:
+    return parse_config_text((_REPO / name).read_text(), source=name)
+
+  plain = values("config/generator.local.example.yaml")
+  great = values("config/generator.local.great.example.yaml")
+  assert great == {**plain, "great": {"base_model_uri": "models/distilgpt2/v1"}}
+  bootstrap = (_REPO / "scripts/local/bootstrap_macos.sh").read_text()
+  assert 'GREAT_DIR="${repo}/models/distilgpt2/v1"' in bootstrap
+  assert "--great_weights) great_weights=true ;;" in bootstrap
+  # Safetensors only, at one revision: never the pickled checkpoint.
+  assert "pytorch_model.bin" not in bootstrap.split("GREAT_FILES=(")[1].split(
+      ")")[0]
+  assert '--revision "${GREAT_REVISION}"' in bootstrap
 
 
 def test_the_independent_config_sets_the_three_keys_as_they_were():
