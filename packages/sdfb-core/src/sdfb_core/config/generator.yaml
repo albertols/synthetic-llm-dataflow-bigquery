@@ -521,6 +521,66 @@ rag:
   embedder_min_free_vram: 536870912
 
 # =========================================================================
+# GREAT — b4_great, a language model that writes rows (local)
+# =========================================================================
+great:
+  # Base model directory — The local directory of the causal language model
+  # b4_great fine-tunes on the reference rows (config.json, the tokenizer
+  # files, model.safetensors). Never a hub name, and nothing is downloaded at
+  # run time. [ADR 0053]
+  # ↑ A directory: b4_great loads the model from it, offline. · ↓ Empty: a
+  # b4_great launch stops in setup and says what to set. No other engine
+  # reads it.
+  base_model_uri: ''
+
+  # Fine-tuning steps — The most optimizer steps b4_great fine-tunes for,
+  # once per worker process. [ADR 0053]
+  # ↑ A lower loss and fewer sampled rows rejected, for a setup that takes
+  # linearly longer. · ↓ A shorter setup; more sampled rows fail to parse and
+  # are drawn again.
+  fit_steps: 1500
+
+  # Fine-tuning time cap — The fine-tuning stops after this many seconds even
+  # when steps remain. [ADR 0053]
+  # ↑ More of the steps complete on a slow device. · ↓ A setup bounded
+  # sooner; a fit cut short rejects more sampled rows.
+  fit_seconds_max: 900
+
+  # Fine-tuning batch — Reference rows per optimizer step, each written with
+  # its columns in a new random order. [ADR 0053]
+  # ↑ Steadier steps and more memory for each. · ↓ Less memory; more steps
+  # for one pass over the reference rows.
+  fit_batch_size: 32
+
+  # Learning rate — The peak AdamW learning rate of the fine-tuning, reached
+  # after 20 warm-up steps and decayed linearly to zero at the last step.
+  # [ADR 0053]
+  # ↑ Fewer steps to the same loss, until the fit turns unstable. · ↓ A
+  # slower, steadier fit.
+  learning_rate: 0.0001
+
+  # Sampling temperature — The temperature b4_great samples rows at, over the
+  # whole vocabulary (no top-k or nucleus cut). [ADR 0053]
+  # ↑ Flatter draws: more rare values, and more rows rejected. · ↓ Sharper
+  # draws: fewer rows rejected, and the common values take more than their
+  # share, which is why the default is 1.0.
+  temperature: 1.0
+
+  # Columns the model writes — The most columns of a table the language model
+  # writes. The columns past it, or past 0.8 of the model's context, are
+  # sampled by b2_library's samplers and named in great_columns_fallback.
+  # [ADR 0053]
+  # ↑ Longer sentences, so more tokens per row and a slower fit and sampling.
+  # · ↓ More columns drawn independently of the rest of their row.
+  max_columns: 64
+
+  # Rows per sampling call — The most rows one decoding call generates at
+  # once. [ADR 0053]
+  # ↑ More rows per second on a GPU, and more memory per call. · ↓ Less
+  # memory per call, and more calls.
+  sample_batch: 100
+
+# =========================================================================
 # GUARDRAILS — the gate and the landing write mode
 # =========================================================================
 guardrails:

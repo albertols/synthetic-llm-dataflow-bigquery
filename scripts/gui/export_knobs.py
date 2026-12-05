@@ -158,6 +158,9 @@ CHANNELS = (
     ("free_text", "FREE TEXT",
      "The bounded LLM pool ladder for free-text columns."),
     ("rag", "RAG", "Row documents, value chunks, embedders and retrieval."),
+    ("great", "GREAT",
+     "b4_great: a language model fine-tuned on the reference rows writes "
+     "whole rows (local loop only)."),
     ("guardrails", "GUARDRAILS",
      "Mode A gates: uniqueness, the DLQ and the BLOCKER ratio."),
     ("relational", "RELATIONAL",

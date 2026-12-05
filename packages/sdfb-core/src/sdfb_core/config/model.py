@@ -358,6 +358,28 @@ class RagSettings(_Section):
   embedder_min_free_vram: int = _const(ge=0)
 
 
+class GreatSettings(_Section):
+  """b4_great (ADR 0053): the language model that writes whole rows. Read
+  by that engine only, which is offered on the local loop only."""
+  SECTION = "great"
+  # A LOCAL DIRECTORY, never a hub name: the engine refuses anything else
+  # and loads it offline. Empty stops a b4_great launch in setup().
+  base_model_uri: str = _const()
+  # The fine-tuning runs once per worker process and ends at whichever of
+  # the two limits comes first.
+  fit_steps: int = _const(ge=1)
+  fit_seconds_max: int = _const(ge=1)
+  fit_batch_size: int = _const(ge=1)
+  learning_rate: float = _const(gt=0.0)
+  # 1.0 samples what the model learned; the spike of 2026-12-05 measured
+  # 0.7 sharpening the marginals (ADR 0053).
+  temperature: float = _const(gt=0.0)
+  # Columns past this, or past 0.8 of the model's context, are sampled by
+  # b2_library's samplers (`great_columns_fallback`).
+  max_columns: int = _const(ge=1)
+  sample_batch: int = _const(ge=1)
+
+
 class GuardrailSettings(_Section):
   """The gate: environment tier, uniqueness and the landing write mode."""
   SECTION = "guardrails"
@@ -456,6 +478,7 @@ SECTION_TYPES: dict[str, type[_Section]] = {
     "generation": GenerationSettings,
     "free_text": FreeTextSettings,
     "rag": RagSettings,
+    "great": GreatSettings,
     "guardrails": GuardrailSettings,
     "relational": RelationalSettings,
     "serving": ServingSettings,
@@ -474,6 +497,7 @@ class GeneratorConfig(BaseModel):
   generation: GenerationSettings = Field(default_factory=GenerationSettings)
   free_text: FreeTextSettings = Field(default_factory=FreeTextSettings)
   rag: RagSettings = Field(default_factory=RagSettings)
+  great: GreatSettings = Field(default_factory=GreatSettings)
   guardrails: GuardrailSettings = Field(default_factory=GuardrailSettings)
   relational: RelationalSettings = Field(default_factory=RelationalSettings)
   serving: ServingSettings = Field(default_factory=ServingSettings)

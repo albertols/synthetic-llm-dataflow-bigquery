@@ -196,11 +196,20 @@ _ROW_STRUCTURE_LLM_KEY_LINES = 9
 # ADR 0048's generation.min_value_count: blank, three lines of purpose,
 # three of ↑/↓, the value.
 _MIN_VALUE_COUNT_KEY_LINES = 8
+# ADR 0053's `great` section, the first new section since the baseline. Its
+# frame: two rules, the title, `great:` and the blank line that ends it. Its
+# eight keys at their full catalogue text, in file order: base_model_uri
+# (seven comment lines and the value; the first key has no blank above),
+# then blank, comments and value for fit_steps, fit_seconds_max,
+# fit_batch_size, learning_rate, temperature, max_columns and sample_batch.
+_GREAT_SECTION_FRAME_LINES = 5
+_GREAT_KEYS_LINES = 8 + 7 + 6 + 6 + 7 + 7 + 8 + 6
 _LINE_BUDGET = (
     _BASE_BUDGET + _SERVING_LAUNCH_KEYS_LINES + _VLLM_DTYPE_NULL_LINE +
     _DEFAULTS_DIGEST_KEY_LINES + _MAX_PARALLEL_JOBS_PURPOSE_LINE +
     _ROW_STRUCTURE_KEY_LINES + _CLOSED_VOCABULARY_KEY_LINES +
-    _ROW_STRUCTURE_LLM_KEY_LINES + _MIN_VALUE_COUNT_KEY_LINES)
+    _ROW_STRUCTURE_LLM_KEY_LINES + _MIN_VALUE_COUNT_KEY_LINES +
+    _GREAT_SECTION_FRAME_LINES + _GREAT_KEYS_LINES)
 
 
 def test_reference_is_compact():

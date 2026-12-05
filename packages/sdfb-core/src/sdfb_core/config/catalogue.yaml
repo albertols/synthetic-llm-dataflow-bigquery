@@ -279,6 +279,96 @@ settings:
     adrs:
     - '0026'
     - '0048'
+  great.base_model_uri:
+    label: Base model directory
+    group: Row model
+    purpose: The local directory of the causal language model b4_great fine-tunes on the reference rows
+      (config.json, the tokenizer files, model.safetensors). Never a hub name, and nothing is downloaded at
+      run time.
+    up: 'A directory: b4_great loads the model from it, offline.'
+    down: 'Empty: a b4_great launch stops in setup and says what to set. No other engine reads it.'
+    tip: scripts/local/bootstrap_macos.sh --great_weights fetches distilgpt2 once into models/distilgpt2/v1.
+      b4_great is offered on the local loop only.
+    refs:
+    - kind: paper
+      label: Borisov et al. 2023, Language Models are Realistic Tabular Data Generators (GReaT)
+      url: https://arxiv.org/abs/2210.06280
+    adrs:
+    - '0053'
+  great.fit_steps:
+    label: Fine-tuning steps
+    group: Row model
+    purpose: The most optimizer steps b4_great fine-tunes for, once per worker process.
+    up: A lower loss and fewer sampled rows rejected, for a setup that takes linearly longer.
+    down: A shorter setup; more sampled rows fail to parse and are drawn again.
+    unit: steps
+    tip: The spike of 2026-12-05 ran 1,500 steps of 32 rows in 665 s on an Apple M6 GPU, the loss going from
+      5.29 to 0.82. On a CPU the wall-clock cap usually ends the fit first; great_fitted says which did.
+    adrs:
+    - '0053'
+  great.fit_seconds_max:
+    label: Fine-tuning time cap
+    group: Row model
+    purpose: The fine-tuning stops after this many seconds even when steps remain.
+    up: More of the steps complete on a slow device.
+    down: A setup bounded sooner; a fit cut short rejects more sampled rows.
+    unit: s
+    adrs:
+    - '0053'
+  great.fit_batch_size:
+    label: Fine-tuning batch
+    group: Row model
+    purpose: Reference rows per optimizer step, each written with its columns in a new random order.
+    up: Steadier steps and more memory for each.
+    down: Less memory; more steps for one pass over the reference rows.
+    unit: rows
+    adrs:
+    - '0053'
+  great.learning_rate:
+    label: Learning rate
+    group: Row model
+    purpose: The peak AdamW learning rate of the fine-tuning, reached after 20 warm-up steps and decayed
+      linearly to zero at the last step.
+    up: Fewer steps to the same loss, until the fit turns unstable.
+    down: A slower, steadier fit.
+    adrs:
+    - '0053'
+  great.temperature:
+    label: Sampling temperature
+    group: Row model
+    purpose: The temperature b4_great samples rows at, over the whole vocabulary (no top-k or nucleus cut).
+    up: 'Flatter draws: more rare values, and more rows rejected.'
+    down: 'Sharper draws: fewer rows rejected, and the common values take more than their share, which is
+      why the default is 1.0.'
+    tip: 1.0 samples the distribution the model learned, which is what keeps the marginals. On the spike's
+      table the three commonest values of one column held 32 % of the source rows, 34 % of the rows sampled
+      at 1.0 and 45 % at 0.7, and the mean of the amount column was 44.30 in the source, 43.88 at 1.0 and
+      19.35 at 0.7. The price is the valid share, 95.3 % at 1.0 against 98.9 % at 0.7.
+    adrs:
+    - '0053'
+  great.max_columns:
+    label: Columns the model writes
+    group: Row model
+    purpose: The most columns of a table the language model writes. The columns past it, or past 0.8 of the
+      model's context, are sampled by b2_library's samplers and named in great_columns_fallback.
+    up: Longer sentences, so more tokens per row and a slower fit and sampling.
+    down: More columns drawn independently of the rest of their row.
+    unit: columns
+    tip: The spike measured about 11 tokens a column with distilgpt2's tokenizer, which puts about 92 columns
+      of that shape in its 1,024-token context. Columns are kept in schema order.
+    adrs:
+    - '0053'
+  great.sample_batch:
+    label: Rows per sampling call
+    group: Row model
+    purpose: The most rows one decoding call generates at once.
+    up: More rows per second on a GPU, and more memory per call.
+    down: Less memory per call, and more calls.
+    unit: rows
+    tip: 'Measured by the spike at temperature 1.0 on an Apple M6 GPU: 76.5 valid rows a second at 100 and
+      116.6 at 500; on its CPU, 19.5 at 100.'
+    adrs:
+    - '0053'
   free_text.free_text_pool_max:
     label: Pool cap
     group: Pool ladder
