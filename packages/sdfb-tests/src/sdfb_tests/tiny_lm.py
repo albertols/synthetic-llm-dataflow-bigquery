@@ -28,6 +28,9 @@ that takes the pretrained model a launch uses, and is not asserted on it.
 Nothing is downloaded and nothing under `models/` is read. `torch`,
 `transformers` and `tokenizers` are imported inside the function: tests
 that call it carry the `torch` marker (ADR 0053).
+
+Design: docs/DESIGN.md §2 Engines
+(ADR 0053).
 """
 
 # Heavy or optional dependencies are imported lazily, where they are used.

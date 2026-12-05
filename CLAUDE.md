@@ -22,7 +22,7 @@ Locked rationale: [ADR 0001](docs/adr/0001-no-managed-gcp-services.md) (no manag
 - **Apple Silicon Mac, local stack** (ADR 0047; no GCP access needed): the pipeline end to end with a **real LLM** and **BigQuery/GCS emulators**. `client_type=vllm_local` is the production `VLLMModelClient` over a local vllm-metal server (installed outside the project's Python); `scripts/local/run_local.py` runs the unchanged launcher on `FnApiRunner`, single-table or relational (`--relationships`) on the public `thelook_ecommerce` tables, which are downloaded once into `data/` and never committed. Development only: it measures correctness, never L4/T4 throughput, and nothing in `packages/` may import `scripts/local/`. Setup: [`MAC_SETUP_FROM_SCRATCH.md`](MAC_SETUP_FROM_SCRATCH.md) §11; daily commands: [`docs/LOCAL_STACK.md`](docs/LOCAL_STACK.md).
 - **M4 Pro 24GB** (clones the repo, has GCP creds, runs Dataflow): GPU container builds, vLLM benchmarks, real Dataflow submissions, BigQuery reads, model fit timing for B.2.
 
-Mark M4-only tests with `@pytest.mark.gpu` or `@pytest.mark.gcp`. The default `pytest` run excludes them. Local-stack tests carry `@pytest.mark.local_llm` and/or `@pytest.mark.emulator`: they are **opt-in**, skipped unless `-m` names the marker, so the default command needs no change.
+Mark M4-only tests with `@pytest.mark.gpu` or `@pytest.mark.gcp`. The default `pytest` run excludes them. Local-stack tests carry `@pytest.mark.local_llm` and/or `@pytest.mark.emulator`: they are **opt-in**, skipped unless `-m` names the marker, so the default command needs no change. Tests that need `torch` and `transformers` (the `b4_great` engine, ADR 0053) carry `@pytest.mark.torch`, opt-in the same way: `uv run pytest -m torch -q`, on its own (torch and faiss cannot share one macOS process).
 
 ## Verify workspace health
 
@@ -81,6 +81,8 @@ Full machine setup: [`docs/M4_SETUP.md`](docs/M4_SETUP.md).
 
 ```
 packages/sdfb-core/    no Beam, no GCP, no torch. Pydantic, codegen, ABC, prompt templates.
+                       Engines: b1_rag, b2_library, and b4_great (LOCAL LOOP ONLY, ADR 0053;
+                       torch/transformers from the [embedding] extra, imported in setup()).
 packages/sdfb-beam/    imports sdfb-core; adds apache-beam[gcp], pandera, pandas.
                        Optional extras: [gpu] (vllm+torch), [embedding] (faiss+transformers),
                                         [library] (sdgx — B.2 candidate),
@@ -96,6 +98,7 @@ Import direction is **strict**: `sdfb-beam` depends on `sdfb-core`, never the ot
 ## Entry points
 
 - `packages/sdfb-core/src/sdfb_core/engines/base.py` — `GenerationEngine` ABC + `ModelClient` Protocol (the seam).
+- `packages/sdfb-core/src/sdfb_core/engines/b4_great/` — `b4_great`, **local loop only** (ADR 0053): a causal language model fine-tuned on the reference rows writes whole rows (`serialise.py` pure Python, `model.py` the only torch code, `engine.py` a `B2LibraryEngine` subclass). Opt-in exception to ADR 0013; needs `great.base_model_uri`, a local directory (`scripts/local/bootstrap_macos.sh --great_weights`, `config/generator.local.great.example.yaml`). Not in `composer/` nor the Flex template.
 - `packages/sdfb-core/src/sdfb_core/config/` — GeneratorConfig (types) + catalogue (prose); `generator.yaml` there holds every default value (`config/generator.yaml` links to it; its comments are rendered from the catalogue, ADR 0043).
 - `packages/sdfb-core/src/sdfb_core/record.py` — the generation record (the `validation_runs` record columns and the config snapshot, ADR 0044); `sdfb_core/version.py` — `generator_version`.
 - `packages/sdfb-beam/src/sdfb_beam/pipeline.py` — `build_pipeline()` composer.
@@ -160,6 +163,7 @@ M1 is complete end to end, laptop and Dataflow. The work since has been relation
 - **How to validate a run after it lands** (duplication/memorization/schema defects traced to code + Dataflow observability) → [`.github/prompts/end_to_end_validation_report_generation.prompt.md`](.github/prompts/end_to_end_validation_report_generation.prompt.md).
 - **How good is what landed, for one evaluation or a fleet of them** (engine status per level and family on a fixed rubric, configuration quick wins, code-level candidates; a judge over the deterministic digest of `scripts/e2e/evaluation_digest.py`, `oss/` aliased for every table) → [`.github/prompts/end_to_end_evaluation_report_generation.prompt.md`](.github/prompts/end_to_end_evaluation_report_generation.prompt.md); on the code side, the `evaluation-interpreter` agent.
 - **Did PK/FK enforcement actually happen on a relational job** (registry-derived contract, launch milestones, read-only `bq` PK-duplicate / orphan / fan-out queries cross-checked against `validation_runs`) → [`.github/prompts/e2e_fk_pk_validator.prompt.md`](.github/prompts/e2e_fk_pk_validator.prompt.md).
+- **A language model that writes whole rows (`b4_great`: what it writes and what stays with B.2, its milestones, its limits; local loop only)** → [ADR 0053](docs/adr/0053-b4-language-model-row-writer.md) · [engine README](packages/sdfb-core/src/sdfb_core/engines/b4_great/README.md).
 - **What was decided and why** → [`docs/adr/`](docs/adr/) (durable ADRs).
 - **What changed in a release, and where to write it** (the `[Unreleased]` block the release Action promotes into the tag's GitHub Release) → [`CHANGELOG.md`](CHANGELOG.md).
 - **What's the current scope and what's deferred** → [`docs/ROADMAP.md`](docs/ROADMAP.md).

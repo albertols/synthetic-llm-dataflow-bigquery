@@ -12,7 +12,13 @@
   unchanged. *Note 2026-11-16:* what a working fit would take and the
   backend options are assessed in
   [the B.2 backend assessment](../designs/2026-11-16-b2-library-backend-assessment.md);
-  no decision is taken there.
+  no decision is taken there. *Note 2026-12-05:*
+  [ADR 0053](0053-b4-language-model-row-writer.md) adds `b4_great`, an
+  engine that does decode the bulk rows one by one (GReaT, the alternative
+  rejected below). It is opt-in and offered on the local loop only, so that
+  the method can be measured against the spine; this decision stays in
+  force for `b1_rag` and `b2_library`, the only engines a Dataflow launch
+  can name.
 - **Figures**: the spine's fidelity primitives and the rejected per-row-LLM
   alternative (GReaT) are drawn in
   [`2026-08-05-source-table-stats.md`](../designs/2026-08-05-source-table-stats.md)

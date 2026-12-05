@@ -37,6 +37,9 @@ sentinels) and is rendered the way B.2 renders it.
 
 Pure Python: no torch, no transformers, no NumPy call. Importing this
 module needs only sdfb-core's base dependencies.
+
+Design: docs/DESIGN.md §2 Engines
+(ADR 0053).
 """
 
 from __future__ import annotations

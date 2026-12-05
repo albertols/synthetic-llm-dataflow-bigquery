@@ -64,6 +64,7 @@ These tests run on the laptop with `FakeModelClient`. No GPU, no GCP.
 | `MinimalEngine` test driver | `packages/sdfb-tests/src/sdfb_tests/fakes.py` | ✅ done |
 | `B2LibraryEngine` (B.2) | `packages/sdfb-core/src/sdfb_core/engines/b2_library/` | ✅ M1 §6 (sdgx + NumPy spine) |
 | `B1RagEngine` (B.1) | `packages/sdfb-core/src/sdfb_core/engines/b1_rag/` | ✅ M1 §7 (FAISS retrieval + distribution inference) |
+| `B4GreatEngine` (B.4) | `packages/sdfb-core/src/sdfb_core/engines/b4_great/` | ✅ local loop only (ADR 0053): the opt-in exception to the spine above, a fine-tuned language model decodes each row; a `B2LibraryEngine` subclass. Its contract-test param carries `@pytest.mark.torch` |
 
 ADR: [`docs/adr/0006-generation-engine-abc.md`](../../docs/adr/0006-generation-engine-abc.md).
 

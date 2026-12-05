@@ -38,6 +38,9 @@ on the local loop only.
 
 PURE sdfb-core at import: `torch` and `transformers` are imported inside
 `model.RowModel`, on first use.
+
+Design: docs/DESIGN.md §2 Engines
+(ADR 0013, 0053).
 """
 
 from __future__ import annotations

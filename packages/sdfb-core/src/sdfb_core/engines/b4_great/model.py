@@ -35,6 +35,9 @@ disk and nothing is pickled.
 The device is CUDA when there is one and the CPU otherwise. Apple's MPS is
 never picked: on a development Mac it shares its memory with the local
 model server (ADR 0047).
+
+Design: docs/DESIGN.md §2 Engines; §3 Serving; §6 Throughput
+(ADR 0034, 0047, 0053).
 """
 
 # Heavy or optional dependencies are imported lazily, where they are used.

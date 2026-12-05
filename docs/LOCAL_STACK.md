@@ -210,12 +210,16 @@ uv run python scripts/local/loop.py run --table transactions --source_dataset pa
 ```bash
 uv run python scripts/local/run_local.py --table customers                        # real LLM
 uv run python scripts/local/run_local.py --table customers --engine b2_library
+uv run python scripts/local/run_local.py --table users --source_dataset thelook_ecommerce --pk_cols id \
+    --engine b4_great --config config/generator.local.great.example.yaml          # a fine-tuned model writes the rows
 uv run python scripts/local/run_local.py --table customers -- --client_type=fake  # no model at all
 uv run python scripts/local/run_local.py --table users \
     --source_dataset thelook_ecommerce --pk_cols id                               # one public table
 ```
 
 Every run **overwrites** the tables it lands, so a second run starts where the first did (`-- --write_disposition=append` keeps earlier rows).
+
+**`--engine b4_great`** is a third engine, offered here and in `loop.py` only ([ADR 0053](adr/0053-b4-language-model-row-writer.md)): a small causal language model, fine-tuned on the reference rows, writes whole rows. It needs `scripts/local/bootstrap_macos.sh --great_weights` once (the base model into `models/distilgpt2/v1`, and torch and transformers into the environment) and a config that sets `great.base_model_uri`, which `config/generator.local.great.example.yaml` does. The fine-tuning runs on the CPU before the first row, never on the Metal GPU the model server uses, and stops at `great.fit_seconds_max` (900 s) if its steps are not done; `great_fitted` says how it ended and `great_sampled` how many sampled rows were refused. What it writes, what stays with `b2_library` and its limits: [the engine's README](../packages/sdfb-core/src/sdfb_core/engines/b4_great/README.md).
 
 ### Relational launches: `--relationships`
 

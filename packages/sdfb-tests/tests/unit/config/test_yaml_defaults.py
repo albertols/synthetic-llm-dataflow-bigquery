@@ -14,8 +14,9 @@
 """`generator.yaml` holds the defaults; the model keeps the types only
 (ADR 0043).
 
-Design: docs/DESIGN.md §4 Relational generation; §5 Fidelity; §8 Configuration
-(ADR 0043, 0045, 0048).
+Design: docs/DESIGN.md §2 Engines; §4 Relational generation; §5 Fidelity;
+§8 Configuration
+(ADR 0043, 0045, 0048, 0053).
 """
 from __future__ import annotations
 

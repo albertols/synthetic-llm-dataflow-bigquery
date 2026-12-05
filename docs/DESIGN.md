@@ -111,6 +111,14 @@ flowchart TB
   and the releases that have it pin numpy<2, so every b2 table is sampled
   by the NumPy empirical backend; a once-per-process probe says so in the
   worker log (`b2_backend_fallback reason=sdgx_incompatible`).
+- **`b4_great`** is the one exception to the claim above, and it is opt-in
+  and offered on the local loop only ([ADR 0053](adr/0053-b4-language-model-row-writer.md)). It writes each reference row as
+  a sentence, fine-tunes a small causal language model on those sentences
+  once per worker process, from a local directory and offline, and samples
+  rows from it; a sampled row that does not parse into typed values is
+  drawn again and never padded. Keys, foreign keys, free text and the
+  columns of a table too wide for the model stay with `b2_library`'s code.
+  A Dataflow launch cannot name it.
 - Each run logs one `generation_plan` line naming the strategy chosen for every
   column, so the synthesis is auditable from worker logs.
 
@@ -141,7 +149,8 @@ each one logs: [`RUN_PLAYBOOK.md` §6e](RUN_PLAYBOOK.md#6e---rag_row_docs_limit-
 
 Code: [`sdfb_core/engines/base.py`](../packages/sdfb-core/src/sdfb_core/engines/base.py),
 [`engines/b1_rag/`](../packages/sdfb-core/src/sdfb_core/engines/b1_rag),
-[`engines/b2_library/`](../packages/sdfb-core/src/sdfb_core/engines/b2_library).
+[`engines/b2_library/`](../packages/sdfb-core/src/sdfb_core/engines/b2_library),
+[`engines/b4_great/`](../packages/sdfb-core/src/sdfb_core/engines/b4_great).
 
 ## 3. Serving: a vLLM server owned by the engine
 
@@ -841,6 +850,7 @@ record; the section is where this document summarizes it.
 | 0046 | [§4 Relational generation](#4-relational-generation) | [A driving tuple is a candidate key of its owner](adr/0046-driving-key-candidate-keys.md) |
 | 0047 | [§3 Serving](#3-serving-a-vllm-server-owned-by-the-engine) | [A local Apple Silicon stack: the production client over vllm-metal, BigQuery and GCS emulators](adr/0047-local-macos-inference-and-emulators.md) |
 | 0048 | [§5 Fidelity](#5-fidelity-value-pools-and-constraints) | [The columns of a row are drawn together](adr/0048-row-coherent-sampling.md) |
+| 0053 | [§2 Engines](#2-engines-and-the-llm-as-a-distribution-estimator) | [A fine-tuned language model writes whole rows (`b4_great`, local loop only)](adr/0053-b4-language-model-row-writer.md) |
 <!-- adr-map:end -->
 
 ## 10. Figure provenance

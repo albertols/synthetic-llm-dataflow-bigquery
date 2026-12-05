@@ -20,6 +20,9 @@ engine loads them in ``setup()``, from the `embedding` extra.
 Offered on the local loop only (`scripts/local/run_local.py`,
 `scripts/local/loop.py`): the Composer DAG and the Flex template do not
 accept the name.
+
+Design: docs/DESIGN.md §2 Engines
+(ADR 0053).
 """
 
 from __future__ import annotations

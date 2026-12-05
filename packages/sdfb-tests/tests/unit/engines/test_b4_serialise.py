@@ -15,6 +15,9 @@
 
 Pure Python: these tests run everywhere, with no torch. Every row here is
 invented.
+
+Design: docs/DESIGN.md §2 Engines
+(ADR 0053).
 """
 
 # Test module: pytest fixtures are intentional.
