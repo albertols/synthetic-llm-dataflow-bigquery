@@ -10,6 +10,19 @@ Measured numbers behind these releases live in [`docs/releases/`](docs/releases/
 
 ### 🚀 Added
 
+### 🔧 Changed
+
+### ⚡ Performance
+
+### 🐛 Fixed
+
+### 🗑️ Removed
+
+### 📗 Docs
+
+## [v0.11.0] — 2026-12-05
+
+### 🚀 Added
 - **`generation.row_structure: coupled`: `b1_rag` draws the columns of a row together** ([ADR 0048](docs/adr/0048-row-coherent-sampling.md); measured in [the design document](docs/designs/2026-12-03-row-coherent-sampling.md)). A file key (`--config_uri`) and the default (see **Changed**); `independent` generates the rows of every release before it. Coupled, a row plan is fitted once per setup from the reference sample:
   - **a Gaussian copula over the engine's own marginals** (`sdfb_core/engines/joint/coupling.py`): each column keeps its distribution, and the uniforms that feed the columns are drawn together. Columns NULL on the same reference rows share one decision; a numeric column's dominant value (a tip of zero) has a latent of its own; a category column with no order of its own is ordered along the latent it explains best;
   - **columns that are a function of others are computed, not drawn** (`sdfb_core/engines/joint/relations.py`): a gap added to its base for a pair that is ordered and tight, a total added up from its parts plus the amount no column carries, a calendar part read off an instant, a label looked up from its code. Each rule is read off the sample and kept at 99 % support (99.9 % for a lookup);
@@ -21,7 +34,6 @@ Measured numbers behind these releases live in [`docs/releases/`](docs/releases/
 - [`config/generator.local.coupled.example.yaml`](config/generator.local.coupled.example.yaml): the local stack's config with the three keys above on, for `loop.py run --config`; and [`config/generator.local.independent.example.yaml`](config/generator.local.independent.example.yaml), with the three as they were in every release before, which the loop's baseline sweeps now name.
 
 ### 🔧 Changed
-
 - **Three `b1_rag` defaults move, so a launch without a config file generates other rows** ([ADR 0048](docs/adr/0048-row-coherent-sampling.md), revision of 2026-12-04): `generation.row_structure` is `coupled` (was `independent`), `generation.min_value_count` is `10` (was `0`) and `free_text.closed_vocabulary_unseen_mass` is `0.01` (was off). `generation.row_structure_llm` stays `off`. The evidence is the local loop's; **not yet run on Dataflow**, which now decides whether the defaults stay.
   - **The first launch is cold**: free-text pools, RAG chunks and fan-out measurements are built again, under suffixed keys. A file that sets the old value finds the rows stored before.
   - **The way back** is a `config_uri` file with the three old values (never `sdfb_env.yaml`: these keys have no launch parameter). In a file, `closed_vocabulary_unseen_mass: null` now means off, so an environment file that restates these keys keeps what it says.
@@ -29,14 +41,7 @@ Measured numbers behind these releases live in [`docs/releases/`](docs/releases/
   - `b2_library` reads none of the three and lands the rows it did.
 - **A cache key is unsuffixed at the value its rows were built under**, not at whatever the default is now ([ADR 0043](docs/adr/0043-generator-config.md), revision of 2026-12-04; `sdfb_core/config/salt.py::BUILT_UNDER`). A default of a cache-shaping key can move without handing the rows stored under the old value to the new one; a test freezes the built-under value of every shaping key.
 
-### ⚡ Performance
-
-### 🐛 Fixed
-
-### 🗑️ Removed
-
 ### 📗 Docs
-
 - The evaluation prompt's lever map names the four new keys (premise P10): lost pairs, a split NULL block, an invented code list and replayed rare values now point at a setting before they point at code. `evaluation_digest.py` carries the keys in each evaluation's knobs.
 
 ## [v0.10.0] — 2026-12-05
