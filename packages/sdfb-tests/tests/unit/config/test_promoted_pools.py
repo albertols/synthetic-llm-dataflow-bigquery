@@ -419,7 +419,13 @@ def test_two_configs_in_one_process_never_share_a_cached_pool():
 
 
 def test_the_engine_hands_its_ladder_to_the_yield_loop(monkeypatch):
-  cfg = _cfg("free_text", pool_parallel_choices=2, pool_values_per_call=16)
+  # Rounds of a fixed width: with an allowance (the default) a round is
+  # sized from what the pool misses, and `n` is no longer the config's.
+  cfg = _cfg(
+      "free_text",
+      pool_parallel_choices=2,
+      pool_values_per_call=16,
+      pool_max_sequences=None)
   seen = []
   real = b1e._pool_llm_yield
 

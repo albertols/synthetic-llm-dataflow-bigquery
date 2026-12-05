@@ -90,8 +90,10 @@ SNAPSHOT: dict[str, public_data.Snapshot] = {
 }
 
 # What each column holds, in this project's words; the facts are those of
-# the TLC trip record data dictionary. The source tables carry them so that
-# a launch sees described columns, as it does on a curated warehouse table.
+# the TLC trip record data dictionary. A launch reads its descriptions from
+# the LANDING table and strips the source's, so the seed step provisions the
+# landing table with them (`seed_emulators.provision_landing`); the source
+# tables carry them too, for whoever reads the table.
 DESCRIPTIONS: dict[str, str] = {
     "vendor_id":
         "Code of the provider that sent the record.",

@@ -38,7 +38,7 @@ Design: docs/DESIGN.md §2 Engines; §3 Serving; §4 Relational generation;
 §5 Fidelity; §6 Throughput; §7 Validation and the dead-letter queue;
 §8 Configuration
 (ADR 0019, 0022, 0023, 0024, 0027, 0028, 0029, 0030, 0031, 0032, 0034, 0035,
-0036, 0037, 0038, 0039, 0043, 0044, 0045, 0046, 0047).
+0036, 0037, 0038, 0039, 0043, 0044, 0045, 0046, 0047, 0050).
 """
 
 # Heavy or optional dependencies are imported lazily, where they are used.
@@ -81,7 +81,12 @@ from apache_beam.options.pipeline_options import (
 from google.cloud import bigquery
 from sdfb_core.codegen import derive_bq_load_schema
 from sdfb_core.config.defaults import defaults_digest
-from sdfb_core.config.model import DEFAULT_CONFIG, GeneratorConfig, value_of
+from sdfb_core.config.model import (
+    DEFAULT_CONFIG,
+    GeneratorConfig,
+    server_flags,
+    value_of,
+)
 from sdfb_core.config.resolve import (
     PROVENANCE_FILE,
     PROVENANCE_FLAG,
@@ -1190,12 +1195,18 @@ def build_model_client(
     vllm_dtype: str = "auto",
     vllm_max_model_len: str = "8192",
     cross_process: bool = False,
+    vllm_server_args: str = "",
 ) -> ModelClient:
   """Lazy factory — avoids importing vLLM on machines that don't have it.
 
     ``cross_process`` (ADR 0034) tells the vLLM client that sibling SDK
     PROCESSES on the worker will race it for the one GPU — see
-    `resolve_cross_process`."""
+    `resolve_cross_process`. ``vllm_server_args`` (ADR 0050,
+    `serving.vllm_server_args`) are more flags for the server's command
+    line; one that pins `gpu-memory-utilization` replaces the share the
+    client derives from the free VRAM. The client keeps them apart from its
+    own: a server that exits before it is ready is started once more without
+    them."""
   if client_type == "fake":
     from sdfb_beam.handlers.fake_client import FakeModelClient
     # Empty pool — caller is expected to override for any real smoke test.
@@ -1220,13 +1231,16 @@ def build_model_client(
         model_uri=model_uri,
         vllm_server_kwargs=kwargs,
         cross_process=cross_process,
+        server_flags=server_flags(vllm_server_args),
     )
   if client_type == "vllm_local":
     from sdfb_beam.handlers.vllm_local_client import VLLMLocalModelClient
     # ADR 0047: the production client over a local Apple Silicon server.
     # No dtype flag: the local server runs the checkpoint's own precision.
     return VLLMLocalModelClient(
-        model_uri=model_uri, max_model_len=str(vllm_max_model_len).strip())
+        model_uri=model_uri,
+        max_model_len=str(vllm_max_model_len).strip(),
+        server_flags=server_flags(vllm_server_args))
   raise ValueError(f"Unknown client_type: {client_type}")
 
 
@@ -4474,6 +4488,7 @@ def _run_one_table(
       vllm_dtype=args.vllm_dtype,
       vllm_max_model_len=args.vllm_max_model_len,
       cross_process=cross_process,
+      vllm_server_args=config_of(args).serving.vllm_server_args,
   )
   # pylint: disable-next=protected-access
   args._write_status_reason = status_reason_supported(
@@ -4774,6 +4789,7 @@ def _run_relational_job(
       vllm_dtype=args.vllm_dtype,
       vllm_max_model_len=args.vllm_max_model_len,
       cross_process=cross_process,
+      vllm_server_args=config_of(args).serving.vllm_server_args,
   )
   # ADR 0036: a grandchild's derived row count depends on its parent's
   # RESOLVED count (itself possibly derived), not the launch's flat

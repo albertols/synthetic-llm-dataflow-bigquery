@@ -30,14 +30,15 @@ sdfb_core but `config.defaults`: everything else may import it.
 
 Design: docs/DESIGN.md §3 Serving; §4 Relational generation; §5 Fidelity;
 §8 Configuration
-(ADR 0014, 0028, 0030, 0031, 0033, 0037, 0038, 0043, 0045, 0047, 0048).
+(ADR 0014, 0028, 0030, 0031, 0033, 0037, 0038, 0043, 0045, 0047, 0048, 0050).
 """
 from __future__ import annotations
 
+import re
 from typing import Annotated, Any, ClassVar, Literal
 
-from pydantic import (BaseModel, BeforeValidator, ConfigDict, Field,
-                      model_validator)
+from pydantic import (AfterValidator, BaseModel, BeforeValidator, ConfigDict,
+                      Field, model_validator)
 
 from sdfb_core.config.defaults import CONFIG_VERSION, load_defaults
 
@@ -114,6 +115,48 @@ def _row_docs(value: Any) -> Any:
 
 
 CliBoolFalse = Annotated[str, _true_or("false")]
+# The server flags the client or a key of their own already set: naming one
+# in `serving.vllm_server_args` would say it twice.
+OWNED_SERVER_FLAGS = frozenset(
+    {"model", "served-model-name", "host", "port", "dtype", "max-model-len"})
+_SERVER_FLAG = re.compile(r"[a-z][a-z0-9-]*")
+
+
+def server_flags(text: str) -> dict[str, str | bool]:
+  """`serving.vllm_server_args` as the server's flags: flag -> its value,
+    or True for a flag that takes none.
+
+    Tokens are separated by spaces and written `flag` or `flag=value`,
+    without the leading dashes (`language-model-only
+    gpu-memory-utilization=0.92`). An underscore reads as a dash.
+
+    Raises:
+      ValueError: a token that is not a flag, a flag given twice, or one of
+        `OWNED_SERVER_FLAGS`.
+    """
+  flags: dict[str, str | bool] = {}
+  for token in text.split():
+    name, given, value = token.partition("=")
+    name = name.replace("_", "-")
+    if not _SERVER_FLAG.fullmatch(name) or (given and not value):
+      raise ValueError(
+          f"vllm_server_args: {token!r} is not `flag` or `flag=value` "
+          "(lowercase, without the leading dashes)")
+    if name in OWNED_SERVER_FLAGS:
+      raise ValueError(
+          f"vllm_server_args: {name!r} is set by the client or by a key of "
+          "its own (model_uri, vllm_dtype, vllm_max_model_len)")
+    if name in flags:
+      raise ValueError(f"vllm_server_args: {name!r} is given twice")
+    flags[name] = value if given else True
+  return flags
+
+
+def _server_args(text: str) -> str:
+  server_flags(text)
+  return " ".join(text.split())
+
+
 CliBoolEmpty = Annotated[str, _true_or("")]
 NumericText = Annotated[str, BeforeValidator(_numeric_text)]
 CsvText = Annotated[str, BeforeValidator(_csv_text)]
@@ -281,6 +324,13 @@ class FreeTextSettings(_Section):
   # choices under a pinned seed, a different shape entirely. The prompt stays
   # byte-identical across attempts (stable prefix ⇒ vLLM APC / LMCache-ready).
   pool_parallel_choices: int = _const(ge=1)
+  # A round of `pool_parallel_choices` lists fills a pool of 512 in five to
+  # eight round trips, each waiting for the last. With this set, a round asks
+  # for what the pool still misses at the yield seen so far, and the lists of
+  # all the ladders running at once never exceed it: the sequences the model
+  # server then holds in its KV cache. Null keeps every round at
+  # `pool_parallel_choices`.
+  pool_max_sequences: int | None = _const(ge=1)
   # Stagnation exit (2026-07-23 E2E): 2 of 3 pool columns rode the full
   # 2*ceil(target/32)=32-call budget (~30 min of T4 setup) while marginal
   # novel yield had collapsed to cross-call duplicates and prompt echoes.
@@ -431,6 +481,10 @@ class ServingSettings(_Section):
   # None = derived from gpu (DTYPE_OF_GPU); an explicit value wins.
   vllm_dtype: VllmDtype | None = _flag()
   vllm_max_model_len: NumericText = _flag()
+  # ADR 0050: flags for the server's command line that have no key of their
+  # own (`server_flags` reads them). A file key: a flag belongs to one model
+  # on one GPU, which is what an environment's file describes.
+  vllm_server_args: Annotated[str, AfterValidator(_server_args)] = _const()
   autoscaling: Literal["auto", "throughput", "fixed"] = _flag()
   initial_workers: NumericText = _flag()
   # The launch's GPU, worker topology and launcher VM: the Composer DAG

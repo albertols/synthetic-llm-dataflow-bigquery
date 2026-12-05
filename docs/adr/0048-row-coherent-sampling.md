@@ -144,7 +144,7 @@ On Dataflow, before the default moves (*since the revision: for the default to s
 
 `generation.row_structure_llm` stays `off`: on the loop's table the model proposed only what the search had already found (the design document, §3).
 
-**Why now, ahead of the Dataflow acceptance.** The maintainer's decision. None of the three has a flag, so the Composer overlay cannot carry them ([ADR 0043](0043-generator-config.md) R2): an environment that wants them needs a config file on every launch, and the acceptance run is better made on the image as it would ship. The evidence is unchanged and still a laptop's: on the loop's wide table the three together take the pairs that lost their dependence from 18 of 18 to 1, with the copying tests unchanged (the design document, §1). What moved is who has to act: a deployment that wants the old rows now sets three keys.
+**Why now, ahead of the Dataflow acceptance.** The maintainer's decision. None of the three has a flag, so the Composer overlay cannot carry them ([ADR 0043](0043-generator-config.md) R2): an environment that wants them needs a config file on every launch, and the acceptance run is better made on the image as it would ship. The evidence is unchanged and still a laptop's: on the loop's wide table the three together keep nearly every pair whose dependence the independent draws lose, with the copying tests unchanged (the design document, §1, has the readings). What moved is who has to act: a deployment that wants the old rows now sets three keys.
 
 ### R1 — Stored caches stay apart
 

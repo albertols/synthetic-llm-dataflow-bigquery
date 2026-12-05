@@ -78,6 +78,7 @@ import open_data
 import public_data
 import pyarrow as pa
 import skew_scenarios
+import text_scenarios
 from google.cloud import bigquery, storage
 from sdfb_core.codegen.derive_bq_ddl import derive_bq_load_schema
 from sdfb_tests.fixtures import load_ddl, load_reference
@@ -106,6 +107,7 @@ LANDING_FOR = {
     SOURCE_DATASET: LANDING_DATASET,
     PUBLIC_SOURCE_DATASET: PUBLIC_LANDING_DATASET,
     skew_scenarios.SOURCE_DATASET: skew_scenarios.LANDING_DATASET,
+    text_scenarios.SOURCE_DATASET: text_scenarios.LANDING_DATASET,
     **{
         open_data.source_dataset(name): open_data.landing_dataset(name)
         for name in open_data.DATASETS
@@ -296,7 +298,9 @@ def seed_scenarios(client: bigquery.Client,
                    names: tuple[str, ...],
                    replace: bool = False,
                    rows: int | None = None) -> None:
-  """The named skew scenarios as partitioned source tables.
+  """The named skew scenarios as partitioned source tables, with their
+    landing tables provisioned empty and described (a launch reads its
+    column descriptions there).
 
     The public files are downloaded first if they are not on disk. `rows`
     asks for that many rows instead of each scenario's own count (as many
@@ -318,6 +322,8 @@ def seed_scenarios(client: bigquery.Client,
         replace,
         fields=skew_scenarios.schema(table),
         partition_by=skew_scenarios.PARTITION_COLUMN)
+    provision_landing(client, skew_scenarios.LANDING_DATASET, name,
+                      skew_scenarios.schema(table), replace)
 
 
 def provision_landing(client: bigquery.Client,
@@ -343,6 +349,26 @@ def provision_landing(client: bigquery.Client,
   client.create_table(bigquery.Table(fqn, schema=load_safe_schema(fields)))
   print(f"provisioned {fqn}: described, empty")
   return True
+
+
+def seed_text(client: bigquery.Client,
+              gcs: storage.Client,
+              names: tuple[str, ...],
+              replace: bool = False) -> None:
+  """The named text scenarios (`text_scenarios.py`): the public rows again
+    as source tables, and their landing tables provisioned with the column
+    descriptions that send text to the model. The public files are
+    downloaded first if they are not on disk."""
+  public_data.fetch()
+  tables = public_data.read()
+  for dataset in (text_scenarios.SOURCE_DATASET,
+                  text_scenarios.LANDING_DATASET):
+    ensure_dataset(client, dataset)
+  for name in names:
+    table = text_scenarios.build(name, tables)
+    load_table(client, gcs, text_scenarios.SOURCE_DATASET, name, table, replace)
+    provision_landing(client, text_scenarios.LANDING_DATASET, name,
+                      text_scenarios.schema(name, table), replace)
 
 
 def seed_open(client: bigquery.Client,
@@ -376,6 +402,7 @@ def seed(tables: tuple[str, ...] = FIXTURE_TABLES,
          replace: bool = False,
          scenarios: tuple[str, ...] = (),
          scenario_rows: int | None = None,
+         texts: tuple[str, ...] = (),
          *,
          opens: tuple[str, ...] = (),
          open_rows: int | None = None) -> None:
@@ -387,6 +414,7 @@ def seed(tables: tuple[str, ...] = FIXTURE_TABLES,
     row), and `replace` reloads public tables that already exist.
     `scenarios` names the skew scenarios to load; none by default.
     `scenario_rows` sizes them (default: each scenario's own row count).
+    `texts` names the text scenarios to load; none by default.
     `opens` names the open datasets to load (`open_data.py`), `open_rows`
     the rows of each one's root table.
     """
@@ -408,6 +436,8 @@ def seed(tables: tuple[str, ...] = FIXTURE_TABLES,
   if scenarios:
     seed_scenarios(client, gcs, scenarios, replace or bool(scenario_rows),
                    scenario_rows)
+  if texts:
+    seed_text(client, gcs, texts, replace)
   if opens:
     seed_open(client, gcs, opens, replace or open_rows is not None, open_rows)
 
@@ -451,6 +481,14 @@ def main(argv: list[str] | None = None) -> int:
       f"({skew_scenarios.DEFAULT_ROWS:,}): the scenario is rebuilt at that "
       "size, up to every trip in the public files (about 1.1 million)")
   parser.add_argument(
+      "--text",
+      action="append",
+      choices=[*text_scenarios.SCENARIOS, ALL_SCENARIOS],
+      help="text scenario to load into "
+      f"{text_scenarios.SOURCE_DATASET}, repeatable; `{ALL_SCENARIOS}` "
+      "loads every one, downloading the public tables first if needed "
+      "(default: none)")
+  parser.add_argument(
       "--open",
       action="append",
       choices=[*open_data.DATASETS, ALL_SCENARIOS],
@@ -471,6 +509,9 @@ def main(argv: list[str] | None = None) -> int:
   scenarios = tuple(args.scenario or ())
   if ALL_SCENARIOS in scenarios:
     scenarios = tuple(skew_scenarios.SCENARIOS)
+  texts = tuple(args.text or ())
+  if ALL_SCENARIOS in texts:
+    texts = tuple(text_scenarios.SCENARIOS)
   opens = tuple(args.open or ())
   if ALL_SCENARIOS in opens:
     opens = tuple(open_data.DATASETS)
@@ -481,6 +522,7 @@ def main(argv: list[str] | None = None) -> int:
       args.replace,
       scenarios,
       args.rows,
+      texts,
       opens=opens,
       open_rows=args.open_rows)
   print("emulators seeded")

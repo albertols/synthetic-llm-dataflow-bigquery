@@ -434,6 +434,64 @@ def test_a_launch_writes_the_stores_a_deployment_provisions(
     assert count["n"] > 0, table
 
 
+@pytest.fixture(scope="session")
+def text_catalog(bigquery_client, public_tables):  # pylint: disable=unused-argument
+  """The `catalog` text scenario at 400 rows, its landing table provisioned
+    empty and described (ADR 0050 D1); returns the scenarios module."""
+  text, seed = _script("text_scenarios"), _script("seed_emulators")
+  from google.cloud import storage
+  table = text.build("catalog", _script("public_data").read(), 400)
+  for dataset in (text.SOURCE_DATASET, text.LANDING_DATASET):
+    seed.ensure_dataset(bigquery_client, dataset)
+  seed.load_table(
+      bigquery_client,
+      storage.Client(),
+      text.SOURCE_DATASET,
+      "catalog",
+      table,
+      replace=True)
+  seed.provision_landing(
+      bigquery_client,
+      text.LANDING_DATASET,
+      "catalog",
+      text.schema("catalog", table),
+      replace=True)
+  return text
+
+
+@pytest.mark.emulator
+def test_a_launch_reads_its_constraints_from_the_landing_table(
+    bigquery_client, text_catalog, milestones):
+  """ADR 0050 D1. The source carries no description and the landing table,
+    provisioned before the launch, carries them all: the launch finds both
+    constraints, samples the pattern one without the model and runs a pool
+    ladder for the other. The descriptions are still on the landing table
+    after the launch has overwritten its rows."""
+  landing = f"{PROJECT}.{text_catalog.LANDING_DATASET}.catalog"
+  source = bigquery_client.get_table(
+      f"{PROJECT}.{text_catalog.SOURCE_DATASET}.catalog")
+  assert not any(field.description for field in source.schema)
+  _run_local([
+      "--table", "catalog", "--source_dataset", text_catalog.SOURCE_DATASET,
+      "--num_rows", "60", "--run_id", f"it-text-{uuid.uuid4().hex[:8]}", "--",
+      "--client_type=fake"
+  ])
+  assert "target_metadata_overlaid" in milestones, milestones
+  assert "prompt_constraints_found" in milestones
+  assert "prompt_constraints_none" not in milestones
+  assert "constraint_sampler_active" in milestones
+  assert "freetext_pool_built" in milestones
+  rows = _rows(bigquery_client, f"SELECT name, sku FROM `{landing}`")
+  assert len(rows) == 60
+  assert all(re.fullmatch(r"[0-9A-F]{32}", row["sku"]) for row in rows)
+  described = {
+      field.name: field.description or ""
+      for field in bigquery_client.get_table(landing).schema
+  }
+  assert all(described.values())
+  assert text_catalog.MARKER in described["name"]
+
+
 @pytest.mark.emulator
 def test_a_scenario_table_keeps_its_partitioning_and_descriptions(
     bigquery_client, taxi_trips):
