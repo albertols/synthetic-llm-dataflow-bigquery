@@ -1,0 +1,296 @@
+#  Copyright 2026 The synthetic-llm-dataflow-bigquery Authors
+#
+#  Licensed under the Apache License, Version 2.0 (the "License");
+#  you may not use this file except in compliance with the License.
+#  You may obtain a copy of the License at
+#
+#      https://www.apache.org/licenses/LICENSE-2.0
+#
+#  Unless required by applicable law or agreed to in writing, software
+#  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#  See the License for the specific language governing permissions and
+#  limitations under the License.
+"""The local loop at scale (`scripts/local/runlock.py`, `pools.py`, and the
+closed sample of `loop.py`), offline.
+
+No emulator and no model. What is pinned:
+
+  - one measurement at a time: a second holder waits, says for whom, and a
+    step started by the holder does not wait for its own parent
+  - a relational launch can be evaluated on a closed sample: roots in the
+    launch's own ranking, every other table the rows that hang from them,
+    and no reference panel claimed where the file does not hold it
+  - `--source_rows 0` seeds every row of an open dataset
+  - pools are kept one row a key and only the missing ones are put back
+  - a launch on the local client says early when the client is not installed
+
+Design: docs/DESIGN.md §1 Architecture (ADR 0047).
+"""
+
+from __future__ import annotations
+
+import importlib
+import multiprocessing
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+# Test module: white-box access is intentional.
+# pylint: disable=protected-access,redefined-outer-name
+
+_LOCAL = Path(__file__).resolve().parents[5] / "scripts" / "local"
+
+
+def _load(name: str):
+  if str(_LOCAL) not in sys.path:
+    sys.path.insert(0, str(_LOCAL))
+  return importlib.import_module(name)
+
+
+@pytest.fixture(scope="module")
+def loop():
+  return _load("loop")
+
+
+@pytest.fixture(scope="module")
+def runlock():
+  return _load("runlock")
+
+
+@pytest.fixture(scope="module")
+def pools():
+  return _load("pools")
+
+
+def _hold(path: str, ready, release) -> None:
+  lock = _load("runlock")
+  with lock.held("the first run", Path(path)):
+    ready.set()
+    release.wait(30)
+
+
+def test_a_second_run_waits_and_says_for_whom(runlock, tmp_path):
+  path = tmp_path / "run.lock"
+  context = multiprocessing.get_context("spawn")
+  ready, release = context.Event(), context.Event()
+  first = context.Process(target=_hold, args=(str(path), ready, release))
+  first.start()
+  try:
+    assert ready.wait(30)
+    assert "the first run" in runlock.holder(path)
+    release.set()
+    with runlock.held("the second run", path, poll_s=0.05) as waited:
+      assert waited >= 0.0
+      assert "the second run" in runlock.holder(path)
+  finally:
+    release.set()
+    first.join(30)
+  assert first.exitcode == 0
+
+
+def test_the_lock_names_who_is_waited_for(runlock, tmp_path, capsys,
+                                          monkeypatch):
+  path = tmp_path / "run.lock"
+  attempts = []
+
+  def flock(handle, how):
+    del handle
+    attempts.append(how)
+    if len(attempts) == 1:
+      path.write_text("pid 1: a sweep of trips\n", encoding="utf-8")
+      raise BlockingIOError
+
+  monkeypatch.setattr(runlock.fcntl, "flock", flock)
+  with runlock.held("mine", path, poll_s=0.0):
+    pass
+  assert "waiting for the local stack: pid 1: a sweep of trips" in (
+      capsys.readouterr().err)
+
+
+def test_a_step_does_not_wait_for_its_own_parent(runlock, tmp_path,
+                                                 monkeypatch):
+  path = tmp_path / "run.lock"
+  with runlock.held("the loop", path):
+    assert runlock.os.environ[runlock.HELD] == "1"
+    # What a child process sees: the variable, and so no second lock.
+    with runlock.held("its launch", path) as waited:
+      assert waited == 0.0
+  assert runlock.HELD not in runlock.os.environ
+  monkeypatch.setenv(runlock.HELD, "1")
+  with runlock.held("a launch started by a holder", tmp_path / "other"):
+    assert not (tmp_path / "other").exists()
+
+
+def _model():
+  edge = SimpleNamespace(
+      cols=("card_id", "user_id"), ref="cards", ref_cols=("card_id", "user_id"))
+  return {
+      "cards": SimpleNamespace(fk=()),
+      "transactions": SimpleNamespace(fk=(edge,)),
+  }
+
+
+def test_a_closed_sample_takes_roots_then_what_hangs_from_them(loop):
+  queries = loop.closed_queries("p", "payments", ["transactions", "cards"],
+                                _model(), 300)
+  assert queries["cards"] == (
+      "SELECT * FROM `p.payments.cards` AS ref ORDER BY "
+      "FARM_FINGERPRINT(TO_JSON_STRING(ref)) LIMIT 300")
+  child = queries["transactions"]
+  # The parent's own query is the only source of kept keys.
+  parent = queries["cards"]
+  assert f"FROM ({parent})) AS up" in child
+  assert "SELECT DISTINCT `card_id`, `user_id`" in child
+  assert ("ON ref.`card_id` = up.`card_id` AND ref.`user_id` = up.`user_id`"
+          in child)
+  # Every row that hangs from a kept root, in the launch's own ranking.
+  assert " LIMIT " not in child.rsplit(") AS up", 1)[1]
+  assert child.endswith("ORDER BY FARM_FINGERPRINT(TO_JSON_STRING(ref))")
+
+
+def test_a_closed_sample_follows_a_chain(loop):
+  model = {
+      "a":
+          SimpleNamespace(fk=()),
+      "b":
+          SimpleNamespace(
+              fk=(SimpleNamespace(cols=("a_id",), ref="a", ref_cols=("id",)),)),
+      "c":
+          SimpleNamespace(
+              fk=(SimpleNamespace(cols=("b_id",), ref="b", ref_cols=("id",)),)),
+  }
+  queries = loop.closed_queries("p", "d", ["c", "b", "a"], model, 5)
+  assert queries["b"] in queries["c"] and queries["a"] in queries["b"]
+
+
+def test_a_table_with_two_parents_is_refused(loop):
+  model = _model()
+  model["merchants"] = SimpleNamespace(fk=())
+  model["transactions"] = SimpleNamespace(
+      fk=(
+          model["transactions"].fk[0],
+          SimpleNamespace(
+              cols=("merchant_id",), ref="merchants", ref_cols=("id",)),
+      ))
+  with pytest.raises(loop.ClosedSampleError, match="2 parents"):
+    loop.closed_queries("p", "d", ["cards", "merchants", "transactions"], model,
+                        10)
+  # A parent that is not in the launch is no parent here.
+  assert "transactions" in loop.closed_queries("p", "d",
+                                               ["cards", "transactions"], model,
+                                               10)
+
+
+def test_a_closed_sample_claims_no_panel_it_does_not_hold(loop):
+  # A root that kept the reference sample and as many held-out rows.
+  assert loop.closed_panel(0, 20_000, 10_000) == 10_000
+  # A root that kept fewer: its rows are all reference rows, none held out.
+  assert loop.closed_panel(0, 2_000, 10_000) == 0
+  # A child: its kept rows are not the launch's sample of that table.
+  assert loop.closed_panel(1, 50_000, 10_000) == 0
+
+
+def test_zero_source_rows_is_every_row_of_an_open_dataset(
+    loop, tmp_path, monkeypatch):
+  seen = []
+  monkeypatch.setattr(
+      loop,
+      "_step",
+      lambda name, argv, log, peaks=None: seen.append(
+          (name, list(argv))) or 0.0)
+  for rows, expected in ((0, ["--open_rows",
+                              "0"]), (500, ["--open_rows", "500"]), (None, [])):
+    seen.clear()
+    loop.fresh_stack("payments", "transactions", tmp_path / "reset.log", rows)
+    (_, argv) = seen[-1]
+    assert argv[-(2 + len(expected)):] == ["--open", "payments", *expected]
+
+
+def test_the_closed_sample_and_pool_flags_are_arguments(loop):
+  args, _ = loop.parse_args([
+      "run", "--table", "transactions", "--source_dataset", "payments",
+      "--relationships", "m.yaml", "--eval_roots", "300", "--fresh",
+      "--keep_pools", "--source_rows", "0"
+  ])
+  assert (args.eval_roots, args.keep_pools, args.source_rows) == (300, True, 0)
+  args, _ = loop.parse_args(["run", "--table", "trips"])
+  assert (args.eval_roots, args.keep_pools, args.source_rows) == (0, False,
+                                                                  None)
+
+
+def _pool(column, digest="d1", values=("a",), target=512):
+  return {
+      "reference_digest": digest,
+      "model_uri": "models/m/v1",
+      "column": column,
+      "target": target,
+      "values": list(values),
+      "stagnated": False,
+      "attempts": 2,
+  }
+
+
+def test_pools_are_kept_one_row_a_key_the_newer_build_winning(pools):
+  kept = [_pool("name", values=("old",)), _pool("city")]
+  stored = [_pool("name", values=("new",)), _pool("name", digest="d2")]
+  rows = pools.merged(kept, stored)
+  assert len(rows) == 3
+  assert next(r for r in rows
+              if pools.key_of(r) == pools.key_of(kept[0]))["values"] == ["new"]
+
+
+def test_only_the_pools_a_store_lacks_are_put_back(pools):
+  kept = [_pool("name"), _pool("city"), _pool("city", target=64)]
+  assert pools.missing(kept, [_pool("name")]) == [kept[1], kept[2]]
+  assert not pools.missing(kept, kept)
+
+
+def test_kept_pools_survive_the_file(pools, tmp_path):
+  path = tmp_path / "_pools" / "freetext_pools.jsonl"
+  assert pools.read_kept(path) == []
+  rows = [_pool("name", values=("Carrer de l'Om", "x")), _pool("city")]
+  pools.write_kept(rows, path)
+  assert pools.read_kept(path) == rows
+  assert "name | 2 | 512 | models/m/v1 | d1" in pools.listing(rows)
+  assert pools.listing([]) == "no pool is kept"
+
+
+class _Store:
+  """The pool store as `pools.py` reads it."""
+  project = "sdfb-local"
+
+  def __init__(self, rows, tables=("freetext_pools",)):
+    self.rows, self.tables, self.loads = rows, tables, []
+
+  def list_tables(self, dataset):
+    del dataset
+    return [SimpleNamespace(table_id=name) for name in self.tables]
+
+  def query(self, sql):
+    del sql
+    return [
+        SimpleNamespace(items=lambda row=row: [(k, tuple(v) if isinstance(
+            v, list) else v) for k, v in row.items()]) for row in self.rows
+    ]
+
+
+def test_saving_reads_the_store_and_tolerates_none(pools, tmp_path):
+  path = tmp_path / "kept.jsonl"
+  assert pools.save(_Store([], tables=()), path) == 0 and not path.exists()
+  assert pools.save(_Store([_pool("name")]), path) == 1
+  # A REPEATED column comes back as a list, as the load job reads it.
+  assert pools.read_kept(path)[0]["values"] == ["a"]
+  assert pools.save(_Store([_pool("city")]), path) == 2
+
+
+def test_the_local_client_is_announced_missing_before_the_launch():
+  run_local = _load("run_local")
+  argv = ["--client_type=vllm_local", "--engine=b1_rag"]
+  assert "--extra local" in run_local.client_note(argv, installed=False)
+  assert run_local.client_note(argv, installed=True) == ""
+  # The last flag wins, as the launcher reads it.
+  assert run_local.client_note([*argv, "--client_type=fake"],
+                               installed=False) == ""
