@@ -198,7 +198,8 @@ class B4GreatEngine(B2LibraryEngine):
     limit = row_model.context
     lengths = []
     training_rows = []
-    for row in rows:
+    # With no column inside the budget there is no sentence to learn.
+    for row in rows if codecs else ():
       sentence = encode_row(row, codecs)
       if sentence is None:
         continue

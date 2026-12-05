@@ -450,6 +450,25 @@ def test_columns_past_the_context_are_sampled_by_b2(tmp_path, caplog):
 
 
 @pytest.mark.torch
+def test_a_context_too_small_for_one_column_fits_no_model(tmp_path, caplog):
+  """Not even the first pair fits 0.8 of a 4-token context: every column is
+    B.2's, nothing is fine-tuned, and the rows still come."""
+  from sdfb_tests.tiny_lm import with_tiny_model
+
+  ctx = with_tiny_model(_ctx(), tmp_path, context=4)
+  caplog.set_level(logging.INFO)
+  engine = B4GreatEngine()
+  engine.setup(_client(), ctx)
+  fit = _milestones(caplog, "great_fitted")[0]
+  assert (int(fit["columns"]), int(fit["steps"])) == (0, 0)
+  fallback = _milestones(caplog, "great_columns_fallback")[0]
+  assert set(json.loads(fallback["reasons"]).values()) == {"over_context"}
+  assert engine._row_model is None
+  assert len(list(engine.generate_batch(5, GenerationConfig(seed=1)))) == 5
+  engine.teardown()
+
+
+@pytest.mark.torch
 def test_a_driven_child_keeps_its_parent_keys(tmp_path):
   """ADR 0036 through B.2's own code: the fan-out and the inherited key are
     not the model's, and each child still gets a row written by it."""

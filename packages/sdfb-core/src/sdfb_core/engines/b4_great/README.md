@@ -97,6 +97,18 @@ weights from `models/` and download nothing. Run the marker on its own:
 `torch` and `faiss` each bring an OpenMP runtime, and one macOS process
 cannot hold both.
 
+For the same reason the default suite, and so `scripts/ci/run_gates.py`,
+does not run on a Mac whose environment has the `embedding` extra: tests
+that were there before this engine import `torch` after others have loaded
+`faiss`, and the process aborts. CI installs neither. On a Mac, run the
+gates in the environment without the extra and the `torch` tests in the one
+with it:
+
+```bash
+uv sync --all-packages --group dev --extra local                     # the gates
+uv sync --all-packages --group dev --extra local --extra embedding   # b4_great and -m torch
+```
+
 ## Limits
 
 - Fine-tuning runs in every worker process, before the first row. On a Mac

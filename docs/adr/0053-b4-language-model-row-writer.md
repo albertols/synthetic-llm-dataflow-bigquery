@@ -146,7 +146,7 @@ The device is CUDA when the process has one and the CPU otherwise. Apple's MPS i
 
 None has a flag, none shapes a persisted cache, and no other engine reads them. Steps, batch, learning rate, temperature and sampling batch are the spike's settings.
 
-Tests that fit and sample carry a new opt-in marker, `torch`, and run with `uv run pytest -m torch -q`: the default environment installs neither `torch` nor `transformers`. They fine-tune a randomly initialised model of a few tens of thousands of parameters whose vocabulary is the test's own invented rows, in a second or two on a CPU. That marker is run on its own: `torch` and `faiss` each bring an OpenMP runtime, and one macOS process cannot hold both.
+Tests that fit and sample carry a new opt-in marker, `torch`, and run with `uv run pytest -m torch -q`: the default environment installs neither `torch` nor `transformers`. They fine-tune a randomly initialised model of a few tens of thousands of parameters whose vocabulary is the test's own invented rows, in a second or two on a CPU. That marker is run on its own: `torch` and `faiss` each bring an OpenMP runtime, and one macOS process cannot hold both. The same limit already applied to the default suite on a Mac whose environment has the `embedding` extra (existing tests import `torch` after others have loaded `faiss`), and this engine is the first reason to install that extra locally: the gates are run in an environment without it, as CI does.
 
 ## Alternatives considered
 

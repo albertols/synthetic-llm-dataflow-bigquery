@@ -111,7 +111,9 @@ fi
 
 # b4_great needs torch and transformers, which the `embedding` extra brings.
 # Once its base model is here the extra stays: a sync without it would
-# remove them again.
+# remove them again. With the extra installed the default test suite does
+# not run on a Mac (torch and faiss in one process); to run the gates,
+# `uv sync --all-packages --group dev --extra local` takes it out again.
 extras=(--extra local)
 if [ "${great_weights}" = true ] || [ -f "${GREAT_DIR}/model.safetensors" ]; then
   extras+=(--extra embedding)
