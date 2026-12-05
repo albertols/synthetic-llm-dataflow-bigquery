@@ -30,7 +30,8 @@ sdfb_core but `config.defaults`: everything else may import it.
 
 Design: docs/DESIGN.md §3 Serving; §4 Relational generation; §5 Fidelity;
 §8 Configuration
-(ADR 0014, 0028, 0030, 0031, 0033, 0037, 0038, 0043, 0045, 0047, 0048).
+(ADR 0014, 0028, 0030, 0031, 0033, 0037, 0038, 0043, 0045, 0047, 0048,
+0052).
 """
 from __future__ import annotations
 
@@ -358,6 +359,40 @@ class RagSettings(_Section):
   embedder_min_free_vram: int = _const(ge=0)
 
 
+class DiffusionSettings(_Section):
+  """b3_diffusion: the size, the fit and the sampling of its row model."""
+  SECTION = "diffusion"
+  # ADR 0052 — the fit runs once per worker process, in the engine's
+  # setup(): `fit_steps` optimiser steps of `batch_rows` reference rows
+  # each, stopped early at `fit_seconds_max` of wall clock. A fit the clock
+  # stops is not reproducible across machines; one the steps end is.
+  fit_steps: int = _const(ge=1)
+  fit_seconds_max: int = _const(ge=1)
+  batch_rows: int = _const(ge=1)
+  # The denoiser: `layers` hidden layers of `hidden_width` units.
+  hidden_width: int = _const(ge=8)
+  layers: int = _const(ge=1)
+  # DDIM steps per sampled chunk, out of the 1,000 the model is fitted on.
+  sample_steps: int = _const(ge=1, le=1000)
+  # A category column takes one feature per value up to this many; above
+  # it the rarest values share one slot.
+  max_categories: int = _const(ge=2)
+  # Columns are encoded in schema order until the row is this wide; the
+  # rest are drawn on their own. It may not exceed hidden_width: the
+  # denoiser predicts noise of the row's width through its hidden layers.
+  max_encoded_width: int = _const(ge=1)
+
+  @model_validator(mode="after")
+  def _row_fits_the_hidden_layers(self) -> DiffusionSettings:
+    if self.max_encoded_width > self.hidden_width:
+      raise ValueError(
+          f"max_encoded_width ({self.max_encoded_width}) must not exceed "
+          f"hidden_width ({self.hidden_width}): the denoiser predicts noise "
+          "as wide as the encoded row through its hidden layers, and a "
+          "narrower layer cannot carry it")
+    return self
+
+
 class GuardrailSettings(_Section):
   """The gate: environment tier, uniqueness and the landing write mode."""
   SECTION = "guardrails"
@@ -456,6 +491,7 @@ SECTION_TYPES: dict[str, type[_Section]] = {
     "generation": GenerationSettings,
     "free_text": FreeTextSettings,
     "rag": RagSettings,
+    "diffusion": DiffusionSettings,
     "guardrails": GuardrailSettings,
     "relational": RelationalSettings,
     "serving": ServingSettings,
@@ -474,6 +510,7 @@ class GeneratorConfig(BaseModel):
   generation: GenerationSettings = Field(default_factory=GenerationSettings)
   free_text: FreeTextSettings = Field(default_factory=FreeTextSettings)
   rag: RagSettings = Field(default_factory=RagSettings)
+  diffusion: DiffusionSettings = Field(default_factory=DiffusionSettings)
   guardrails: GuardrailSettings = Field(default_factory=GuardrailSettings)
   relational: RelationalSettings = Field(default_factory=RelationalSettings)
   serving: ServingSettings = Field(default_factory=ServingSettings)

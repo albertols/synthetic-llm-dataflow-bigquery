@@ -196,11 +196,20 @@ _ROW_STRUCTURE_LLM_KEY_LINES = 9
 # ADR 0048's generation.min_value_count: blank, three lines of purpose,
 # three of ↑/↓, the value.
 _MIN_VALUE_COUNT_KEY_LINES = 8
+# ADR 0052's `diffusion` section, exactly: the four lines every section
+# opens with (two rules, the title, `diffusion:`), then per key a blank, its
+# purpose, its ↑/↓ and its value. The eight keys take 7, 5, 5, 5, 4, 6, 7
+# and 6 lines of purpose, ↑/↓ and value, and eight blanks.
+_DIFFUSION_SECTION_LINES = 4 + (7 + 5 + 5 + 5 + 4 + 6 + 7 + 6) + 8
+# generation.engine names a third engine (ADR 0052): one line more of
+# purpose and one of ↑/↓.
+_ENGINE_B3_LINES = 2
 _LINE_BUDGET = (
     _BASE_BUDGET + _SERVING_LAUNCH_KEYS_LINES + _VLLM_DTYPE_NULL_LINE +
     _DEFAULTS_DIGEST_KEY_LINES + _MAX_PARALLEL_JOBS_PURPOSE_LINE +
     _ROW_STRUCTURE_KEY_LINES + _CLOSED_VOCABULARY_KEY_LINES +
-    _ROW_STRUCTURE_LLM_KEY_LINES + _MIN_VALUE_COUNT_KEY_LINES)
+    _ROW_STRUCTURE_LLM_KEY_LINES + _MIN_VALUE_COUNT_KEY_LINES +
+    _DIFFUSION_SECTION_LINES + _ENGINE_B3_LINES)
 
 
 def test_reference_is_compact():

@@ -153,14 +153,15 @@ settings:
     label: Engine
     group: Engine
     purpose: 'Which GenerationEngine runs, by its ENGINE_REGISTRY name: b1_rag (retrieval plus bounded
-      LLM pools) or b2_library (the sdgx wrapper).'
+      LLM pools), b2_library (the sdgx wrapper) or b3_diffusion (a tabular diffusion model of whole rows).'
     up: b2_library fits a library model once per worker and keeps more joint structure; numerics interpolate
-      through 11 deciles.
+      through 11 deciles. b3_diffusion fits its own row model and emits the values it decodes.
     down: b1_rag samples marginals from the whole sorted sample and seeds LLM pools by retrieval.
-    tip: Both engines sit behind one interface, so the pipeline, validation and audit are identical; swap
-      with the flag.
+    tip: The engines sit behind one interface, so the pipeline, validation and audit are identical; swap
+      with the flag. b3_diffusion needs PyTorch on the workers (the embedding extra).
     adrs:
     - '0006'
+    - '0052'
   generation.num_rows:
     label: Rows to generate (M)
     group: Engine
@@ -560,6 +561,92 @@ settings:
     adrs:
     - '0014'
     - '0019'
+  diffusion.fit_steps:
+    label: Fit steps
+    group: Diffusion fit
+    purpose: Optimiser steps b3_diffusion fits its row model for, once per worker process. A small sample
+      stops earlier, at 200 passes over its rows.
+    up: A closer fit of how the columns of a row move together; setup time grows linearly.
+    down: A faster setup and a looser fit; dependence between columns weakens first.
+    unit: steps
+    tip: Set it in a config file (--config_uri). Read the b3_fit milestone for the loss and the seconds
+      the fit took before changing it.
+    refs:
+    - kind: paper
+      label: Kotelnikov, Baranchuk, Rubachev & Babenko 2023 — TabDDPM
+      url: https://arxiv.org/abs/2209.15421
+    adrs:
+    - '0052'
+  diffusion.fit_seconds_max:
+    label: Fit wall-clock cap
+    group: Diffusion fit
+    purpose: Seconds of wall clock after which the fit stops, whatever fit_steps says.
+    up: A slow worker gets to finish its steps.
+    down: Setup is bounded sooner; a fit the clock stops depends on the machine and is not reproducible.
+    unit: s
+    tip: A safety cap, not a dial. A b3_fit milestone with stopped=seconds says it was reached.
+    adrs:
+    - '0052'
+  diffusion.batch_rows:
+    label: Rows per fit step
+    group: Diffusion fit
+    purpose: Reference rows drawn for each optimiser step of the fit.
+    up: Smoother steps that each cost more; fewer of them fit in the same time.
+    down: Noisier, cheaper steps.
+    unit: rows
+    adrs:
+    - '0052'
+  diffusion.hidden_width:
+    label: Denoiser width
+    group: Diffusion model
+    purpose: Units in each hidden layer of the denoiser.
+    up: More capacity for wide tables, at a cost per step and per sampled row that grows with its square.
+    down: A faster, smaller model; it may not exceed what max_encoded_width needs.
+    unit: units
+    adrs:
+    - '0052'
+  diffusion.layers:
+    label: Denoiser layers
+    group: Diffusion model
+    purpose: Hidden layers of the denoiser.
+    up: A deeper model; fit and sampling cost grow linearly.
+    down: A shallower, faster model.
+    unit: layers
+    adrs:
+    - '0052'
+  diffusion.sample_steps:
+    label: Sampling steps
+    group: Diffusion sampling
+    purpose: DDIM steps each chunk of rows is denoised in, out of the 1,000 the model is fitted on.
+    up: Samples closer to what the model learned; rows per second fall in proportion.
+    down: Faster sampling; below about 20 the marginals start to drift.
+    unit: steps
+    refs:
+    - kind: paper
+      label: Song, Meng & Ermon 2021 — Denoising Diffusion Implicit Models
+      url: https://arxiv.org/abs/2010.02502
+    adrs:
+    - '0052'
+  diffusion.max_categories:
+    label: Category slots
+    group: Diffusion encoding
+    purpose: A category column takes one feature per value up to this many; above it the most frequent
+      values keep a slot each and the rest share one.
+    up: More values are modelled jointly with the other columns; the encoded row widens.
+    down: A narrower row; the values in the shared slot are drawn from their own frequencies.
+    unit: values
+    adrs:
+    - '0052'
+  diffusion.max_encoded_width:
+    label: Encoded row cap
+    group: Diffusion encoding
+    purpose: Features the encoded row may hold. Columns are taken in schema order until it is full; the
+      generation plan names those left out, which are drawn independently.
+    up: More columns inside the model; it may not exceed hidden_width.
+    down: Fewer columns keep their dependence on the rest of the row.
+    unit: features
+    adrs:
+    - '0052'
   rag.embedder_uri:
     label: Embedder weights URI
     group: Embedders
