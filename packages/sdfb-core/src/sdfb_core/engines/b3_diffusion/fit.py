@@ -30,6 +30,9 @@ depends on how fast the machine was, and says so (`stopped="seconds"`).
 
 `FittedModel.sample` draws its noise from a CPU generator too, seeded per
 call, and denoises it in chunks on the fit's device.
+
+Design: docs/DESIGN.md §2 Engines; §3 Serving
+(ADR 0014, 0052).
 """
 
 from __future__ import annotations

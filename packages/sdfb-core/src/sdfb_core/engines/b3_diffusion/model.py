@@ -44,6 +44,9 @@ devices and pickled as plain data.
 
 PyTorch is imported inside the functions that use it: importing this module
 needs NumPy only, and `torch_problem` says why PyTorch cannot be used here.
+
+Design: docs/DESIGN.md §2 Engines
+(ADR 0052).
 """
 
 # Heavy or optional dependencies are imported lazily, where they are used.

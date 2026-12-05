@@ -619,7 +619,7 @@ settings:
     group: Diffusion sampling
     purpose: DDIM steps each chunk of rows is denoised in, out of the 1,000 the model is fitted on.
     up: Samples closer to what the model learned; rows per second fall in proportion.
-    down: Faster sampling; below about 20 the marginals start to drift.
+    down: Faster sampling; too few steps overstate how closely columns follow each other.
     unit: steps
     refs:
     - kind: paper

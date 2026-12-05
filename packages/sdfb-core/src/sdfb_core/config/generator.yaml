@@ -560,8 +560,8 @@ diffusion:
   # Sampling steps — DDIM steps each chunk of rows is denoised in, out of the
   # 1,000 the model is fitted on. [ADR 0052]
   # ↑ Samples closer to what the model learned; rows per second fall in
-  # proportion. · ↓ Faster sampling; below about 20 the marginals start to
-  # drift.
+  # proportion. · ↓ Faster sampling; too few steps overstate how closely
+  # columns follow each other.
   sample_steps: 50
 
   # Category slots — A category column takes one feature per value up to this

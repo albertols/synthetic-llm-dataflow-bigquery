@@ -64,13 +64,14 @@ These tests run on the laptop with `FakeModelClient`. No GPU, no GCP.
 | `MinimalEngine` test driver | `packages/sdfb-tests/src/sdfb_tests/fakes.py` | ✅ done |
 | `B2LibraryEngine` (B.2) | `packages/sdfb-core/src/sdfb_core/engines/b2_library/` | ✅ M1 §6 (sdgx + NumPy spine) |
 | `B1RagEngine` (B.1) | `packages/sdfb-core/src/sdfb_core/engines/b1_rag/` | ✅ M1 §7 (FAISS retrieval + distribution inference) |
+| `B3DiffusionEngine` (B.3) | `packages/sdfb-core/src/sdfb_core/engines/b3_diffusion/` | ✅ ADR 0052 (a tabular diffusion model of whole rows, fitted in `setup()` with PyTorch; contract tests under the opt-in `torch` marker) |
 
 ADR: [`docs/adr/0006-generation-engine-abc.md`](../../docs/adr/0006-generation-engine-abc.md).
 
 ## References
 
 - ABC: `packages/sdfb-core/src/sdfb_core/engines/base.py`
-- Reference impls: `packages/sdfb-core/src/sdfb_core/engines/b1_rag/`, `b2_library/`
+- Reference impls: `packages/sdfb-core/src/sdfb_core/engines/b1_rag/`, `b2_library/`, `b3_diffusion/`
 - Beam RunInference: https://beam.apache.org/releases/pydoc/current/apache_beam.ml.inference.base.html
 - Beam LLM guide: https://beam.apache.org/documentation/ml/large-language-modeling/
 - Beam ML overview: https://beam.apache.org/documentation/ml/about-ml/

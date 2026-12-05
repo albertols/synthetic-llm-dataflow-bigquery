@@ -29,8 +29,8 @@ Contract (from `.claude/skills/engine-contract.md`):
   4. `test_seed_reproducibility`    — same `seed` + same `ctx` ⇒ same output.
   5. `test_teardown_releases_state` — `generate_batch` after `teardown()` raises.
 
-Design: docs/DESIGN.md §4 Relational generation
-(ADR 0036).
+Design: docs/DESIGN.md §2 Engines; §4 Relational generation
+(ADR 0036, 0052).
 """
 
 # Test module: pytest fixtures and white-box access are intentional.

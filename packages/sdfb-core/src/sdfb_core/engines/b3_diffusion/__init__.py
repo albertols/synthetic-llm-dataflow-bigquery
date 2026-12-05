@@ -20,6 +20,9 @@ from a CLI flag via ``sdfb_core.engines.get_engine("b3_diffusion")``.
 The import needs NumPy only. PyTorch is imported when the engine's
 ``setup()`` runs; `torch_problem` tells a launcher beforehand whether it can
 be.
+
+Design: docs/DESIGN.md §2 Engines
+(ADR 0052).
 """
 
 from __future__ import annotations

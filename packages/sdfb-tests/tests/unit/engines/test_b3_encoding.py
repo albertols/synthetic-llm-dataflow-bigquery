@@ -15,6 +15,9 @@
 
 NumPy only, so these run in the default selection. Every row here is
 invented.
+
+Design: docs/DESIGN.md §2 Engines
+(ADR 0052).
 """
 
 from __future__ import annotations

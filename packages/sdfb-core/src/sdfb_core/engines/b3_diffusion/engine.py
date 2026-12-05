@@ -40,6 +40,9 @@ to the dead-letter queue with its error; `b3_rows_invalid` counts them.
 PURE sdfb-core: no ``apache_beam``, no GCP, and PyTorch only inside
 `model.py` and `fit.py`, imported when `setup()` runs. Without PyTorch,
 `setup()` raises `TorchMissingError` and says what to install.
+
+Design: docs/DESIGN.md §2 Engines; §4 Relational generation
+(ADR 0031, 0036, 0037, 0046, 0052).
 """
 
 from __future__ import annotations

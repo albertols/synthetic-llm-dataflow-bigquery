@@ -40,6 +40,9 @@ to draw on their own.
 
 NumPy only: no torch here, and nothing of a reference row is kept beyond
 each column's sorted values and its category shares.
+
+Design: docs/DESIGN.md §2 Engines
+(ADR 0052).
 """
 
 from __future__ import annotations

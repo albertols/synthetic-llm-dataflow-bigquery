@@ -23,6 +23,9 @@ The table is invented, with dependence planted in it: `tax` follows
 `amount`, `spend` follows `tier`, `closed_on` never precedes `opened_on`.
 An engine that draws each column on its own (`b2_library`'s empirical
 backend, used here as the yardstick) keeps every marginal and none of that.
+
+Design: docs/DESIGN.md §2 Engines; §4 Relational generation
+(ADR 0036, 0052).
 """
 
 # Test module: pytest fixtures and white-box access are intentional.

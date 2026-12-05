@@ -14,6 +14,9 @@
 """`b3_diffusion` where PyTorch is not installed, and everything about it
 that needs none (ADR 0052). These run in the default selection: CI has no
 PyTorch.
+
+Design: docs/DESIGN.md §2 Engines
+(ADR 0052).
 """
 
 # Test module: pytest fixtures and white-box access are intentional.

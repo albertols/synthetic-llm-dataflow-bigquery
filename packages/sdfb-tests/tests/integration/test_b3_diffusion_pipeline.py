@@ -19,6 +19,9 @@ The engine fits a PyTorch model, so these carry the opt-in `torch` marker:
 
 The pipeline, its validation stages and its sinks are the ones every engine
 runs through; nothing here is specific to the runner. Every row is invented.
+
+Design: docs/DESIGN.md §2 Engines
+(ADR 0052).
 """
 
 from __future__ import annotations

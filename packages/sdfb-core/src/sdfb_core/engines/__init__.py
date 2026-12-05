@@ -23,6 +23,9 @@ worktrees and are merged into `main` via PRs:
 
 All must pass the contract tests in
 `packages/sdfb-tests/tests/unit/engines/test_abc_contract.py`.
+
+Design: docs/DESIGN.md §2 Engines
+(ADR 0052).
 """
 
 from sdfb_core.engines.base import (

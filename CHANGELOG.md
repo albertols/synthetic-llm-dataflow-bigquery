@@ -9,6 +9,14 @@ Measured numbers behind these releases live in [`docs/releases/`](docs/releases/
 ## [Unreleased]
 
 ### 🚀 Added
+- **`--engine b3_diffusion`: a third engine, a tabular diffusion model of whole rows** ([ADR 0052](docs/adr/0052-b3-tabular-diffusion-engine.md); the package's [README](packages/sdfb-core/src/sdfb_core/engines/b3_diffusion/README.md)). Where `b1_rag` and `b2_library` draw each column from a profile, it fits one model of the row on the reference sample, once per worker process, and emits the values that model decodes. In the manner of TabDDPM, written here on PyTorch alone (`sdfb_core/engines/b3_diffusion/`):
+  - **inside the model**: numbers and instants as normal scores through the sample's own ranks, categories as one feature per value up to `max_categories` (the rest share a slot), one NULL flag per column that holds NULLs. Decoded values keep the column's type, range and scale; a value the sample repeats comes back as it is, a continuous one as a new value between two the sample holds;
+  - **outside it**, through the machinery `b2_library` uses: primary, identity and candidate keys, FK tuples, a driven child's fan-out columns (`generate_for_keys`), free text and shaped identifiers (`FreeTextHook`), constants, nested and REPEATED columns, and whatever the encoded-width cap leaves out, named in the plan;
+  - **the fit is seeded** from the reference digest, the table and the settings, with a step budget and a wall-clock cap; sampling is deterministic DDIM, seeded per batch. The decoder is calibrated on the model's own output, so NULL rates, category shares and numeric marginals are the sample's by construction;
+  - **a row the record model refuses is not dropped**: it is yielded unvalidated and dead-lettered by the pipeline's validation stage.
+  Accepted on every launch surface (the launcher, the Composer DAG's `engine` param, the Flex template's parameter check, `scripts/local/run_local.py` and `loop.py`). It needs PyTorch on the worker (the `embedding` extra, already in the GPU image's sync); without it `setup()` fails with what to install. Measured on invented tables on a laptop CPU only (ADR 0052, Consequences): **not yet run on the local loop, on a GPU or on Dataflow**.
+- **A `diffusion` section in `generator.yaml`**: `fit_steps`, `fit_seconds_max`, `batch_rows`, `hidden_width`, `layers`, `sample_steps`, `max_categories`, `max_encoded_width`. File keys (`--config_uri`); none shapes a cache key, so no stored row is invalidated.
+- **Opt-in pytest marker `torch`**: the tests that fit the `b3_diffusion` model (and the engine's contract tests) run only when `-m` names it (`uv sync --group dev --extra embedding`, then `uv run pytest -m torch -q`). The default selection is unchanged and needs no PyTorch.
 
 ### 🔧 Changed
 

@@ -85,13 +85,19 @@ flowchart TB
     F2["⚙️ fit synthesizer<br/>once per worker"]:::cpu
     L2["🧠 patch free-text<br/>columns only"]:::gpu
   end
+  subgraph b3["b3_diffusion"]
+    E3["⚙️ encode rows<br/>scores, slots, NULL flags"]:::cpu
+    F3["⚙️ fit a diffusion model<br/>of whole rows, once per worker"]:::cpu
+    L3["🧠 free-text columns only,<br/>as b2"]:::gpu
+  end
   S["🎲 sample rows<br/>vectorized, seeded"]:::cpu
 
   REF --> E1 --> X1 --> L1 --> S
   REF --> F2 --> L2 --> S
+  REF --> E3 --> F3 --> L3 --> S
 ```
 
-- Both engines implement one `GenerationEngine` ABC and reach the model only
+- Every engine implements one `GenerationEngine` ABC and reaches the model only
   through the `ModelClient` Protocol ([ADR 0006](adr/0006-generation-engine-abc.md)), so an engine is testable with
   no Beam, no GPU and no network. A fake client satisfies the same Protocol,
   and on an Apple Silicon Mac the production client runs over a local server
@@ -111,6 +117,17 @@ flowchart TB
   and the releases that have it pin numpy<2, so every b2 table is sampled
   by the NumPy empirical backend; a once-per-process probe says so in the
   worker log (`b2_backend_fallback reason=sdgx_incompatible`).
+- **`b3_diffusion`** fits one model of whole rows on the reference sample and
+  emits the values that model decodes, where the other two draw each column
+  from a profile ([ADR 0052](adr/0052-b3-tabular-diffusion-engine.md)). Numbers, instants, categories and their
+  NULLs are encoded as one vector per row; a small denoising network is
+  fitted on those vectors once per worker process, seeded from the reference
+  digest, and rows are sampled from it in bulk in a few dozen steps. Keys,
+  FK tuples, a driven child's fan-out columns, free text, shaped identifiers,
+  constants and nested columns never enter the model: they go through the
+  same samplers and key machinery as `b2_library`. It needs PyTorch on the
+  worker (the `embedding` extra) and says so in `setup()` when it is missing;
+  its settings are the `diffusion` section of `generator.yaml`.
 - Each run logs one `generation_plan` line naming the strategy chosen for every
   column, so the synthesis is auditable from worker logs.
 
@@ -141,7 +158,8 @@ each one logs: [`RUN_PLAYBOOK.md` §6e](RUN_PLAYBOOK.md#6e---rag_row_docs_limit-
 
 Code: [`sdfb_core/engines/base.py`](../packages/sdfb-core/src/sdfb_core/engines/base.py),
 [`engines/b1_rag/`](../packages/sdfb-core/src/sdfb_core/engines/b1_rag),
-[`engines/b2_library/`](../packages/sdfb-core/src/sdfb_core/engines/b2_library).
+[`engines/b2_library/`](../packages/sdfb-core/src/sdfb_core/engines/b2_library),
+[`engines/b3_diffusion/`](../packages/sdfb-core/src/sdfb_core/engines/b3_diffusion).
 
 ## 3. Serving: a vLLM server owned by the engine
 
@@ -841,6 +859,7 @@ record; the section is where this document summarizes it.
 | 0046 | [§4 Relational generation](#4-relational-generation) | [A driving tuple is a candidate key of its owner](adr/0046-driving-key-candidate-keys.md) |
 | 0047 | [§3 Serving](#3-serving-a-vllm-server-owned-by-the-engine) | [A local Apple Silicon stack: the production client over vllm-metal, BigQuery and GCS emulators](adr/0047-local-macos-inference-and-emulators.md) |
 | 0048 | [§5 Fidelity](#5-fidelity-value-pools-and-constraints) | [The columns of a row are drawn together](adr/0048-row-coherent-sampling.md) |
+| 0052 | [§2 Engines](#2-engines-and-the-llm-as-a-distribution-estimator) | [A third engine: a tabular diffusion model of whole rows](adr/0052-b3-tabular-diffusion-engine.md) |
 <!-- adr-map:end -->
 
 ## 10. Figure provenance

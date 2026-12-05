@@ -13,8 +13,8 @@
 #  limitations under the License.
 """Pytest config + shared fixtures.
 
-Design: docs/DESIGN.md §3 Serving; §6 Throughput
-(ADR 0034, 0047).
+Design: docs/DESIGN.md §2 Engines; §3 Serving; §6 Throughput
+(ADR 0034, 0047, 0052).
 """
 
 # Test module: pytest fixtures and white-box access are intentional.
