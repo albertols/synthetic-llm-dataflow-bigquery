@@ -21,6 +21,11 @@
 #   scripts/local/bootstrap_macos.sh --data       also download the public
 #                                                 tables (thelook_ecommerce,
 #                                                 NYC taxi trips)
+#   scripts/local/bootstrap_macos.sh --open_data  also download the open
+#                                                 datasets (card payments,
+#                                                 claims, mortgages, two
+#                                                 Spanish registers; 67 MB
+#                                                 kept)
 #   scripts/local/bootstrap_macos.sh --weights --data
 #
 # Installs, with Homebrew:
@@ -50,12 +55,14 @@ MODEL_FILES=(
 
 weights=false
 data=false
+open_data=false
 for arg in "$@"; do
   case "${arg}" in
     --weights) weights=true ;;
     --data) data=true ;;
+    --open_data) open_data=true ;;
     *)
-      echo "usage: $0 [--weights] [--data]" >&2
+      echo "usage: $0 [--weights] [--data] [--open_data]" >&2
       exit 2
       ;;
   esac
@@ -95,6 +102,10 @@ fi
 if [ "${data}" = true ]; then
   (cd "${repo}" && uv run python scripts/local/public_data.py fetch)
   (cd "${repo}" && uv run python scripts/local/skew_scenarios.py fetch)
+fi
+
+if [ "${open_data}" = true ]; then
+  (cd "${repo}" && uv run python scripts/local/open_data.py fetch all)
 fi
 
 echo "done. Next: scripts/local/stack.sh up (docs/LOCAL_STACK.md)"

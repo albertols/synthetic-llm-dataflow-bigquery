@@ -10,6 +10,15 @@ Measured numbers behind these releases live in [`docs/releases/`](docs/releases/
 
 ### 🚀 Added
 
+- **Five more public sources for the local loop** ([ADR 0047](docs/adr/0047-local-macos-inference-and-emulators.md) D17; [`docs/LOCAL_STACK.md`](docs/LOCAL_STACK.md) §4): [`scripts/local/open_data.py`](scripts/local/open_data.py) downloads each once, without an account, into `data/open/` (never committed), and `seed_emulators.py --open NAME|all` (or `stack.sh seed --open …`) loads it beside a described landing dataset:
+  - `payments`: synthetic card payments, a card and its payments (IBM TabFormer, Apache-2.0);
+  - `claims`: synthetic Medicare claims, a beneficiary and their inpatient and outpatient claims (CMS DE-SynPUF);
+  - `mortgages`: US mortgage applications of one state and year, 100 columns (HMDA);
+  - `housing_es`: energy certificates of dwellings in Catalonia, 68 columns (Generalitat de Catalunya, ICAEN);
+  - `accidents_es`: traffic accidents in the city of Madrid and the people involved (Ayuntamiento de Madrid, CC BY 4.0).
+  Each dataset's licence and the attribution it asks for are in the registry, printed by `open_data.py list` and written to its manifest. `housing_es` and `mortgages` are records of real things: their rows stay in `data/` and the emulator. The three pairs have relationship models under `scripts/local/relationships/`. What each table is made of and a five-seed baseline per dataset: [`docs/designs/2026-12-04-open-data-for-the-loop.md`](docs/designs/2026-12-04-open-data-for-the-loop.md) (figures from [`scripts/doc/make_open_data_figures.py`](scripts/doc/make_open_data_figures.py)).
+- `public_data.subset_under`: a seeded subset cut from any root table and closed under any set of foreign keys; `problems` and the orphan sweep take another source's keys.
+
 ### 🔧 Changed
 
 ### ⚡ Performance
@@ -19,6 +28,8 @@ Measured numbers behind these releases live in [`docs/releases/`](docs/releases/
 ### 🗑️ Removed
 
 ### 📗 Docs
+
+- `docs/LOCAL_STACK.md` §7: a tour of a seeded dataset with `peek.py`, the `bq` recipe that needs no sign-in, a Python cell with anonymous credentials, and what is known about GUI clients for the BigQuery emulator.
 
 ## [v0.9.0] — 2026-12-04
 
