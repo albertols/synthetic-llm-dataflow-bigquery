@@ -24,7 +24,7 @@ novel-range behavior (b1_rag/profile.py `_profile_temporal`).
 Pure stdlib + the shared text_shapes detector. No Beam, no GCP, no torch.
 
 Design: docs/DESIGN.md §2 Engines; §5 Fidelity
-(ADR 0022, 0049).
+(ADR 0022, 0048, 0049).
 """
 
 # Heavy or optional dependencies are imported lazily, where they are used.
@@ -54,6 +54,8 @@ VT_TIME = "time"  # datetime.time objects
 VT_STR = "str"  # strings in one strftime format
 
 _EPOCH_NAIVE = datetime(1970, 1, 1)
+_EPOCH_ORDINAL = _EPOCH_NAIVE.toordinal()
+_SECONDS_PER_DAY = 86_400.0
 # An inverse-CDF needs at least two quantile points to interpolate between.
 _MIN_QUANTILE_POINTS = 2
 _MAX_SECONDS_OF_DAY = 86_399.999_999
@@ -124,6 +126,24 @@ def from_epoch(x: float, value_type: str, fmt: str | None) -> object:
     return time(whole // 3600, (whole % 3600) // 60, whole % 60,
                 round((s - whole) * 1e6))
   return (_EPOCH_NAIVE + timedelta(seconds=x)).strftime(cast("str", fmt))
+
+
+def epoch_seconds(x: np.ndarray, value_type: str) -> np.ndarray:
+  """Epochs on ``value_type``'s own axis as seconds since 1970: the one axis
+    instants of different types share, where a rule between a date and a
+    timestamp can be read (ADR 0048). ``VT_TIME`` has no date and no place
+    on it."""
+  if value_type == VT_DATE:
+    return (x - _EPOCH_ORDINAL) * _SECONDS_PER_DAY
+  return x
+
+
+def from_epoch_seconds(seconds: float, value_type: str) -> float:
+  """Seconds since 1970 back on ``value_type``'s own axis. A date is the
+    day the instant falls in, not the nearest one."""
+  if value_type == VT_DATE:
+    return float(seconds // _SECONDS_PER_DAY) + _EPOCH_ORDINAL
+  return seconds
 
 
 def value_year(value: object, value_type: str, fmt: str | None) -> int | None:

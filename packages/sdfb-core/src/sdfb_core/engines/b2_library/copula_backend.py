@@ -36,14 +36,25 @@ every worker, and plain data once fitted.
    column's profile, with the same categories and the same shares in that
    order.
 
-3. **Sample.** A batch draws correlated normals and maps them to uniforms,
+3. **Read the rules.** A correlation cannot keep a rule: two instants
+   minutes apart in a range of months land in either order. The columns
+   that are a function of others are found on the reference rows
+   (``joint.relations``: an order with a tight gap, a total and its parts,
+   a calendar part of an instant, a code that fixes its label), and what
+   such a column still draws (the gap, the rest of the sum) gets a latent
+   of its own.
+
+4. **Sample.** A batch draws correlated normals and maps them to uniforms,
    one per latent. :meth:`EmpiricalBackend.sample_column` maps each column's
    uniform through its profile, exactly as it maps the generator's own
    uniform under ``empirical``; the pattern's uniform picks a NULL pattern
-   at the reference rows' own shares.
+   at the reference rows' own shares. Then the derived columns are computed
+   from what was drawn (``joint.derive``), and keep their own NULLs.
 
 So NULL rates, ``similarity``, the temporal quantiles, ranges and rounding
-are the profile's under this backend too, and no marginal moves with it.
+are the profile's under this backend too, and no marginal of a drawn column
+moves with it. A derived column is the one exception to "the values are the
+profiles'": its value is its rule's.
 
 Design: docs/DESIGN.md §2 Engines; §5 Fidelity
 (ADR 0048, 0049).
@@ -69,15 +80,18 @@ from sdfb_core.engines.b2_library.frame import (
     null_patterns,
     reference_axes,
 )
+from sdfb_core.engines.b2_library.rules import ProfileCells, finished, views
 from sdfb_core.engines.b2_library.temporal import (
     classify_temporal_values,
     to_epoch,
 )
 from sdfb_core.engines.joint import (
     Coupling,
+    derive,
     fit,
     nominal_order,
     rank_scores,
+    relations,
     state_scores,
 )
 from sdfb_core.engines.joint.coupling import MIN_PAIR_ROWS
@@ -241,7 +255,9 @@ class CopulaBackend:
   """A Gaussian copula over the engine's own marginals (module docstring).
 
     ``skip`` names the columns the engine overwrites after sampling (keys);
-    they stay out of the model and are drawn on their own.
+    they stay out of the model and are drawn on their own. ``drawn_only``
+    names columns that are coupled but never computed from others: the ones
+    a row is told apart by (identity columns).
 
     When the table has nothing to couple (fewer than two latents, or too few
     reference rows to measure a pair on), the columns are drawn on their
@@ -252,13 +268,20 @@ class CopulaBackend:
     instance can sample from many threads.
     """
 
-  def __init__(self, *, skip: Collection[str] = ()) -> None:
+  def __init__(
+      self, *, skip: Collection[str] = (),
+      drawn_only: Collection[str] = ()) -> None:
     self._skip = frozenset(skip)
+    self._drawn_only = frozenset(drawn_only)
     self._profiles: dict[str, ColumnProfile] = {}
     self._coupling: Coupling | None = None
     # column -> the index of its value latent in the coupling.
     self._value_latent: dict[str, int] = {}
     self._patterns: _NullPatterns | None = None
+    # The columns computed from others, sources first, and per such column
+    # the latent of what it still draws (a gap, a rest).
+    self._relations: tuple[relations.Relation, ...] = ()
+    self._part_latent: dict[str, int] = {}
     self.used_fallback: bool = False
 
   def describe(self) -> str:
@@ -272,11 +295,19 @@ class CopulaBackend:
     started = time.monotonic()
     self._profiles = _samplable_profiles(profiles)
     self._coupling, self._value_latent, self._patterns = None, {}, None
+    self._relations, self._part_latent = (), {}
     self.used_fallback = True
     axes, masks = reference_axes(
         reference_rows, self._profiles, self._skip, min_rows=MIN_PAIR_ROWS)
     latents = _gather(axes, masks, self._profiles)
     _order_nominal(latents)
+    seen = views(axes, self._profiles)
+    found = tuple(
+        relation for relation in relations.discover(seen)
+        if relation.target not in self._drawn_only)
+    parts = derive.part_scores(found, seen)
+    for latent, scores in parts.values():
+      latents.scores[latent] = scores
     if (len(latents.scores) < _MIN_LATENTS or
         len(reference_rows) < MIN_PAIR_ROWS):
       log_milestone(
@@ -293,6 +324,10 @@ class CopulaBackend:
     self._coupling = coupling
     self._value_latent = {
         name: coupling.index(f"{VALUE}{name}") for name in axes
+    }
+    self._relations = found
+    self._part_latent = {
+        target: coupling.index(latent) for target, (latent, _) in parts.items()
     }
     patterns = 0
     if latents.patterns is not None:
@@ -311,6 +346,9 @@ class CopulaBackend:
         null_patterns=patterns,
         independent=len(self._profiles) - len(axes),
         rows=len(reference_rows),
+        relations=len(found),
+        **relations.summary(found),
+        derived=",".join(derive.named(relation) for relation in found),
         seconds=round(time.monotonic() - started, 2),
     )
 
@@ -325,15 +363,20 @@ class CopulaBackend:
   ) -> dict[str, list]:
     values: dict[str, np.ndarray] = {}
     nulls: dict[str, np.ndarray] = {}
+    parts: dict[str, np.ndarray] = {}
     if self._coupling is not None and n > 0:
       uniforms = self._coupling.uniforms(rng, n)
       values = {
           name: uniforms[:, latent]
           for name, latent in self._value_latent.items()
       }
+      parts = {
+          name: uniforms[:, latent]
+          for name, latent in self._part_latent.items()
+      }
       if self._patterns is not None:
         nulls = self._patterns.uniforms(uniforms[:, self._patterns.latent])
-    return {
+    columns = {
         name:
             EmpiricalBackend.sample_column(
                 profile,
@@ -344,6 +387,14 @@ class CopulaBackend:
                 null_u=nulls.get(name),
             ) for name, profile in self._profiles.items()
     }
+    if self._relations and self._coupling is not None and n > 0:
+      # A total is added up from its parts as they land.
+      for relation in self._relations:
+        for source in relation.sources:
+          columns[source] = finished(self._profiles[source], columns[source])
+      derive.apply(self._relations, columns, parts,
+                   ProfileCells(self._profiles), rng)
+    return columns
 
 
 __all__ = ["NAME", "CopulaBackend"]

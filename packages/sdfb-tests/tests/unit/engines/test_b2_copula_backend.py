@@ -29,6 +29,10 @@ What is pinned, on invented rides:
   - one seed gives one batch, from any fit of the same rows; the fitted
     backend pickles; ``sdgx`` and torch are never imported
   - a table with nothing to couple is generated as ``empirical``, and says so
+  - the rules of a row are read off the reference rows and obeyed: an order
+    between two instants, a total that is the sum of its parts, a calendar
+    part of a timestamp, a code that fixes its label; an identity column is
+    never computed
   - ``sdgx_copula`` in a config still selects this backend, with a warning
 
 Design: docs/DESIGN.md §2 Engines; §5 Fidelity
@@ -44,6 +48,7 @@ import logging
 import pickle
 import sys
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 
 import numpy as np
 import pytest
@@ -442,9 +447,9 @@ def test_the_engine_keeps_its_keys_out_of_the_model(monkeypatch):
   seen: dict = {}
   init = CopulaBackend.__init__
 
-  def _spy(self, *, skip=()):
+  def _spy(self, *, skip=(), drawn_only=()):
     seen["skip"] = set(skip)
-    init(self, skip=skip)
+    init(self, skip=skip, drawn_only=drawn_only)
 
   monkeypatch.setattr(CopulaBackend, "__init__", _spy)
   rows = _rides(300)
@@ -510,3 +515,202 @@ def test_an_unknown_backend_is_refused():
   engine = B2LibraryEngine(backend="tvae")
   with pytest.raises(ValueError, match="unknown b2 backend"):
     engine.setup(FakeModelClient(responses=[]), _ctx(_rides(100)))
+
+
+# --- the rules of a row (ADR 0048 D3, on b2's profiles) ----------------------
+
+_TRIP_ROWS = 3_000
+_ZONES = {
+    f"Z{i:02d}": ("north", "south", "east", "west")[i % 4] for i in range(12)
+}
+_TRIPS_SCHEMA = {
+    "table_info": {
+        "table_id": "demo.trips"
+    },
+    "schema": [
+        _col("trip_id", "INT64"),
+        _col("ticket", "INT64"),
+        _col("opened", "TIMESTAMP"),
+        _col("closed", "TIMESTAMP", "NULLABLE"),
+        _col("month", "INT64"),
+        {
+            **_col("fare", "NUMERIC"), "precision": 12,
+            "scale": 2
+        },
+        {
+            **_col("tip", "NUMERIC"), "precision": 12,
+            "scale": 2
+        },
+        {
+            **_col("total", "NUMERIC"), "precision": 12,
+            "scale": 2
+        },
+        _col("zone", "STRING"),
+        _col("area", "STRING"),
+    ],
+}
+_RESTS = {Decimal("0.00"), Decimal("2.50")}
+
+
+def _trips(n: int = _TRIP_ROWS) -> list[dict]:
+  """Invented trips that obey four rules: a trip closes minutes after it
+  opens (when it has closed at all); `month` is the month it opened in; the
+  total is the fare, the tip and a surcharge no column carries; a zone lies
+  in one area. And a ticket number just above the trip's own."""
+  rng = np.random.default_rng(17)
+  start = datetime(2025, 1, 10, tzinfo=UTC)
+  codes = list(_ZONES)
+  rows = []
+  for i in range(n):
+    opened = start + timedelta(seconds=float(rng.uniform(0, 80 * 86_400)))
+    fare = Decimal(f"{3.0 + rng.gamma(2.0, 6.0):.2f}")
+    tip = (fare * Decimal(f"{rng.uniform(0.0, 0.3):.2f}")).quantize(
+        Decimal("0.01"))
+    surcharge = Decimal("2.50") if rng.random() < 0.6 else Decimal("0.00")
+    zone = codes[min(int(rng.exponential(3.0)), len(codes) - 1)]
+    rows.append({
+        "trip_id":
+            50_000 + 7 * i,
+        "ticket":
+            50_000 + 7 * i + int(rng.integers(0, 4)),
+        "opened":
+            opened,
+        "closed":
+            None if rng.random() < 0.05 else opened +
+            timedelta(seconds=60 + float(rng.gamma(2.0, 400.0))),
+        "month":
+            opened.month,
+        "fare":
+            fare,
+        "tip":
+            tip,
+        "total":
+            fare + tip + surcharge,
+        "zone":
+            zone,
+        "area":
+            _ZONES[zone],
+    })
+  return rows
+
+
+def _trips_ctx(digest: str, **update) -> GenerationContext:
+  ctx = GenerationContext(
+      table_schema=TableSchema.model_validate(_TRIPS_SCHEMA),
+      reference_rows=_trips(),
+      reference_digest=digest,
+      pipeline_run_id="b2-rules-run",
+  )
+  return ctx.model_copy(update=update) if update else ctx
+
+
+def _broken(rows: list[dict]) -> dict[str, float]:
+  """The share of rows that break each rule, among those it applies to."""
+  closed = [r for r in rows if r["closed"] is not None]
+  return {
+      "order":
+          float(np.mean([r["closed"] < r["opened"] for r in closed])),
+      "sum":
+          float(
+              np.mean([
+                  r["total"] - r["fare"] - r["tip"] not in _RESTS for r in rows
+              ])),
+      "month":
+          float(np.mean([r["month"] != r["opened"].month for r in rows])),
+      "area":
+          float(np.mean([r["area"] != _ZONES[r["zone"]] for r in rows])),
+  }
+
+
+@pytest.fixture(scope="module")
+def ruled():
+  engine = B2LibraryEngine(backend="copula")
+  engine.setup(FakeModelClient(responses=[]), _trips_ctx("trips-rules"))
+  return engine, _generate(engine, n=2_000)
+
+
+def test_the_source_obeys_its_rules_and_independent_columns_break_them():
+  """What the rules are worth: drawn on its own, each column is right and
+  each row is wrong."""
+  assert not any(_broken(_trips()).values())
+  engine = B2LibraryEngine(backend="empirical")
+  engine.setup(FakeModelClient(responses=[]), _trips_ctx("trips-no-rules"))
+  broken = _broken(_generate(engine, n=2_000))
+  assert broken["order"] > 0.3
+  assert broken["sum"] > 0.9
+  assert broken["month"] > 0.3
+  assert broken["area"] > 0.3
+
+
+def test_the_rules_are_read_off_the_reference_rows(ruled, caplog):
+  engine, _ = ruled
+  found = {r.target: (r.kind, r.sources) for r in engine._backend._relations}
+  assert found == {
+      "closed": ("lag", ("opened",)),
+      "month": ("calendar_part", ("opened",)),
+      "total": ("sum", ("fare", "tip")),
+      "area": ("determines", ("zone",)),
+      "ticket": ("lag", ("trip_id",)),
+  }
+  with caplog.at_level(logging.INFO, logger="sdfb.milestone"):
+    again = B2LibraryEngine(backend="copula")
+    again.setup(FakeModelClient(responses=[]), _trips_ctx("trips-rules-log"))
+  (line,) = _milestones(caplog, "b2_backend_fitted")
+  assert "relations=5" in line and "relations_lag=2" in line
+  assert "closed<-lag(opened)" in line and "total<-sum(fare+tip)" in line
+
+
+def test_an_instant_lands_after_the_one_it_follows(ruled):
+  _, rows = ruled
+  assert _broken(rows)["order"] == 0.0
+  # The gap is drawn from the observed gaps: minutes, as in the source.
+  gaps = [(r["closed"] - r["opened"]).total_seconds()
+          for r in rows
+          if r["closed"] is not None]
+  source = [(r["closed"] - r["opened"]).total_seconds()
+            for r in _trips()
+            if r["closed"] is not None]
+  assert np.quantile(gaps, [0.25, 0.5, 0.75]) == pytest.approx(
+      np.quantile(source, [0.25, 0.5, 0.75]), rel=0.1)
+  # A derived column keeps its own NULLs.
+  share = float(np.mean([r["closed"] is None for r in rows]))
+  assert 0.03 < share < 0.07
+
+
+def test_a_total_is_the_sum_of_its_parts(ruled):
+  """To the cent: the parts are summed as they land, quantized."""
+  _, rows = ruled
+  assert _broken(rows)["sum"] < 0.01
+  rests = [r["total"] - r["fare"] - r["tip"] for r in rows]
+  surcharged = float(np.mean([rest == Decimal("2.50") for rest in rests]))
+  assert 0.55 < surcharged < 0.65
+
+
+def test_a_calendar_part_is_read_off_its_instant(ruled):
+  _, rows = ruled
+  assert _broken(rows)["month"] == 0.0
+  assert {r["month"] for r in rows} == {1, 2, 3}
+
+
+def test_a_code_fixes_its_label(ruled):
+  _, rows = ruled
+  assert _broken(rows)["area"] == 0.0
+  assert {r["area"] for r in rows} == set(_ZONES.values())
+
+
+def test_a_column_the_engine_must_draw_is_never_computed():
+  """An identity column keeps its draw: a rule that would write it is
+  dropped, and the rules that read it stay."""
+  engine = B2LibraryEngine(backend="copula")
+  engine.setup(
+      FakeModelClient(responses=[]),
+      _trips_ctx("trips-identity", identity_columns=("ticket",)))
+  targets = {r.target for r in engine._backend._relations}
+  assert "ticket" not in targets and "closed" in targets
+
+
+def test_the_rules_keep_one_seed_one_batch_and_cross_a_pickle(ruled):
+  engine, rows = ruled
+  assert _generate(engine, n=2_000) == rows
+  assert _generate(pickle.loads(pickle.dumps(engine)), n=2_000) == rows
+  assert _generate(engine, n=2_000, seed=4) != rows

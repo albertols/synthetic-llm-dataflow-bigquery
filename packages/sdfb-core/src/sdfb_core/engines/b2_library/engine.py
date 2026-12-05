@@ -255,7 +255,9 @@ class B2LibraryEngine(GenerationEngine):
     for encoder in self._candidate_keys:
       overwritten.update(encoder.cols)
     if choice == copula_backend.NAME:
-      return CopulaBackend(skip=overwritten)
+      # An identity column is coupled like any other and never computed
+      # from one: a row is told apart by it.
+      return CopulaBackend(skip=overwritten, drawn_only=ctx.identity_columns)
     if not choice.startswith(_SDGX_PREFIX):
       raise ValueError(f"unknown b2 backend {choice!r}")
     return SdgxBackend(
