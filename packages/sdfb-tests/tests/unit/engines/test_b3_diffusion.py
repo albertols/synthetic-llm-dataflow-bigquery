@@ -660,3 +660,138 @@ def test_fk_tuples_keys_free_text_and_nested_columns_stay_outside():
   held = {r["badge"] for r in rows}
   assert all(r["badge"] not in held for r in out)
   assert all(len(r["badge"]) == 9 and r["badge"].startswith("BX-") for r in out)
+
+
+_INJURIES = {"01": "none", "02": "minor", "03": "serious", "04": "fatal"}
+
+
+def _people_schema() -> TableSchema:
+  return TableSchema.model_validate({
+      "table_info": {
+          "table_id": "p.src.invented_people"
+      },
+      "schema": [
+          {
+              "name": "case_no",
+              "type": "STRING",
+              "mode": "REQUIRED"
+          },
+          {
+              "name": "role",
+              "type": "STRING",
+              "mode": "REQUIRED"
+          },
+          {
+              "name": "age",
+              "type": "INT64",
+              "mode": "REQUIRED"
+          },
+          {
+              "name": "injury_code",
+              "type": "STRING",
+              "mode": "NULLABLE"
+          },
+          {
+              "name": "injury",
+              "type": "STRING",
+              "mode": "NULLABLE"
+          },
+          {
+              "name": "tested",
+              "type": "BOOL",
+              "mode": "NULLABLE"
+          },
+          {
+              "name": "flagged",
+              "type": "BOOL",
+              "mode": "NULLABLE"
+          },
+      ]
+  })
+
+
+def _people_rows(n: int = 2400) -> list[dict]:
+  """A driven child with the NULLs of a real one: two columns NULL on the
+    same rows (a code and its label, absent for most passengers), one NULL
+    on a few rows, and one that is NULL on all but a handful and holds a
+    single value when it is not."""
+  rng = np.random.default_rng(77)
+  rows = []
+  for i in range(n):
+    role = ["driver", "passenger",
+            "pedestrian"][int(rng.choice(3, p=[0.6, 0.3, 0.1]))]
+    unhurt = rng.random() < (0.8 if role == "passenger" else 0.25)
+    code = None if unhurt else list(_INJURIES)[int(
+        rng.choice(4, p=[0.5, 0.3, 0.15, 0.05]))]
+    rows.append({
+        "case_no": f"C{i // 2:05d}",
+        "role": role,
+        "age": int(rng.integers(1, 95)),
+        "injury_code": code,
+        "injury": None if code is None else _INJURIES[code],
+        "tested": None if rng.random() < 0.01 else bool(rng.random() < 0.9),
+        "flagged": True if i % 150 == 0 else None,
+    })
+  return rows
+
+
+def _null_pattern(rows, names) -> dict[str, float]:
+  counts: dict[str, int] = {}
+  for row in rows:
+    key = "".join("1" if row[name] is None else "0" for name in names)
+    counts[key] = counts.get(key, 0) + 1
+  return {key: count / len(rows) for key, count in counts.items()}
+
+
+def _pattern_distance(a: dict[str, float], b: dict[str, float]) -> float:
+  return 0.5 * sum(abs(a.get(k, 0.0) - b.get(k, 0.0)) for k in set(a) | set(b))
+
+
+@pytest.fixture(scope="module")
+def people():
+  rows = _people_rows()
+  ctx = GenerationContext(
+      table_schema=_people_schema(),
+      reference_rows=rows,
+      reference_digest="b3-people",
+      pipeline_run_id="b3-run",
+      generator_config=_config(fit_steps=1500),
+      fanout={
+          "driving_cols": ["case_no"],
+          "histogram": {
+              "1": 2,
+              "2": 5,
+              "3": 3
+          },
+          "cells": None,
+          "exact_cells": False
+      },
+  )
+  engine = B3DiffusionEngine()
+  engine.setup(_client(rows), ctx)
+  keys = [(f"K{i:05d}",) for i in range(1500)]
+  out = _dump(
+      engine.generate_for_keys(keys, GenerationConfig(seed=9, batch_size=500)))
+  return rows, engine, out
+
+
+def test_a_driven_child_keeps_the_null_pattern_of_its_rows(people):
+  """The defect of the first local sweeps: a column that is NULL on all
+    but a few rows, and holds one value on those, came back never NULL
+    (b2's clamp returns a constant column's value for a NULL draw too), and
+    the row NULL pattern of a child landed further from the source than
+    independent draws would put it."""
+  rows, engine, out = people
+  names = ["injury_code", "injury", "tested", "flagged"]
+  assert len(out) > 2000
+  # Not a defect of the driven path: a root's batch goes through the same
+  # clamp.
+  batch = _dump(engine.generate_batch(2000, GenerationConfig(seed=3)))
+  assert sum(r["flagged"] is None for r in batch) / len(batch) > 0.97
+  for name in names:
+    expected = sum(r[name] is None for r in rows) / len(rows)
+    got = sum(r[name] is None for r in out) / len(out)
+    assert abs(got - expected) < 0.03, (name, got, expected)
+  assert {r["flagged"] for r in out} == {True, None}
+  assert _pattern_distance(
+      _null_pattern(rows, names), _null_pattern(out, names)) < 0.05

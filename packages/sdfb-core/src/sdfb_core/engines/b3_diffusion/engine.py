@@ -438,7 +438,14 @@ class B3DiffusionEngine(GenerationEngine):
       row: dict[str, Any] = {}
       for name, values, profile in plan:
         raw = values[i] if values is not None else None
-        row[name] = raw if profile is None else enforce_value(profile, raw)
+        # A NULL drawn for a column that may be NULL stays one. b2's clamp
+        # returns a constant column's value whatever was drawn, and a
+        # column that is NULL on all rows but a few, with one value on
+        # those, is a constant to the profiler.
+        if profile is None or (raw is None and profile.nullable):
+          row[name] = raw
+        else:
+          row[name] = enforce_value(profile, raw)
       try:
         yield self._record_model.model_validate(row)
       except Exception as exc:  # pylint: disable=broad-exception-caught
