@@ -119,12 +119,14 @@ flowchart TB
   worker log (`b2_backend_fallback reason=sdgx_incompatible`).
 - **`b3_diffusion`** fits one model of whole rows on the reference sample and
   emits the values that model decodes, where the other two draw each column
-  from a profile ([ADR 0052](adr/0052-b3-tabular-diffusion-engine.md)). Numbers, instants, categories and their
-  NULLs are encoded as one vector per row; a small denoising network is
+  from a profile ([ADR 0052](adr/0052-b3-tabular-diffusion-engine.md)). Numbers, instants, categories (a
+  string code list the sample has saturated among them) and the NULLs of
+  every column no key mechanism writes are encoded as one vector per row,
+  one NULL flag per block of columns NULL together; a small denoising network is
   fitted on those vectors once per worker process, seeded from the reference
   digest, and rows are sampled from it in bulk in a few dozen steps. Keys,
   FK tuples, a driven child's fan-out columns, free text, shaped identifiers,
-  constants and nested columns never enter the model: they go through the
+  constants and nested columns never enter the model with their values: they go through the
   same samplers and key machinery as `b2_library`. It needs PyTorch on the
   worker (the `embedding` extra) and says so in `setup()` when it is missing;
   its settings are the `diffusion` section of `generator.yaml`.

@@ -1,6 +1,7 @@
 # ADR 0052 — A third engine, `b3_diffusion`: a tabular diffusion model of whole rows, fitted on the reference sample once per worker and sampled in bulk
 
-**Status:** PROPOSED (2026-12-05). Unit tests, the engine contract tests and an in-process pipeline run are green; the numbers below are measured on invented tables on one laptop CPU. **Not yet run on the local loop, on a GPU or on Dataflow**, and not yet scored by `sdfb-eval`: the acceptance below decides whether it stays.
+**Status:** PROPOSED (2026-12-05). Unit tests, the engine contract tests and an in-process pipeline run are green; the numbers below are measured on invented tables on one laptop CPU. **Not yet run on a GPU or on Dataflow**, and not yet accepted: the acceptance below decides whether it stays.
+**Revised** 2026-12-06, after the first five-seed sweeps on the local loop: single tables kept their pairs about as well as `b1_rag`, and driven child tables did not. D2 and D3 now say where a column's NULLs are decided, D5 says the pool branch fits nothing, and D9 (a code list the sample has saturated) and D10 (a NULL drawn stays a NULL, the root cause) are new.
 **Extends:** [ADR 0006](0006-generation-engine-abc.md) (a third implementation of the ABC; the seam is unchanged) · [ADR 0013](0013-distribution-estimator-spine.md) (fit once in `setup()`, sample the bulk vectorized, the LLM only for free text: this engine's estimator is a diffusion model, and it is the first whose values are its own) · [ADR 0043](0043-generator-config.md) (eight catalogued keys in a new `diffusion` section; none shapes a cache key).
 **Keeps:** [ADR 0031](0031-joint-fk-key-draws.md), [0036](0036-parent-driven-fanout-generation.md), [0037](0037-multi-parent-children.md), [0046](0046-driving-key-candidate-keys.md) (keys never enter the model and are laid over its rows by the shared machinery) · [ADR 0023](0023-source-domain-pool-rejection.md) / [0024](0024-prompt-constraint-contract.md) (free text and shaped identifiers go through `FreeTextHook` unchanged) · [ADR 0034](0034-generation-throughput-single-barrier-shared-engines.md) (the fitted state is read-only; one engine serves many threads) · [ADR 0001](0001-no-managed-gcp-services.md) (PyTorch on the worker, nothing managed, no Hub, no weights to ship: the model is fitted in the job).
 **Does not replace:** [ADR 0048](0048-row-coherent-sampling.md). `b1_rag` keeps its own marginals and couples them with a Gaussian copula and exact rules; this engine learns the joint and has no exact rules.
@@ -54,15 +55,44 @@ A third `GenerationEngine` under `sdfb_core/engines/b3_diffusion/`, chosen with 
 | a number, an instant (as its epoch) | 1 | its rank in the sample to a uniform, the uniform to a standard normal score (`joint.normal.ppf`, [ADR 0048](0048-row-coherent-sampling.md)); a run of ties is spread over the whole interval it fills | the score to a position in the sorted sample: interpolated between two values seen once, a sample value as it is next to one the sample repeats; never outside the observed range; INT64 rounded, NUMERIC at its declared scale |
 | a category (BOOL, STRING, any scalar the profiler reads as one) | one per value, at most `max_categories` | +1 for the row's value, -1 for the others | the largest feature wins |
 | a category with more values than slots | `max_categories` | the most frequent keep a slot each, the rest share the last | the shared slot is resolved by a draw from those values' own shares |
-| NULL, for a NULLABLE column that holds NULLs | 1 more | +1 where the row has no value | NULL where the flag is above its cut |
+| a string code list the sample has saturated (D9) | as a category | as a category | as a category |
+| NULL, for a NULLABLE column that holds NULLs | 1 more per NULL block | the columns NULL on exactly the same rows of the sample share one flag, +1 where the row has no value | NULL where the flag is above its cut, for every column of the block at once |
 
-A REQUIRED column has no flag and cannot come back NULL. Categories are ±1 features under the same Gaussian diffusion as the numbers, decoded by the largest (the analog-bits reading of discrete data, [Chen, Zhang and Hinton 2023](https://arxiv.org/abs/2208.04202)), not TabDDPM's separate multinomial diffusion: one process, one loss, one sampler.
+A REQUIRED column has no flag and cannot come back NULL. A NULL block (a code and its label, absent together) comes back NULL together on every row by construction, where one flag per column held it only as well as the model learned it. Categories are ±1 features under the same Gaussian diffusion as the numbers, decoded by the largest (the analog-bits reading of discrete data, [Chen, Zhang and Hinton 2023](https://arxiv.org/abs/2208.04202)), not TabDDPM's separate multinomial diffusion: one process, one loss, one sampler.
 
-Columns are encoded in schema order until the row is `max_encoded_width` wide. A column that does not fit is drawn independently by b2's sampler and named in the plan (`width_capped`).
+Columns are encoded in schema order until the row is `max_encoded_width` wide; the value features come first in the vector and the flags after them. A column that does not fit is drawn independently by b2's sampler and named in the plan (`width_capped`); its NULL flag still enters the model while there is room (D3).
 
-### D3 — what never enters the model
+### D3 — what never enters the model, and the NULLs that do
 
-Primary, identity and candidate keys, FK tuples, a driven child's driving and cell columns, free text, JSON, shaped identifiers, constants, STRUCT and REPEATED columns. Each goes through the mechanism `b2_library` uses for it, called from this engine: the empirical samplers, `FreeTextHook`, `bind_fk_key_pools`, `apply_candidate_keys`, `expand_keys` and the conditional draws. One exception to "as b2": a nested or REPEATED column is drawn as a whole observed value, where b2's categorical route yields a string the record model refuses.
+The values of primary, identity and candidate keys, FK tuples, a driven child's driving and cell columns, free text, JSON, shaped identifiers, constants, STRUCT and REPEATED columns. Each goes through the mechanism `b2_library` uses for it, called from this engine: the empirical samplers, `FreeTextHook`, `bind_fk_key_pools`, `apply_candidate_keys`, `expand_keys` and the conditional draws. One exception to "as b2": a nested or REPEATED column is drawn as a whole observed value, where b2's categorical route yields a string the record model refuses.
+
+Where a column is NULL is decided in the model for every column no key mechanism writes, whatever route its value takes:
+
+```mermaid
+flowchart LR
+  classDef cpu   fill:#1baf7a,color:#fff,stroke:#127a55
+  classDef gpu   fill:#7a3fd1,color:#fff,stroke:#5a2f9d
+  classDef data  fill:#6b7280,color:#fff,stroke:#4b5563
+  subgraph model["inside the model"]
+    V["⚙️ value features<br/>numbers, categories"]:::cpu
+    N["⚙️ one flag per<br/>NULL block"]:::cpu
+  end
+  subgraph out["value drawn outside"]
+    T["🧠 free text, shaped<br/>identifiers"]:::gpu
+    C["⚙️ constants, nested,<br/>over the width cap"]:::cpu
+  end
+  K["🔑 keys, FK tuples,<br/>fan-out columns"]:::cpu
+  R["⚪ row"]:::data
+  V --> R
+  N -- "NULL mask" --> R
+  T -- "drawn without NULLs" --> R
+  C -- "drawn without NULLs" --> R
+  N -. "laid over" .-> T
+  N -. "laid over" .-> C
+  K -- "their own NULLs" --> R
+```
+
+A column whose value is drawn outside the model for what its values are keeps its NULL flag in it (`fit_encoder(flag_only=...)`): the engine draws the value with no NULL share and lays the model's mask over it (`TableEncoder.null_masks`), so the column is NULL on the rows the rest of the row says, and NULL together with any column that shares its block. An FK tuple and a fan-out edge carry their own NULLs and keep them. The plan names every block (`null_blocks`); a column listed there and not in `modelled` has its value outside the model and its NULLs inside it.
 
 ### D4 — the denoiser predicts noise through two terms it does not have to learn
 
@@ -86,6 +116,8 @@ The rows were read during development, in a harness with 50 DDIM steps; the comm
 
 Everything random in the fit comes from one CPU `torch.Generator`: the initial weights, the rows of each step, their noise levels, their noise. Its seed is a hash of the reference digest, the table, the `diffusion` settings and the encoded layout. Sampling noise comes from a CPU generator seeded from the batch's seed (`sdfb_core.seeding`), so a batch is a function of its seed and of the fitted model. The device is CUDA when a GPU has a gibibyte free, else the CPU.
 
+Only the generating engine fits. The pipeline's pool branch (`sdfb_beam/dofns/pools.py`) builds an engine for its free-text pools and generates no row: there the engine profiles and binds as usual, fits nothing, does not ask for PyTorch and logs `b3_fit_skipped reason=pool_branch`. The first sweeps logged `b3_fit` twice per table, the same seed both times.
+
 ### D6 — the decoder is calibrated on the model's own output
 
 After the fit the engine draws one chunk of 8,192 encoded rows from the model and fits the decoder to them (`TableEncoder.calibration`): a NULL flag is cut at the model's own quantile, so the share above it is the sample's NULL rate; a score becomes a uniform by its rank among the model's own scores of that column; category slots get offsets that make the shares of the largest slot the sample's (a convex problem, the dual of a transport of the rows onto the slots).
@@ -107,7 +139,32 @@ Calibration moves the marginals and leaves the pairs where they were. Marginals 
 
 ### D8 — PyTorch from the `embedding` extra, imported in `setup()`
 
-No new dependency: PyTorch is already locked through sdfb-beam's `embedding` extra, which the GPU image installs. `sdfb-core` imports it inside the functions that use it, so importing the engine needs NumPy only. Where it is missing, `setup()` raises `TorchMissingError` naming the extra; `torch_problem()` answers the same question for a launcher before it submits. There is no fallback to independent sampling: an engine that cannot fit its model refuses to start.
+No new dependency: PyTorch is already locked through sdfb-beam's `embedding` extra, which the GPU image installs. `sdfb-core` imports it inside the functions that use it, so importing the engine needs NumPy only. Where it is missing, `setup()` raises `TorchMissingError` naming the extra; `torch_problem()` answers the same question without raising, for a launcher that asks before it submits; none asks yet (Consequences). There is no fallback to independent sampling: an engine that cannot fit its model refuses to start.
+
+### D9 — a string code list the sample has saturated is a category
+
+b2's profiler sends every STRING column of more than 50 distinct values to free text, so a code column of hundreds of values never reached the "top values and a shared slot" row of D2: it stayed outside the model and the hook grew codes from its shape, drawn without regard to the rest of the row. The engine applies `b1_rag`'s test ([ADR 0048](0048-row-coherent-sampling.md) D6, `free_text.closed_vocabulary_unseen_mass`) after the key bindings: the share of rows holding a value seen once, the Good-Turing estimate of the chance that the next row holds a new value ([Good 1953](https://doi.org/10.1093/biomet/40.3-4.237)). One panel per mode of the key:
+
+```mermaid
+flowchart LR
+  classDef cpu   fill:#1baf7a,color:#fff,stroke:#127a55
+  classDef gpu   fill:#7a3fd1,color:#fff,stroke:#5a2f9d
+  classDef data  fill:#6b7280,color:#fff,stroke:#4b5563
+  subgraph on["closed_vocabulary_unseen_mass: 0.01, the default"]
+    A["⚪ STRING column<br/>over 50 values"]:::data --> Q{"🛡️ rows with a value<br/>seen once ≤ 1 %?"}:::cpu
+    Q -- yes --> M["⚙️ a category in the model<br/>31 slots + 1 shared"]:::cpu
+    Q -- no --> T["🧠 text, outside the model<br/>its NULL flag inside"]:::gpu
+  end
+  subgraph off["closed_vocabulary_unseen_mass: null"]
+    B["⚪ STRING column<br/>over 50 values"]:::data --> T2["🧠 text, outside the model<br/>its NULL flag inside"]:::gpu
+  end
+```
+
+A list at or under the limit enters the model as a category: its `max_categories - 1` most frequent values a slot each, the rest one shared slot, resolved by a draw from their own shares. A list above it stays text: the shared slot draws from the rows the engine read, and on a list the sample has not saturated the codes seen once would come back as copies of those rows' values, which `field.value_memorization_lift` gates on every column that is not free text. As in `b1_rag`, a column routed to the model server (`route: "llm"`) is not tested, nor is a column a key mechanism writes. The plan carries each tested column's share and the limit (`unseen_mass`, `unseen_mass_limit`), so it says why each such column is a category or stays text; `closed_vocabulary` names each column kept.
+
+### D10 — a NULL drawn for a nullable column stays a NULL
+
+The root cause of the driven-child readings of the first sweeps (`row.null_pattern_tvd` 0.997 on a child, where `b1_rag` landed 0.014 and independent draws 0.495): a column NULL on all rows but a few, with one value on those, is a CONSTANT to b2's profiler, and b2's clamp (`enforce_value`) returns a constant column's value whatever was drawn, the NULL included. The engine sent every column outside its model through that clamp, so such a column landed never NULL, and almost every row's NULL pattern was one the source does not hold. Nothing in it was specific to `generate_for_keys`: a root table's batch went through the same clamp, and the child was the first table with such a column. The engine now passes a NULL drawn for a NULLABLE column through as it is; D3 then gives that column's NULLs to the model.
 
 ## Alternatives considered
 
@@ -133,6 +190,9 @@ No new dependency: PyTorch is already locked through sdfb-beam's `embedding` ext
 - **Its own values meet the validators as new values.** A continuous column comes back as numbers the sample does not hold, inside its range; rare categories come back exactly, at their observed share (`generation.min_value_count` is `b1_rag`'s and is not read); a table of few low-cardinality columns repeats whole rows and the pipeline rejects the repeats (`row.duplicate`), as it does for any engine.
 - **`generation.similarity`, `generation.row_structure` and the temporal age floors do not reach the model's columns.** They follow the sample.
 - **A new opt-in test marker, `torch`.** The fitted-engine tests and the engine's contract tests run only when `-m` names it; CI, which has no PyTorch, runs the encoding tests and the no-PyTorch path.
+- **An open code list keeps its NULLs in the model and its values out of it** (D9). On the claims table of the first sweeps' launches (2,296 reference rows; `20261205T164848Z-inpatient_claims-b3_diffusion-b3`) every diagnosis and procedure code column holds a code seen once on 11 to 57 rows in 100: all stay text, joint with the row in where they are NULL and drawn on their own in what they hold. On the payments table (10,000 rows; `20261205T162005Z-transactions-b3_diffusion-b3`) the merchant category code and the state (96 and 57 values, a code seen once on at most 1 row in 1,000) enter the model; the merchant, its city and its ZIP code (5, 3 and 5 rows in 100) do not. A column at 1 to 5 in 100 is the one where moving `closed_vocabulary_unseen_mass` changes the route, and it moves `b1_rag`'s route with it.
+- **A kept code list costs `max_categories` features.** Ten of them take 320 of the default 512, and the width cap then leaves later columns of the schema to independent draws (`width_capped`), with their NULL flags in the model while there is room.
+- **`torch_problem()` is not wired into the launcher's preflight.** A launch with `--engine b3_diffusion` on a worker without PyTorch fails in the worker's `setup()` with `TorchMissingError`, after submission, not before it.
 - **On macOS, FAISS and PyTorch in one process can abort** (each brings an OpenMP runtime). It predates this engine (`b2_library`'s backend imports PyTorch when it is installed) and is why the two test selections run apart. A `b3_diffusion` launch does not load FAISS.
 
 ## Acceptance
@@ -143,6 +203,7 @@ Falsifiable, in the order they can be run:
 2. The default selection passes with no PyTorch installed, and importing `sdfb_core.engines` loads neither `torch` nor `apache_beam`.
 3. On the local loop, for one scenario with dependent columns: `loop.py run --engine b3_diffusion` lands the requested rows with `validation_runs.status = PASSED`, and `loop.py compare` against `b1_rag` (coupled) shows the pair metrics not worse beyond the seed-to-seed spread, with the column metrics and the copying tests not `moved` for the worse. If the pair metrics are worse than the copula's, the engine stays opt-in and this ADR says so.
 4. On the local loop, a relational launch (`--relationships`) with `--engine b3_diffusion`: every child key is a landed parent key and no primary key repeats.
+   On the driven children of the first sweeps (`accidents_es.people`, `claims.inpatient_claims`), `row.null_pattern_tvd` is not worse than `b1_rag`'s beyond the seed-to-seed spread (D3, D10).
 5. On an L4 worker: `b3_fit device=cuda`, a fit of 3,000 steps under 30 s for a table of 100 columns, and a 1,000,000-row run whose generation stage is not slower than `b1_rag`'s by more than a factor of 3.
 6. Two workers of one Dataflow job log the same `b3_fit seed` and losses equal to four decimals.
 

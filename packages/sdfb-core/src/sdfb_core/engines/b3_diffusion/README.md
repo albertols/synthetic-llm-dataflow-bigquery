@@ -41,16 +41,21 @@ flowchart LR
 | INT64, FLOAT64, NUMERIC, BIGNUMERIC | the model: one normal score |
 | DATE, DATETIME, TIMESTAMP, TIME, date-shaped STRING | the model: one normal score of the epoch |
 | BOOL, STRING and any scalar the profiler reads as a category | the model: one feature per value, up to `max_categories` |
-| a NULLABLE column that holds NULLs in the sample | one more feature: its NULL flag |
+| a STRING column of more than 50 values that the sample has saturated (`free_text.closed_vocabulary_unseen_mass`, b1's test) | the model, as a category: the most frequent values a slot each, the rest one shared slot |
+| a NULLABLE column that holds NULLs in the sample | one more feature, its NULL flag, shared by the columns NULL on exactly the same rows (a NULL block); also for a column whose value is drawn outside the model, unless a key mechanism writes it |
 | primary, identity and candidate keys; FK tuples; a driven child's driving and cell columns | b2's samplers, then the shared key machinery (ADR 0031, 0036, 0037, 0046) |
-| free text, JSON, shaped identifiers | `FreeTextHook`, as in b2 |
+| free text, JSON, shaped identifiers, a code list the sample has not saturated | `FreeTextHook`, as in b2 |
 | constants; columns the width cap leaves out | b2's empirical samplers |
 | STRUCT and REPEATED columns | a whole observed value, drawn at random |
 
 The `generation_plan` milestone names the columns inside (`modelled`), why
-each other column is outside (`outside`) and the ones the cap left out
-(`width_capped`). `b3_fit` reports the rows, the encoded width, the steps,
-the seconds, the loss, the device and whether the clock stopped the fit.
+each other column is outside (`outside`), the ones the cap left out
+(`width_capped`), every NULL flag and the columns behind it (`null_blocks`)
+and, for each string column tested as a code list, its share of rows holding
+a value seen once against the limit (`unseen_mass`, `unseen_mass_limit`).
+`b3_fit` reports the rows, the encoded width, the NULL flags, the steps, the
+seconds, the loss, the device and whether the clock stopped the fit. In the
+pool branch the engine fits nothing and logs `b3_fit_skipped`.
 
 ## Modules
 
@@ -75,6 +80,10 @@ follow the sample whatever its value.
 - A decoded value is the column's own: its Python type, inside the observed
   range, at the declared scale (or the most decimals the sample shows), one
   of the observed categories. A REQUIRED column is never NULL.
+- The columns of a NULL block are NULL together or not at all, on every row.
+  Where any other column is NULL is the model's, with the rest of the row,
+  whether its value comes from the model or from outside it; a NULL drawn
+  for a NULLABLE column is never turned into a value.
 - A value the sample repeats (a price point, a flag stored as a number, a
   placeholder date) comes back as it is or not at all. Between two values
   seen once the decoder interpolates, so a continuous column comes back as
