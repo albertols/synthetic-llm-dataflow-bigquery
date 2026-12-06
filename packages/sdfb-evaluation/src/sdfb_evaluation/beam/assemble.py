@@ -170,6 +170,9 @@ read BigQuery refused) every column is not_evaluated with the reason; a
 read error a retry may remove fails the run instead (`read_source_stats`).
 
 Design: docs/designs/2026-07-07-evaluation-framework-design.md
+
+Design: docs/DESIGN.md §11 Evaluation (sdfb-evaluation)
+(ADR 0051).
 """
 
 from __future__ import annotations
@@ -289,6 +292,9 @@ _WITHHELD_CHARS = 300
 # (R42) and a failed table's note on the rows it could not list.
 _GUARD_KEEPS = ("enforced", "rows_withheld")
 _CELL_LEVELS = ("field", "column")
+# Not a trend of a planned pair: a within-row rule's pair is the source's
+# (ADR 0051 D3), so `table.pair_trend_score` keeps the planned pairs only.
+_NOT_A_TREND = frozenset({"pair.rule_violation_rate"})
 _TABLE_ROLLUPS = tuple(f"table.{family}_score" for family in FAMILIES)
 _MODEL_ROLLUPS = tuple(f"model.{family}_score" for family in FAMILIES)
 
@@ -831,7 +837,7 @@ def summarize_rows(rows: Iterable[Mapping[str, Any]]) -> RowSummary:
       continue
     if row["level"] in _CELL_LEVELS and row["family"] == "fidelity":
       shapes[row["table_name"]][row.get("column_name")].append(float(score))
-    elif row["level"] == "pair":
+    elif row["level"] == "pair" and row["metric_id"] not in _NOT_A_TREND:
       key = (row.get("column_name"), row.get("column_name_2"))
       trends[row["table_name"]][key].append(float(score))
   scores = aggregate_scores(measured)
