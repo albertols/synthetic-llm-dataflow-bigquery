@@ -552,8 +552,9 @@ def test_every_generator_knob_has_a_guide(outputs):
   # 97 + serving.launcher_machine_type (gpu and sdk_containers were knobs)
   # + launch.generator_defaults_digest + ADR 0048's four (row_structure,
   # row_structure_llm, min_value_count, closed_vocabulary_unseen_mass)
-  # + ADR 0050's two (pool_max_sequences, vllm_server_args).
-  assert len(ids) == 105
+  # + ADR 0050's three (pool_max_sequences, vllm_server_args,
+  # code_max_mean_len).
+  assert len(ids) == 106
 
 
 def test_knob_values_are_unchanged(knobs_module, outputs):

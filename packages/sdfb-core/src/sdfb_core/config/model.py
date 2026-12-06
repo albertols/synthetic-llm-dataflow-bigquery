@@ -30,7 +30,8 @@ sdfb_core but `config.defaults`: everything else may import it.
 
 Design: docs/DESIGN.md §3 Serving; §4 Relational generation; §5 Fidelity;
 §8 Configuration
-(ADR 0014, 0028, 0030, 0031, 0033, 0037, 0038, 0043, 0045, 0047, 0048, 0050).
+(ADR 0014, 0023, 0028, 0030, 0031, 0033, 0037, 0038, 0043, 0045, 0047, 0048,
+0050).
 """
 from __future__ import annotations
 
@@ -376,6 +377,11 @@ class FreeTextSettings(_Section):
   # Good-Turing estimate of the mass of unseen values); null keeps the
   # distinct-count ceiling above as the only rule.
   closed_vocabulary_unseen_mass: float | None = _const(ge=0.0, le=1.0)
+  # ADR 0050 (revised): a string column whose values average at most this
+  # many characters is a code, not text, and is never asked of the model: a
+  # pool may hold no source value (ADR 0023), and the values a model can
+  # write for a house number or a floor are the source's own. 0 is off.
+  code_max_mean_len: int = _const(ge=0)
 
   @property
   def stagnation_min_novel(self) -> int:

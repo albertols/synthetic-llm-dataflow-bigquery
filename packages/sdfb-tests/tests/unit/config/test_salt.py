@@ -33,6 +33,7 @@ UNSUFFIXED_AT = {
     "free_text.free_text_unique_ratio": 0.9,
     "free_text.pool_format_collapse_rounds": 2,
     "free_text.pool_max_sequences": None,
+    "free_text.code_max_mean_len": 0,
     "free_text.pool_parallel_choices": 4,
     "free_text.pool_stagnation_min_novel": 4,
     "free_text.pool_stagnation_window": 3,
@@ -101,13 +102,21 @@ def test_a_value_the_caches_were_built_under_can_be_none(monkeypatch):
 
 
 def test_rows_stored_under_a_value_are_found_when_it_becomes_the_default():
-  """The suffix is computed from the value, never from the default: the
+  """The suffix is computed from the values, never from the defaults: the
     chunks a file with `closed_vocabulary_unseen_mass: 0.01` built while the
-    default was off carry this suffix, and so does the default now."""
-  assert settings_salt(DEFAULT_CONFIG, "rag_chunks") == "1cb5a6fa015c"
+    default was off carry this suffix. The default now differs from that
+    file in one more key that shapes the chunks (`code_max_mean_len`), so
+    it carries the suffix of the two values together, and a file that set
+    both while they were off finds the default's rows."""
   assert settings_salt(
       _old(free_text__closed_vocabulary_unseen_mass=0.01),
       "rag_chunks") == "1cb5a6fa015c"
+  both = settings_salt(
+      _old(
+          free_text__closed_vocabulary_unseen_mass=0.01,
+          free_text__code_max_mean_len=4), "rag_chunks")
+  assert settings_salt(DEFAULT_CONFIG, "rag_chunks") == both
+  assert both not in ("", "1cb5a6fa015c")
 
 
 @pytest.mark.parametrize("cache", CACHES)

@@ -202,12 +202,16 @@ _POOL_MAX_SEQUENCES_KEY_LINES = 9
 # ADR 0050's serving.vllm_server_args: blank, three lines of purpose, four
 # of ↑/↓ (two flags named in full), the value.
 _VLLM_SERVER_ARGS_KEY_LINES = 9
+# ADR 0050's free_text.code_max_mean_len: blank, three lines of purpose,
+# three of ↑/↓, the value.
+_CODE_MAX_MEAN_LEN_KEY_LINES = 8
 _LINE_BUDGET = (
     _BASE_BUDGET + _SERVING_LAUNCH_KEYS_LINES + _VLLM_DTYPE_NULL_LINE +
     _DEFAULTS_DIGEST_KEY_LINES + _MAX_PARALLEL_JOBS_PURPOSE_LINE +
     _ROW_STRUCTURE_KEY_LINES + _CLOSED_VOCABULARY_KEY_LINES +
     _ROW_STRUCTURE_LLM_KEY_LINES + _MIN_VALUE_COUNT_KEY_LINES +
-    _POOL_MAX_SEQUENCES_KEY_LINES + _VLLM_SERVER_ARGS_KEY_LINES)
+    _POOL_MAX_SEQUENCES_KEY_LINES + _VLLM_SERVER_ARGS_KEY_LINES +
+    _CODE_MAX_MEAN_LEN_KEY_LINES)
 
 
 def test_reference_is_compact():

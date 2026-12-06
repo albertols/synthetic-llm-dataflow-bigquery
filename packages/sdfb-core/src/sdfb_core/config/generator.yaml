@@ -477,6 +477,14 @@ free_text:
   # null = off: only the distinct-count ceiling decides
   closed_vocabulary_unseen_mass: 0.01
 
+  # Short code (mean length) — A string column whose values average at most
+  # this many characters is a code, not text. It is sampled from its observed
+  # values and never asked of the model. [ADR 0050]
+  # ↑ More short columns (a house number, a floor, a unit) keep their own
+  # values. · ↓ 0: a short column of more than free_text_max_categories
+  # values is asked of the model, whose pool may hold no source value.
+  code_max_mean_len: 4
+
 # =========================================================================
 # RAG — the embedder, the chunk store and the exemplar pick
 # =========================================================================

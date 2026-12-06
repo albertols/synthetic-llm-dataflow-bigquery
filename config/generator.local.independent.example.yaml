@@ -55,5 +55,7 @@ free_text:
   closed_vocabulary_unseen_mass: null
   # Rounds of a fixed width, as before pool rounds were sized (ADR 0050).
   pool_max_sequences: null
+  # A short code is asked of the model, as before 2026-12-06 (ADR 0050).
+  code_max_mean_len: 0
 guardrails:
   env: dev

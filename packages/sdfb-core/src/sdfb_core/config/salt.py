@@ -46,6 +46,8 @@ BUILT_UNDER: dict[str, object] = {
     "free_text.closed_vocabulary_unseen_mass": None,
     # unset until 2026-12-04 (ADR 0050 D5, revised)
     "free_text.pool_max_sequences": None,
+    # off until 2026-12-06 (ADR 0050, revised)
+    "free_text.code_max_mean_len": 0,
 }
 
 
