@@ -221,6 +221,93 @@ def test_the_closed_sample_and_pool_flags_are_arguments(loop):
                                                                   None)
 
 
+def _launch(plan):
+  return [{
+      "run_id": "r-00-shops",
+      "config": '{"derived": {"generation_plan": ' + plan + "}}"
+  }]
+
+
+def test_the_columns_a_model_wrote_are_read_off_the_launchs_record(loop):
+  plan = ('{"p.land.shops": {"street": "freetext_llm_pool", "status": '
+          '"categorical", "note": "freetext_llm_pool"}}')
+  assert loop.model_columns(_launch(plan), "p.land.shops") == ["note", "street"]
+  assert not loop.model_columns(_launch(plan), "p.land.other")
+  # A launch of before the plan was recorded, and one with no snapshot.
+  assert not loop.model_columns([{"run_id": "r", "config": "{}"}], "p.land.s")
+  assert not loop.model_columns([{"run_id": "r", "config": None}], "p.land.s")
+
+
+class _Counts:
+  """The emulator as `value_spread` asks it: one row of counts a table."""
+
+  def __init__(self, counts):
+    self.counts, self.asked = counts, []
+
+  def query(self, sql):
+    self.asked.append(sql)
+    fqn = next(name for name in self.counts if f"`{name}`" in sql)
+    distinct, rows, top = self.counts[fqn]
+    row = {"distinct_values": distinct, "value_rows": rows, "top": top}
+    return SimpleNamespace(result=lambda: [row])
+
+
+def test_text_spread_counts_the_whole_tables(loop):
+  client = _Counts({
+      "p.src.shops": (14_787, 24_000, 12),
+      "p.land.shops": (512, 1_000_000, 2_100)
+  })
+  (cell,) = loop.text_spread(client, "p.src.shops", "p.land.shops", ["street"])
+  assert cell == {
+      "column": "street",
+      "distinct_source": 14_787,
+      "distinct_synthetic": 512,
+      "rows_per_value": 1953.12,
+      "top_share_source": 0.0005,
+      "top_share_synthetic": 0.0021,
+  }
+  assert all("`street` IS NOT NULL GROUP BY v" in sql for sql in client.asked)
+  # A column that landed only NULLs has no spread to speak of.
+  empty = _Counts({"p.src.shops": (5, 10, 2), "p.land.shops": (0, None, None)})
+  assert not loop.text_spread(empty, "p.src.shops", "p.land.shops", ["street"])
+
+
+def test_the_scoreboard_says_how_far_a_pool_was_stretched(loop):
+  table = {
+      "rows_source":
+          24_000,
+      "rows_synthetic":
+          1_000_000,
+      "structure": {},
+      "privacy": {},
+      "rules": [],
+      "columns": {},
+      "text": [{
+          "column": "street",
+          "distinct_source": 14_787,
+          "distinct_synthetic": 512,
+          "rows_per_value": 1953.12,
+          "top_share_source": 0.0005,
+          "top_share_synthetic": 0.0021,
+      }]
+  }
+  board = {
+      "run": "r",
+      "engine": "b1_rag",
+      "num_rows": 1_000_000,
+      "evaluation_id": "e",
+      "status": "SUCCEEDED",
+      "tables": {
+          "shops": table
+      }
+  }
+  text = loop.render(board)
+  assert "| `street` | 14,787 | 512 | 1,953.1 | 0.21% (0.05%) |" in text
+  flat = loop._flat(board)
+  assert flat["shops · distinct values landed · street"] == 512
+  assert flat["shops · landed rows a value · street"] == 1953.12
+
+
 def _pool(column, digest="d1", values=("a",), target=512):
   return {
       "reference_digest": digest,

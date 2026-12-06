@@ -451,6 +451,84 @@ def test_a_column_the_launch_asked_a_model_for_is_planned_as_text(
   assert plan.tables[0].encoding_plan_digest != table.encoding_plan_digest
 
 
+def test_a_fixtures_pools_are_the_launchs_under_its_digest_and_key(
+    tmp_path, rows, directory):
+  """The pool tests run offline on the pools the launch stored: those under
+  the table's reference digest, and under the store key its record states
+  when it states one. A fixture without pools has none to give."""
+  assert load_fixture(str(directory)).free_text_pools(_plan(directory)) is None
+  digests = _own_digests(directory)
+  name = NAMES[0]
+
+  def pool(column, digest, key="models/m/v1"):
+    return {
+        "column": column,
+        "values": ["a", "b"],
+        "target": 2,
+        "reference_digest": digest,
+        "model_uri": key
+    }
+
+  runs = _launch_rows(directory, digests)
+  extra = {
+      "validation_runs":
+          runs,
+      "freetext_pools": [
+          pool("street", digests[name]),
+          pool("other_table", "0" * 64),
+          pool("street", digests[name], key="models/m/v1+cfg.abc")
+      ]
+  }
+  linked = write_fixture(
+      tmp_path / "pooled",
+      rows["source"],
+      rows["synthetic"],
+      tables=NAMES,
+      panel=REFERENCE_N,
+      specs=SPECS,
+      extra=extra)
+  fixture = load_fixture(str(linked))
+  found = fixture.free_text_pools(_plan(linked))
+  assert found is not None
+  # No key on record: every pool under the table's digest, the later row of
+  # a column winning, and nothing stored under another digest.
+  assert set(found) == {name} and set(found[name]) == {"street"}
+  assert found[name]["street"].model_uri == "models/m/v1+cfg.abc"
+  keyed = {
+      **_SNAPSHOT, "derived": {
+          "cache_keys": {
+              "freetext_pools": "models/m/v1"
+          }
+      }
+  }
+  extra["validation_runs"] = _launch_rows(directory, digests, keyed)
+  again = write_fixture(
+      tmp_path / "keyed",
+      rows["source"],
+      rows["synthetic"],
+      tables=NAMES,
+      panel=REFERENCE_N,
+      specs=SPECS,
+      extra=extra)
+  keyed_pools = load_fixture(str(again)).free_text_pools(_plan(again))
+  assert keyed_pools is not None
+  assert keyed_pools[name]["street"].model_uri == "models/m/v1"
+
+
+def test_malformed_pools_are_refused(tmp_path, rows):
+  bad = write_fixture(
+      tmp_path / "bad",
+      rows["source"],
+      rows["synthetic"],
+      tables=NAMES,
+      specs=SPECS,
+      extra={"freetext_pools": [{
+          "column": "street"
+      }]})
+  with pytest.raises(ValueError, match="freetext_pools must be a list"):
+    load_fixture(str(bad))
+
+
 def test_a_panel_that_is_not_the_generators_sample_is_not_verified(
     tmp_path, rows, directory):
   digests = dict.fromkeys(NAMES, "0" * 64)

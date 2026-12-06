@@ -306,6 +306,67 @@ def whole_table(client: Any, source_fqn: str, landing_fqn: str,
   }
 
 
+MODEL_POOL = "freetext_llm_pool"
+
+
+def model_columns(launch: Sequence[Mapping[str, Any]],
+                  landing_fqn: str) -> list[str]:
+  """The columns of `landing_fqn` the launch asked a model for: its
+    record's `derived.generation_plan` (ADR 0051), from the launch's own
+    `validation_runs` rows. None for a launch that recorded no plan."""
+  for row in launch:
+    config = row.get("config")
+    try:
+      snapshot = json.loads(config) if isinstance(config, str) else config
+    except ValueError:
+      continue
+    derived = (snapshot or {}).get("derived") or {}
+    plan = (derived.get("generation_plan") or {}).get(landing_fqn)
+    if plan:
+      return sorted(c for c, route in plan.items() if route == MODEL_POOL)
+  return []
+
+
+def value_spread(client: Any, fqn: str, column: str) -> dict[str, int]:
+  """How the non-NULL values of `column` spread over the whole table,
+    counted by the emulator: its rows, its distinct values, and the rows of
+    its most frequent value."""
+  (row,) = client.query(
+      "SELECT COUNT(*) AS distinct_values, SUM(n) AS value_rows, MAX(n) AS top "
+      f"FROM (SELECT `{column}` AS v, COUNT(*) AS n FROM `{fqn}` "
+      f"WHERE `{column}` IS NOT NULL GROUP BY v)").result()
+  return {
+      "rows": int(row["value_rows"] or 0),
+      "distinct": int(row["distinct_values"] or 0),
+      "top": int(row["top"] or 0),
+  }
+
+
+def text_spread(client: Any, source_fqn: str, landing_fqn: str,
+                columns: Sequence[str]) -> list[dict[str, Any]]:
+  """Per model-written column, over both whole tables: how many distinct
+    values the source holds and how many landed, how many landed rows share
+    a value on average, and the share of its most frequent value. A pool is
+    a fixed number of values whatever the rows asked for, so this is where a
+    large launch shows it: the evaluator reads a sample, and a sample of
+    100,000 rows cannot tell 512 values from many."""
+  spread = []
+  for column in columns:
+    source = value_spread(client, source_fqn, column)
+    landed = value_spread(client, landing_fqn, column)
+    if not landed["rows"]:
+      continue
+    spread.append({
+        "column": column,
+        "distinct_source": source["distinct"],
+        "distinct_synthetic": landed["distinct"],
+        "rows_per_value": round(landed["rows"] / landed["distinct"], 2),
+        "top_share_source": round(source["top"] / max(source["rows"], 1), 6),
+        "top_share_synthetic": round(landed["top"] / landed["rows"], 6),
+    })
+  return spread
+
+
 def _write_rows(path: Path, names: Sequence[str],
                 rows: Sequence[Mapping[str, Any]]) -> None:
   path.write_text(
@@ -455,6 +516,22 @@ def closed_panel(parents: int, kept: int, reference_rows: int) -> int:
   return reference_rows
 
 
+def _closed_sides(client: Any, closed: Mapping[str, Mapping[str, str]],
+                  name: str, source_fqn: str, landing_fqn: str, path: Path,
+                  names: Sequence[str]) -> tuple[int, int, int, list[dict]]:
+  """One table's two sides of a closed sample: the source rows written to
+    `path`; (rows in the source, source rows kept, rows landed, the landed
+    rows kept)."""
+  source_rows, landed_rows = (
+      content_key(client, fqn)[0] for fqn in (source_fqn, landing_fqn))
+  kept = [dict(row.items()) for row in client.query(closed["source"][name])]
+  _write_rows(path, names, kept)
+  landed = [
+      dict(row.items()) for row in client.query(closed["synthetic"][name])
+  ]
+  return source_rows, len(kept), landed_rows, landed
+
+
 def export(
     client: Any,
     out: Path,
@@ -468,11 +545,14 @@ def export(
     launch: Sequence[Mapping[str, Any]] = (),
     eval_rows: int = 0,
     eval_roots: int = 0,
+    pool_rows: Sequence[Mapping[str, Any]] = (),
 ) -> dict[str, Any]:
   """Write the evaluator fixture for `tables` under `out`.
 
     `launch` are the launch's own `validation_runs` rows (`launch_rows`):
-    with them the evaluation names the generation it scores. A table with
+    with them the evaluation names the generation it scores. `pool_rows` are
+    the rows of the launch's free-text pool store: the evaluator's pool
+    tests need them, and the emulator loses them at its next reset. A table with
     more than `eval_rows` rows goes to the evaluator as a uniform sample of
     that size, with its true row count beside it (0: always whole). The
     tables of a relational launch are never sampled table by table: the
@@ -504,14 +584,9 @@ def export(
     relations = model.get(name)
     panel_rows = None
     if closed:
-      source_rows, landed_rows = (
-          content_key(client, fqn)[0] for fqn in (source_fqn, landing_fqn))
-      kept = [dict(row.items()) for row in client.query(closed["source"][name])]
-      _write_rows(out / f"{name}.source.json", names, kept)
-      source_kept = len(kept)
-      landed = [
-          dict(row.items()) for row in client.query(closed["synthetic"][name])
-      ]
+      (source_rows, source_kept, landed_rows,
+       landed) = _closed_sides(client, closed, name, source_fqn, landing_fqn,
+                               out / f"{name}.source.json", names)
       parents = sum(
           edge.ref in tables for edge in (relations.fk if relations else ()))
       panel_rows = closed_panel(parents, source_kept, reference_rows)
@@ -563,6 +638,10 @@ def export(
         "rows_source": source_rows,
         "rows_synthetic": landed_rows,
     }
+    text = text_spread(client, source_fqn, landing_fqn,
+                       model_columns(launch, landing_fqn))
+    if text:
+      meta[name]["text"] = text
     note = ""
     if sampled:
       meta[name]["rows_evaluated"] = [source_kept, len(landed)]
@@ -585,6 +664,10 @@ def export(
   if launch:
     manifest["validation_runs"] = [dict(row) for row in launch]
     manifest["launch"] = launch_fields(launch, relationships)
+  if pool_rows:
+    manifest["freetext_pools"] = [{
+        name: json_cell(value) for name, value in row.items()
+    } for row in pool_rows]
   (out / "fixture.json").write_text(
       json.dumps(manifest, indent=1), encoding="utf-8")
   return meta
@@ -846,7 +929,7 @@ def _table_board(name: str, metrics: Sequence[Mapping[str, Any]],
       # and what was counted over the whole tables instead.
       **{
           key: meta[key]
-          for key in ("rows_evaluated", "whole", "closed_roots")
+          for key in ("rows_evaluated", "whole", "closed_roots", "text")
           if key in meta
       },
       "structure": {
@@ -909,6 +992,25 @@ def _number(value: Any) -> str:
   if isinstance(value, float):
     return f"{value:.4f}" if abs(value) < _LARGE else f"{value:,.1f}"
   return str(value)
+
+
+def _text_lines(table: Mapping[str, Any]) -> list[str]:
+  """The spread of the columns a model wrote, over the whole tables."""
+  if not table.get("text"):
+    return []
+  lines: list[str] = []
+  lines += [
+      "", "| column a model wrote | distinct in the source | distinct "
+      "landed | landed rows a value | most frequent value's share "
+      "(source) |", "|---|---:|---:|---:|---:|"
+  ]
+  for cell in table["text"]:
+    lines.append(f"| `{cell['column']}` | {cell['distinct_source']:,} | "
+                 f"{cell['distinct_synthetic']:,} | "
+                 f"{_number(cell['rows_per_value'])} | "
+                 f"{cell['top_share_synthetic']:.2%} "
+                 f"({cell['top_share_source']:.2%}) |")
+  return lines
 
 
 def _sample_lines(table: Mapping[str, Any]) -> list[str]:
@@ -986,6 +1088,7 @@ def render(board: Mapping[str, Any]) -> str:
           f"(source {partition['top_share_source']:.1%}); share distance "
           f"{partition['share_tvd']:.3f}."
       ]
+    lines += _text_lines(table)
     rules = table["rules"]
     if rules:
       lines += [
@@ -1027,6 +1130,12 @@ def _flat(board: Mapping[str, Any]) -> dict[str, Any]:
     if whole:
       flat[f"{name} · partition share distance, whole tables"] = whole[
           "share_tvd"]
+    # Counted over the whole tables: a pool's size against the rows.
+    for cell in table.get("text") or []:
+      flat[f"{name} · distinct values landed · {cell['column']}"] = cell[
+          "distinct_synthetic"]
+      flat[f"{name} · landed rows a value · {cell['column']}"] = cell[
+          "rows_per_value"]
     # Each rule on its own line: an engine change is usually about one.
     for rule in table["rules"]:
       detail = f" ({rule['detail']})" if rule["detail"] else ""
@@ -1228,7 +1337,8 @@ def run_once(args: argparse.Namespace,
         relationships=args.relationships,
         launch=rows,
         eval_rows=args.eval_rows,
-        eval_roots=args.eval_roots)
+        eval_roots=args.eval_roots,
+        pool_rows=pools.read_stored(client))
     seconds["export"] = time.monotonic() - started
     print(f"export: {seconds['export']:.0f} s")
     report, evaluated = evaluate(run_dir, peaks)

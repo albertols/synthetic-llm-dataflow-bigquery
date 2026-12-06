@@ -14,6 +14,7 @@ Measured numbers behind these releases live in [`docs/releases/`](docs/releases/
 - **The local loop at a million rows on tables with a parent or with model-written text** ([ADR 0047](docs/adr/0047-local-macos-inference-and-emulators.md) D18; [`docs/LOCAL_STACK.md`](docs/LOCAL_STACK.md) §8):
   - `loop.py --eval_roots N`: a relational launch is evaluated on a closed sample (the rows that hang from `N` root rows a side) instead of whole;
   - `loop.py --keep_pools` and `scripts/local/pools.py save | restore | list`: the free-text pools are kept across a reset;
+  - the scoreboard counts, over both whole tables, how the values of each model-written column spread (distinct values, landed rows a value), and the launch's pools go to the evaluator with the rows, so `field.pool_memorization_lift` is evaluated offline too (`freetext_pools` in an offline fixture);
   - `scripts/local/runlock.py`: `loop.py` and `run_local.py` take one machine-wide lock, so measurements from several checkouts queue on the one stack;
   - `run_local.py` says before a launch that the `local` extra is not installed.
 

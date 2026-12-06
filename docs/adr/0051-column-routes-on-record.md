@@ -90,6 +90,6 @@ Local, done:
 
 Open:
 
-5. On the local loop, a launch of a table with model-written columns records them, and its evaluation emits `field.pool_memorization_lift` for each and no `field.category_adherence`.
+5. On the local loop, a launch of a table with model-written columns records them, and its evaluation emits the text metrics for each and no `field.category_adherence`. *(Done on `housing_es.certificates`: five columns, `categorical` and failing adherence before, `text` after. `field.pool_memorization_lift` needs the launch's pools in the fixture, which the loop now writes; its first local reading is open.)*
 6. On Dataflow, the same for one job; the launcher's added time on the deployment's widest table.
 7. D3 and D4.

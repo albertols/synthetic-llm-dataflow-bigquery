@@ -503,6 +503,35 @@ def test_the_export_is_the_evaluators_fixture(loop, emulated, tmp_path):
   }
 
 
+def test_the_fixture_carries_the_launchs_pools(loop, emulated, tmp_path):
+  """The pool store's rows go to the evaluator with the rows they shaped:
+    the emulator loses them at its next reset."""
+  pool = {
+      "column": "name",
+      "values": ["Linden walk", "Old market road"],
+      "target": 2,
+      "reference_digest": "d1",
+      "model_uri": "models/m/v1",
+      "stagnated": False,
+      "attempts": 1
+  }
+  loop.export(
+      emulated,
+      tmp_path / "fx",
+      tables=["users"],
+      source_dataset="src",
+      landing_dataset="land",
+      engine="b1_rag",
+      reference_rows=6,
+      relationships=None,
+      pool_rows=[pool])
+  manifest = json.loads((tmp_path / "fx" / "fixture.json").read_text())
+  assert manifest["freetext_pools"] == [pool]
+  _export(loop, emulated, tmp_path / "plain", ["users"])
+  assert "freetext_pools" not in json.loads(
+      (tmp_path / "plain" / "fixture.json").read_text())
+
+
 def test_a_source_table_is_read_from_the_emulator_once(loop, emulated,
                                                        tmp_path):
   """The emulator keeps every query result, and a whole source table is its

@@ -19,6 +19,7 @@ flag) evaluates rows held in JSON files, with no call to GCP.
        "params": {"engine": "b1_rag"},                  (optional)
        "validation_runs": [ {row}, ... ],               (optional)
        "launch": {"model_name": "...", ...},            (optional)
+       "freetext_pools": [ {row}, ... ],                (optional)
        "tables": [{"name": "orders",
                    "schema": [{"name", "type", "mode"}, ...],
                    "pk": ["order_id"], "identity": [],
@@ -29,6 +30,11 @@ flag) evaluates rows held in JSON files, with no call to GCP.
                    "rows_synthetic": 1000000}]}         (parents first)
     DIR/orders.source.json      [ {row}, ... ]   the source rows
     DIR/orders.synthetic.json   [ {row}, ... ]   the landed rows
+
+`freetext_pools` are the launch's rows of its free-text pool store (column,
+values, reference_digest, model_uri, target): with them the pool tests run
+offline as they do on BigQuery, on the pools stored under each table's
+reference digest and the key the launch's record states.
 
 The two files hold the whole table unless `rows_source` / `rows_synthetic`
 give the table's true row count: then the file is a uniform sample of it
@@ -75,6 +81,7 @@ from datetime import date, datetime, time
 from decimal import Decimal
 from typing import Any
 
+from sdfb_evaluation.beam.census import FreeTextPool, pools_from_rows
 from sdfb_evaluation.beam.io import InMemorySources
 from sdfb_evaluation.catalogue import load_catalogue
 from sdfb_evaluation.context import offline
@@ -281,6 +288,31 @@ class Fixture:
   runs: tuple[Mapping[str, Any], ...] = ()
   # What no row records (the manual fields of a launch context).
   launch: Mapping[str, Any] = dataclasses.field(default_factory=dict)
+  # The launch's free-text pools, as its `freetext_pools` store holds them.
+  pools: tuple[Mapping[str, Any], ...] = ()
+
+  def free_text_pools(
+      self,
+      planned: EvaluationPlan) -> dict[str, dict[str, FreeTextPool]] | None:
+    """The launch's pools per table, from the fixture's `freetext_pools`
+    rows: those stored under each table's reference digest and, when the
+    launch's record states the key it stored them under, under that key.
+    None when the fixture carries none (`field.pool_memorization_lift`
+    then says so itself), as for a launch that names no pools table."""
+    if not self.pools:
+      return None
+    key = planned.launch.cache_key("freetext_pools")
+    found: dict[str, dict[str, FreeTextPool]] = {}
+    for entry in planned.tables:
+      if not entry.evaluated or not entry.reference_digest:
+        continue
+      pools = pools_from_rows(
+          row for row in self.pools
+          if row.get("reference_digest") == entry.reference_digest and
+          (key is None or row.get("model_uri") == key))
+      if pools:
+        found[entry.name] = pools
+    return found or None
 
   def _launch(self, tables: Sequence[TablePlan]) -> LaunchContext:
     """The launch these tables are evaluated for (module docstring)."""
@@ -438,6 +470,12 @@ def load_fixture(directory: str) -> Fixture:
   if launch and not runs:
     raise ValueError(f"{MANIFEST}: launch describes the launch whose "
                      "validation_runs the fixture carries; it has none")
+  pools = manifest.get("freetext_pools") or []
+  if not isinstance(pools, list) or not all(
+      isinstance(row, Mapping) and row.get("column") and
+      isinstance(row.get("values"), list) for row in pools):
+    raise ValueError(f"{MANIFEST}: freetext_pools must be a list of pool "
+                     "rows, each with its column and its values")
   if not isinstance(specs, list) or not specs:
     raise ValueError(f"{MANIFEST}: tables must be a non-empty list")
   tables = tuple(_table(directory, project, spec) for spec in specs)
@@ -450,4 +488,5 @@ def load_fixture(directory: str) -> Fixture:
       params=params,
       tables=tables,
       runs=tuple(shaped(runs)),
-      launch=dict(launch))
+      launch=dict(launch),
+      pools=tuple(dict(row) for row in pools))
