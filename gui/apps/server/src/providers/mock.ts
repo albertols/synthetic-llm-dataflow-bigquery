@@ -21,6 +21,7 @@ import type {
   RelationshipModel,
   RunFilterParsed,
   SourceStats,
+  Sweep,
   TrendPoint,
   TrendQueryParsed,
   ValidationRun,
@@ -42,6 +43,8 @@ import {
   buildAdjustments,
   buildComparison,
   buildFacets,
+  buildSweeps,
+  isSweepCandidate,
   latestPerEvaluation,
   matchesAdjustmentRuns,
   matchesFilter,
@@ -99,6 +102,10 @@ export class MockProvider implements DataProvider {
 
   private latest() {
     return latestPerEvaluation(this.dataset.registry);
+  }
+
+  sweeps(): Promise<Sweep[]> {
+    return Promise.resolve(buildSweeps(this.latest().filter(isSweepCandidate)));
   }
 
   listEvaluations(q: EvaluationFilterParsed): Promise<Page<EvaluationSummary>> {

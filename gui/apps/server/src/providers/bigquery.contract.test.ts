@@ -476,6 +476,20 @@ describe("the BigQuery provider", { timeout: 60_000 }, () => {
     expect(sql).toMatch(/ON e\.evaluation_id = m\.evaluation_id AND m\.evaluated_at = e\.evaluated_at/);
   });
 
+  it("groups seed sweeps from the recorded rows of evaluations.sweepCandidates, as the mock does", async () => {
+    const fields = QUERIES["evaluations.sweepCandidates"].fields;
+    const candidates = [...latest.values()].filter((r) => r.seed !== null && !["", "derived"].includes(r.seed));
+    const { client, calls } = stubClient({
+      "evaluations.sweepCandidates": () =>
+        candidates.map((r) => recordedRow(r as unknown as Record<string, unknown>, fields)),
+    });
+    const provider = new BigQueryProvider(config, () => Promise.resolve(client));
+    const sweeps = await provider.sweeps();
+    expect(sweeps).toEqual(await new MockProvider().sweeps());
+    expect(sweeps.map((s) => s.runs.length)).toEqual([3, 5, 5]);
+    expect(calls.map((c) => c.options.dryRun ?? false)).toEqual([true, false]);
+  });
+
   it("builds facets from aggregate queries and stamps x-bq-bytes-estimate on routes", async () => {
     const { client } = stubClient({
       "evaluations.slim": () =>

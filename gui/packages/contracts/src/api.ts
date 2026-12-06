@@ -355,6 +355,53 @@ export const generationRecordSchema = z.object({
   generation_plan: z.record(z.string(), z.record(z.string(), z.string())),
 });
 
+// ----------------------------------------------------------------- sweeps --
+
+/**
+ * One run of a seed sweep (`GET /api/sweeps`): the registry's headline readings of one evaluation, by its seed.
+ * The readings are the registry row's own columns, so a sweep is read from `evaluation_data_history` alone.
+ */
+export const sweepRunSchema = evaluationDataHistoryRowSchema
+  .pick({
+    evaluation_id: true,
+    evaluated_at: true,
+    status: true,
+    overall_score: true,
+    fidelity_score: true,
+    privacy_score: true,
+    integrity_score: true,
+    diversity_score: true,
+    metrics_fail: true,
+    metrics_warn: true,
+    generator_config_digest: true,
+  })
+  .extend({ seed: z.string() });
+export type SweepRun = z.infer<typeof sweepRunSchema>;
+
+/**
+ * Runs that differ only in their seed (`providers/shared.ts::buildSweeps`): the same engine, generator version,
+ * tables and rows requested, and the same `generation_params` once the seed is removed (a snapshot's `values` without
+ * `generation.seed`, else the flat parameters without `seed`). A run whose seed is `derived` stays single. One run per
+ * seed (the newest evaluation of it), two seeds or more.
+ */
+export const sweepSchema = z.object({
+  /** sha256 (12 hex) of the key below. */
+  sweep_id: z.string(),
+  engine: z.string().nullable(),
+  generator_version: z.string().nullable(),
+  /** The evaluation's table names, sorted. */
+  tables: z.array(z.string()),
+  num_rows_requested: z.int().nullable(),
+  /** sha256 (12 hex) of the canonical generation_params without the seed. */
+  params_digest: z.string(),
+  /** By seed (numeric seeds in numeric order). */
+  runs: z.array(sweepRunSchema),
+});
+export type Sweep = z.infer<typeof sweepSchema>;
+
+export const sweepsResponseSchema = z.object({ sweeps: z.array(sweepSchema) });
+export type SweepsResponse = z.infer<typeof sweepsResponseSchema>;
+
 // ------------------------------------------------------------------ trend --
 
 export const trendQuerySchema = evaluationFilterSchema.omit({ sort: true, order: true, offset: true }).extend({

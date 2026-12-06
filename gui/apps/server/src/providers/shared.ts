@@ -3,6 +3,8 @@
  * way from the same row shapes: registry "latest" semantics, filters, facets,
  * comparisons, trend points, DLQ summaries and source-stats assembly.
  */
+import { createHash } from "node:crypto";
+
 import {
   canonicalTimestamp,
   dottedTable,
@@ -28,6 +30,8 @@ import {
   type SourceStats,
   type SourceStatsSnapshot,
   type SourceTableStatsRow,
+  type Sweep,
+  type SweepRun,
   type TrendPoint,
   type ValidationRunsRow,
 } from "@synthetic-platform/contracts";
@@ -576,4 +580,125 @@ export function assembleSourceStats(
       })
       .sort((a, b) => rank.get(a.snapshot_key)! - rank.get(b.snapshot_key)! || a.column.localeCompare(b.column)),
   };
+}
+
+// ----------------------------------------------------------------- sweeps --
+
+/** The registry fields a seed sweep is keyed on and reads (`evaluations.sweepCandidates`). */
+export type SweepCandidate = Pick<
+  EvaluationRecord,
+  | "evaluation_id"
+  | "evaluated_at"
+  | "status"
+  | "engine"
+  | "generator_version"
+  | "tables"
+  | "num_rows_requested"
+  | "seed"
+  | "generation_params"
+  | "generator_config_digest"
+  | "overall_score"
+  | "fidelity_score"
+  | "privacy_score"
+  | "integrity_score"
+  | "diversity_score"
+  | "metrics_fail"
+  | "metrics_warn"
+>;
+
+/** JSON with every object's keys sorted, so two equal configurations hash alike whatever their key order. */
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (isObject(value))
+    return `{${Object.keys(value)
+      .sort()
+      .map((k) => `${JSON.stringify(k)}:${canonicalJson(value[k])}`)
+      .join(",")}}`;
+  return JSON.stringify(value ?? null);
+}
+
+const sha12 = (text: string) => createHash("sha256").update(text).digest("hex").slice(0, 12);
+
+/** A seed a sweep can be made of: set, and not `derived` (a derived seed is the launch's own: it stays single). */
+export function sweepSeed(seed: string | null | undefined): string | null {
+  const s = seed?.trim() ?? "";
+  return s && s !== "derived" ? s : null;
+}
+
+/**
+ * The generation parameters a sweep's runs share: a record snapshot's `values` without `generation.seed` (the other
+ * blocks say where values came from and what the job ran on — its Dataflow job name differs per launch), else the
+ * flat parameters without `seed`. null when there are none: such a run stays single.
+ */
+export function paramsWithoutSeed(params: unknown): Record<string, unknown> | null {
+  if (!isObject(params)) return null;
+  const flat: Record<string, unknown> = params;
+  if (isSnapshot(params)) {
+    const values = structuredClone(params.values) as Record<string, unknown>;
+    const generation = values.generation;
+    if (isObject(generation)) delete generation.seed;
+    return values;
+  }
+  const rest: Record<string, unknown> = { ...flat };
+  delete rest.seed;
+  return rest;
+}
+
+/** The in-memory twin of the `evaluations.sweepCandidates` WHERE clause. */
+export const isSweepCandidate = (row: Pick<SweepCandidate, "seed">) => sweepSeed(row.seed) !== null;
+
+const seedOrder = (a: string, b: string) => {
+  const x = Number(a);
+  const y = Number(b);
+  return Number.isFinite(x) && Number.isFinite(y) ? x - y : a.localeCompare(b);
+};
+
+/**
+ * Runs that differ only in their seed, grouped: engine, generator version, sorted table names, rows requested and the
+ * digest of `paramsWithoutSeed`. One run per seed (the newest evaluation of it: a re-evaluation of one launch is not a
+ * second seed); a group of two seeds or more is a sweep. Newest sweep first.
+ */
+export function buildSweeps(rows: readonly SweepCandidate[]): Sweep[] {
+  const groups = new Map<string, { sweep: Omit<Sweep, "runs">; bySeed: Map<string, SweepRun> }>();
+  for (const row of rows) {
+    const seed = sweepSeed(row.seed);
+    const params = paramsWithoutSeed(row.generation_params);
+    if (seed === null || params === null) continue;
+    const tables = [...new Set(row.tables.map((t) => t.name).filter((n): n is string => !!n))].sort();
+    const paramsDigest = sha12(canonicalJson(params));
+    const identity = {
+      engine: row.engine,
+      generator_version: row.generator_version,
+      tables,
+      num_rows_requested: row.num_rows_requested,
+      params_digest: paramsDigest,
+    };
+    const sweepId = sha12(canonicalJson(identity));
+    const group = groups.get(sweepId) ?? {
+      sweep: { sweep_id: sweepId, ...identity },
+      bySeed: new Map<string, SweepRun>(),
+    };
+    groups.set(sweepId, group);
+    const current = group.bySeed.get(seed);
+    if (current && current.evaluated_at >= row.evaluated_at) continue;
+    group.bySeed.set(seed, {
+      evaluation_id: row.evaluation_id,
+      evaluated_at: row.evaluated_at,
+      status: row.status,
+      seed,
+      overall_score: row.overall_score,
+      fidelity_score: row.fidelity_score,
+      privacy_score: row.privacy_score,
+      integrity_score: row.integrity_score,
+      diversity_score: row.diversity_score,
+      metrics_fail: row.metrics_fail,
+      metrics_warn: row.metrics_warn,
+      generator_config_digest: row.generator_config_digest,
+    });
+  }
+  const newest = (s: Sweep) => s.runs.reduce((acc, r) => (r.evaluated_at > acc ? r.evaluated_at : acc), "");
+  return [...groups.values()]
+    .filter((g) => g.bySeed.size >= 2)
+    .map((g) => ({ ...g.sweep, runs: [...g.bySeed.values()].sort((a, b) => seedOrder(a.seed, b.seed)) }))
+    .sort((a, b) => newest(b).localeCompare(newest(a)) || a.sweep_id.localeCompare(b.sweep_id));
 }

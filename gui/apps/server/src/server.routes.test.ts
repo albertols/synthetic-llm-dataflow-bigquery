@@ -19,6 +19,7 @@ import {
   evaluationPageSchema,
   evaluationProfilesRowSchema,
   facetsSchema,
+  sweepsResponseSchema,
   freetextPoolSchema,
   GENERATOR_VERSION_RE,
   generationRecordSchema,
@@ -183,6 +184,19 @@ describe("the BFF in mock mode", { timeout: 60_000 }, () => {
     // from/to are ISO timestamps (with offset) or dates; anything else is a 400.
     await get("/api/evaluations?from=yesterday", apiErrorSchema, 400);
     await get("/api/evaluations?to=2026-09-01T10:00:00", apiErrorSchema, 400);
+  });
+
+  it("/api/sweeps groups the sweeps launches by seed, and leaves single runs and derived seeds out", async () => {
+    const { sweeps } = await get("/api/sweeps", sweepsResponseSchema);
+    const bySize = sweeps.map((s) => [s.engine, s.generator_version, s.runs.map((r) => r.seed).join(",")]);
+    expect(bySize).toEqual([
+      ["b2_library", "0.6.1-master-4c1d2e7", "1,2,3"],
+      ["b1_rag", "0.6.1-feat-pool-reuse-9a8b7c6", "1,2,3,4,5"],
+      ["b1_rag", "0.6.1-master-4c1d2e7", "1,2,3,4,5"],
+    ]);
+    // Every run of a sweep has its own config digest (it includes the seed); the sweep key does not.
+    expect(new Set(sweeps[2]!.runs.map((r) => r.generator_config_digest)).size).toBe(5);
+    expect(sweeps.every((s) => s.tables.join() === "users" && s.num_rows_requested === 1_000_000)).toBe(true);
   });
 
   it("/api/evaluations?q finds a whole-model evaluation by any of its batch jobs, not only the first (ADR 0045)", async () => {
