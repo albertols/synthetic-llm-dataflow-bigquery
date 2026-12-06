@@ -289,20 +289,26 @@ def test_the_width_cap_leaves_columns_out_in_schema_order():
   schema = _schema()
   full = _encoder(rows, schema)
   widths = {codec.name: codec.width for codec in full.codecs}
-  # `region` is the widest: 32 slots and a NULL flag. A cap that holds every
-  # other column, with room to spare, still has none for it.
-  assert widths["region"] == 33
-  capped = _encoder(rows, schema, max_width=full.width - widths["region"] + 5)
+  # `region` is the widest: 32 slots, and a NULL flag of its own. A cap that
+  # holds every other column, with room to spare, still has none for it.
+  assert widths["region"] == 32
+  assert full.width == sum(widths.values()) + len(full.null_blocks)
+  capped = _encoder(rows, schema, max_width=full.width - 33 + 5)
   assert capped.left_out == ("region",)
-  assert capped.width == full.width - widths["region"]
   assert "region" not in capped.names
   # A narrower column after the one left out still gets in.
   assert capped.names[-1] == "seen_at"
-  # Three features: `price` needs two after the first two columns took
-  # theirs, and `rate`, one feature, takes the last.
+  # Its values are drawn elsewhere, and its NULLs still decided here: the
+  # flag costs one feature, and there is room for that.
+  assert capped.flag_only == ("region",)
+  assert capped.width == full.width - widths["region"]
+  # Three features: `price` needs two (its score and a flag) after the
+  # first two columns took theirs, and `rate`, one feature, takes the last.
+  # Nothing is left for a flag of the columns left out.
   tiny = _encoder(rows, schema, max_width=3)
   assert tiny.names == ("amount", "units", "rate")
   assert set(tiny.left_out) == set(widths) - {"amount", "units", "rate"}
+  assert not tiny.null_blocks and not tiny.flag_only
 
 
 def test_bounds_and_layout_describe_the_vector():
@@ -314,9 +320,13 @@ def test_bounds_and_layout_describe_the_vector():
   matrix = encoder.encode(rows, np.random.default_rng(1))
   assert np.all(matrix >= low) and np.all(matrix <= high)
   layout = encoder.layout()
-  assert [entry["column"] for entry in layout] == list(encoder.names)
+  values = [entry for entry in layout if entry["kind"] != "null_flag"]
+  assert [entry["column"] for entry in values] == list(encoder.names)
+  # The NULL flags come after every value feature, one per block.
+  assert [entry["column"] for entry in layout[len(values):]
+         ] == ["price", "region", "seen_at"]
   assert sum(entry["features"] for entry in layout) == encoder.width
-  kinds = {entry["column"]: entry["kind"] for entry in layout}
+  kinds = {entry["column"]: entry["kind"] for entry in values}
   assert kinds["amount"] == "number" and kinds["tier"] == "category"
   assert kinds["opened_on"] == "instant" and kinds["seen_at"] == "instant"
 
@@ -369,13 +379,10 @@ def _drifted(encoder, reference: np.ndarray, seed: int) -> np.ndarray:
   for codec in encoder.codecs:
     if isinstance(codec, encoding.NumberCodec):
       out[:, start] = out[:, start] * 1.6 + 0.5
-      value_width = 1
     else:
       out[:, start] += 2.4
-      value_width = codec.slots
-    if codec.null_flag:
-      out[:, start + value_width] += 0.9
     start += codec.width
+  out[:, start:] += 0.9
   return out.astype("float32")
 
 
@@ -436,3 +443,94 @@ def test_calibrating_on_the_sample_itself_changes_nothing():
   for name in ("units", "price", "tier", "region", "active", "opened_on",
                "seen_at"):
     assert back[name] == [row[name] for row in rows], name
+
+
+def _block_rows(n: int = 500) -> list[dict]:
+  """A code and its label NULL on the same rows, a note NULL on others."""
+  rows = []
+  for i in range(n):
+    absent = i % 3 == 0
+    rows.append({
+        "n": i % 17,
+        "code": None if absent else f"K{i % 4}",
+        "label": None if absent else ["low", "mid", "high", "top"][i % 4],
+        "note": None if i % 7 == 0 else f"an invented note, number {i}",
+        "stamp": None if absent else float(i),
+    })
+  return rows
+
+
+_BLOCK_COLUMNS = (
+    ("n", "INT64", "REQUIRED", {}),
+    ("code", "STRING", "NULLABLE", {}),
+    ("label", "STRING", "NULLABLE", {}),
+    ("note", "STRING", "NULLABLE", {}),
+    ("stamp", "FLOAT64", "NULLABLE", {}),
+)
+
+
+def test_columns_null_on_the_same_rows_share_one_flag():
+  """A NULL block is one feature: its columns cannot come back NULL on
+    different rows, whatever the model returns."""
+  rows = _block_rows()
+  schema = _schema(_BLOCK_COLUMNS)
+  by_name = {c.name: c for c in schema.columns}
+  profiles = profile_table(schema, rows)
+  encoder = encoding.fit_encoder(
+      [by_name[n] for n in ("n", "code", "label", "stamp")],
+      profiles,
+      rows,
+      max_categories=32,
+      max_width=64)
+  assert encoder.null_blocks == (("code", "label", "stamp"),)
+  # n: 1, code: 4, label: 4, stamp: 1, and ONE flag for the three.
+  assert encoder.width == 11
+  noise = np.random.default_rng(6).standard_normal(
+      (3000, encoder.width)).astype("float32")
+  decoded = encoder.decode(noise, np.random.default_rng(7))
+  gone = [
+      [v is None for v in decoded[name]] for name in ("code", "label", "stamp")
+  ]
+  assert gone[0] == gone[1] == gone[2]
+  assert 0 < sum(gone[0]) < len(gone[0])
+  matrix = encoder.encode(rows, np.random.default_rng(1))
+  back = encoder.decode(matrix, np.random.default_rng(2))
+  assert back["code"] == [row["code"] for row in rows]
+  assert back["label"] == [row["label"] for row in rows]
+
+
+def test_a_column_drawn_elsewhere_keeps_its_null_flag_in_the_model():
+  """`note` is free text: its values are not the model's. Its NULLs are:
+    the flag is a feature of the row, and `null_masks` returns where the
+    model put them."""
+  rows = _block_rows()
+  schema = _schema(_BLOCK_COLUMNS)
+  by_name = {c.name: c for c in schema.columns}
+  profiles = profile_table(schema, rows)
+  encoder = encoding.fit_encoder(
+      [by_name[n] for n in ("n", "code")],
+      profiles,
+      rows,
+      max_categories=32,
+      max_width=64,
+      # `label` and `stamp` join the block `code` opened, at no cost.
+      flag_only=[by_name[n] for n in ("label", "note", "stamp")])
+  assert encoder.names == ("n", "code")
+  assert encoder.null_blocks == (("code", "label", "stamp"), ("note",))
+  assert encoder.flag_only == ("label", "stamp", "note")
+  assert encoder.width == 1 + 4 + 2
+  matrix = encoder.encode(rows, np.random.default_rng(1))
+  masks = encoder.null_masks(matrix)
+  for name in ("code", "label", "note", "stamp"):
+    assert masks[name].tolist() == [row[name] is None for row in rows], name
+  assert set(encoder.decode(matrix, np.random.default_rng(2))) == {"n", "code"}
+  # Calibrated on a model that is NULL too often, the rates are the sample's.
+  drifted = matrix.astype("float64") + np.random.default_rng(3).normal(
+      0.0, 0.4, matrix.shape)
+  drifted[:, encoder.value_width:] += 0.8
+  calibration = encoder.calibration(drifted.astype("float32"), matrix)
+  fixed = encoder.null_masks(drifted.astype("float32"), calibration)
+  plain = encoder.null_masks(drifted.astype("float32"))
+  truth = sum(row["note"] is None for row in rows) / len(rows)
+  assert abs(float(fixed["note"].mean()) - truth) < 0.01
+  assert float(plain["note"].mean()) - truth > 0.1

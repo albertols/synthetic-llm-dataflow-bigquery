@@ -794,4 +794,104 @@ def test_a_driven_child_keeps_the_null_pattern_of_its_rows(people):
     assert abs(got - expected) < 0.03, (name, got, expected)
   assert {r["flagged"] for r in out} == {True, None}
   assert _pattern_distance(
-      _null_pattern(rows, names), _null_pattern(out, names)) < 0.05
+      _null_pattern(rows, names), _null_pattern(out, names)) < 0.03
+
+
+def test_a_null_block_comes_back_as_a_block(people):
+  """The code and its label are NULL on the same rows of the sample, so
+    they share one NULL flag: on every generated row both are NULL or
+    neither is. The almost-always-NULL column, a constant outside the model,
+    has its flag inside it."""
+  _, engine, out = people
+  assert engine.null_blocks == (("injury_code", "injury"), ("tested",),
+                                ("flagged",))
+  assert engine.outside_columns["flagged"] == b3_engine.OUTSIDE_CONSTANT
+  assert "flagged" not in engine.modelled_columns
+  assert all((r["injury_code"] is None) == (r["injury"] is None) for r in out)
+  # Which label goes with which code is learned, not a rule: close, not
+  # exact.
+  paired = [r for r in out if r["injury_code"] is not None]
+  wrong = sum(_INJURIES[r["injury_code"]] != r["injury"] for r in paired)
+  assert wrong / len(paired) < 0.05
+
+  # The NULLs follow the row: passengers are mostly unhurt in the sample.
+  def unhurt(rows, role):
+    held = [r for r in rows if r["role"] == role]
+    return sum(r["injury_code"] is None for r in held) / len(held)
+
+  assert unhurt(out, "passenger") - unhurt(out, "driver") > 0.4
+
+
+def test_columns_outside_the_model_keep_their_nulls_tied_to_the_row():
+  """A note and a reference are text and an identifier: their values are
+    drawn outside the model. Both are absent on open tickets and present on
+    closed ones. The model holds their NULL flag, so the pattern survives;
+    drawn on their own (b2) their NULLs fall on any row."""
+  schema = TableSchema.model_validate({
+      "table_info": {
+          "table_id": "p.src.invented_tickets"
+      },
+      "schema": [
+          {
+              "name": "status",
+              "type": "STRING",
+              "mode": "REQUIRED"
+          },
+          {
+              "name": "hours",
+              "type": "FLOAT64",
+              "mode": "REQUIRED"
+          },
+          {
+              "name": "resolution_note",
+              "type": "STRING",
+              "mode": "NULLABLE"
+          },
+          {
+              "name": "closing_ref",
+              "type": "STRING",
+              "mode": "NULLABLE"
+          },
+      ],
+  })
+  rng = np.random.default_rng(12)
+  rows = []
+  for i in range(1500):
+    is_open = rng.random() < 0.4
+    rows.append({
+        "status":
+            "open" if is_open else "closed",
+        "hours":
+            float(rng.gamma(2.0, 3.0)),
+        "resolution_note": (None if is_open else
+                            f"an invented resolution, written for ticket {i}"),
+        "closing_ref":
+            (None if is_open else f"CR-{int(rng.integers(0, 10**7)):07d}"),
+    })
+  ctx = GenerationContext(
+      table_schema=schema,
+      reference_rows=rows,
+      reference_digest="b3-tickets",
+      pipeline_run_id="b3-run",
+      generator_config=_config(fit_steps=1200))
+
+  def absent_by_status(engine):
+    engine.setup(_client(rows), ctx)
+    out = _dump(engine.generate_batch(3000, GenerationConfig(seed=6)))
+    shares = {}
+    for status in ("open", "closed"):
+      held = [r for r in out if r["status"] == status]
+      shares[status] = sum(r["closing_ref"] is None for r in held) / len(held)
+    return out, shares
+
+  engine = B3DiffusionEngine()
+  out, shares = absent_by_status(engine)
+  assert engine.modelled_columns == ("status", "hours")
+  assert engine.null_blocks == (("resolution_note", "closing_ref"),)
+  assert shares["open"] > 0.95 and shares["closed"] < 0.05
+  assert all(
+      (r["resolution_note"] is None) == (r["closing_ref"] is None) for r in out)
+  refs = [r["closing_ref"] for r in out if r["closing_ref"] is not None]
+  assert refs and all(len(v) == 10 and v.startswith("CR-") for v in refs)
+  _, independent = absent_by_status(B2LibraryEngine(use_sdgx=False))
+  assert abs(independent["open"] - independent["closed"]) < 0.1

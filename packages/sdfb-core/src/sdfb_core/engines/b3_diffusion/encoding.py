@@ -30,13 +30,24 @@ between a row and its vector, fitted once on the reference sample:
                       `max_categories` values the most frequent keep a
                       feature each and the rest share the last one, which is
                       resolved by a draw from those values' own shares
-  NULL                one more feature per column that holds NULLs in the
-                      sample, +1 where the row has none. A REQUIRED column
-                      never has one, so it never comes back NULL
+  NULL                one flag feature, +1 where the row has no value, per
+                      NULL block: the nullable columns that are NULL on
+                      exactly the same rows of the sample share one flag, so
+                      they come back NULL together on every row. A column
+                      with no NULL in the sample has no flag and never comes
+                      back NULL; a REQUIRED column never has one
 
 Columns are encoded in schema order until the row is `max_width` wide; the
 ones that do not fit are listed in `TableEncoder.left_out`, for the engine
 to draw on their own.
+
+**NULLs of columns whose values are drawn elsewhere.** A column outside the
+model (free text, an identifier, a constant, a column the width cap left
+out) can still have its NULL flag inside it (`fit_encoder(flag_only=...)`):
+the model then decides on which rows it is NULL, together with every other
+column, and the engine lays that over the value it drew
+(`TableEncoder.null_masks`). The value features come first in the vector and
+the flags after them.
 
 NumPy only: no torch here, and nothing of a reference row is kept beyond
 each column's sorted values and its category shares.
@@ -118,7 +129,7 @@ def _is_tied(grid: np.ndarray) -> np.ndarray:
 
 @dataclass(frozen=True)
 class NumberCodec:
-  """A number or an instant: one normal score, plus a NULL flag if needed.
+  """A number or an instant: one normal score.
 
     `grid` is the sample's values on one axis (the number itself, or the
     instant's epoch as `b2_library.temporal` defines it), sorted. Integers
@@ -130,6 +141,7 @@ class NumberCodec:
   grid: np.ndarray
   # Per grid point: decoded as it is, never interpolated towards.
   exact: np.ndarray
+  # Whether the column has a NULL flag (its own or its block's).
   null_flag: bool
   integer: bool = False
   # Decoded as a Decimal with `places` decimals (NUMERIC, BIGNUMERIC).
@@ -144,7 +156,7 @@ class NumberCodec:
 
   @property
   def width(self) -> int:
-    return 1 + int(self.null_flag)
+    return 1
 
   @property
   def kind(self) -> str:
@@ -226,7 +238,7 @@ class NumberCodec:
 
 @dataclass(frozen=True)
 class CategoryCodec:
-  """A category column: one feature per slot, plus a NULL flag if needed.
+  """A category column: one feature per slot.
 
     `values` have a slot each, most frequent first. `rest` share the last
     slot when the column has more values than slots; `rest_cum` is the
@@ -246,7 +258,7 @@ class CategoryCodec:
 
   @property
   def width(self) -> int:
-    return self.slots + int(self.null_flag)
+    return self.slots
 
   @property
   def kind(self) -> str:
@@ -286,7 +298,8 @@ class Calibration:
 
   # A number or an instant: the model's own scores of the column, sorted.
   scores: dict[str, np.ndarray] = field(default_factory=dict)
-  # A NULL flag: the row is NULL above this value (0 without calibration).
+  # A NULL flag, keyed by the first column of its block: the row is NULL
+  # above this value (0 without calibration).
   cuts: dict[str, float] = field(default_factory=dict)
   # A category column: one offset per slot, added before the largest wins.
   offsets: dict[str, np.ndarray] = field(default_factory=dict)
@@ -319,7 +332,8 @@ def _slot_offsets(block: np.ndarray, target: np.ndarray) -> np.ndarray:
 
 @dataclass(frozen=True)
 class TableEncoder:
-  """The fitted maps of one table: its codecs, in feature order."""
+  """The fitted maps of one table: its codecs in feature order, then one
+    feature per NULL block."""
 
   codecs: tuple[Codec, ...]
   # Columns that would have made the row wider than the cap.
@@ -327,14 +341,37 @@ class TableEncoder:
   # Columns whose sample values no codec can hold (a STRUCT, an ARRAY, a
   # number column with fewer than two readable values).
   not_encoded: tuple[str, ...] = ()
+  # One entry per NULL flag: the columns that are NULL on exactly the same
+  # rows of the sample, in schema order. A column here need not have a
+  # codec: its value may be drawn outside the model.
+  null_blocks: tuple[tuple[str, ...], ...] = ()
+
+  @property
+  def value_width(self) -> int:
+    return sum(codec.width for codec in self.codecs)
 
   @property
   def width(self) -> int:
-    return sum(codec.width for codec in self.codecs)
+    return self.value_width + len(self.null_blocks)
 
   @property
   def names(self) -> tuple[str, ...]:
     return tuple(codec.name for codec in self.codecs)
+
+  @property
+  def flag_only(self) -> tuple[str, ...]:
+    """Columns with a NULL flag here and their value elsewhere."""
+    held = set(self.names)
+    return tuple(name for block in self.null_blocks for name in block
+                 if name not in held)
+
+  def _flag_of(self) -> dict[str, int]:
+    """Column -> the feature index of its NULL flag."""
+    base = self.value_width
+    return {
+        name: base + i for i, block in enumerate(self.null_blocks)
+        for name in block
+    }
 
   def bounds(self) -> tuple[np.ndarray, np.ndarray]:
     """The lowest and the highest value each feature can take."""
@@ -344,19 +381,26 @@ class TableEncoder:
         high.append(SCORE_LIMIT)
       else:
         high.extend([ON] * codec.slots)
-      if codec.null_flag:
-        high.append(ON)
+    high.extend([ON] * len(self.null_blocks))
     top = np.asarray(high, dtype="float32")
     return -top, top
 
   def layout(self) -> list[dict[str, Any]]:
-    """Per column: its kind and how many features it takes (for the log)."""
-    return [{
+    """Per column, its kind and how many features it takes, then one entry
+        per NULL block (for the log and for the fit seed)."""
+    out: list[dict[str, Any]] = [{
         "column": codec.name,
         "kind": codec.kind,
         "features": codec.width,
         "null_flag": codec.null_flag,
     } for codec in self.codecs]
+    out.extend({
+        "column": ",".join(block),
+        "kind": "null_flag",
+        "features": 1,
+        "null_flag": True,
+    } for block in self.null_blocks)
+    return out
 
   def encode(self, rows: Sequence[Mapping[str, Any]],
              rng: np.random.Generator) -> np.ndarray:
@@ -370,26 +414,40 @@ class TableEncoder:
       if isinstance(codec, NumberCodec):
         axis = np.asarray([codec.axis(v) for v in raw], dtype="float64")
         out[:, start] = codec.scores(axis, rng)
-        missing = np.isnan(axis)
-        value_width = 1
       else:
         slots = codec.slot_of()
         index = np.asarray([slots.get(_key(v), -1) for v in raw], dtype="int64")
         held = np.flatnonzero(index >= 0)
         out[held, start + index[held]] = ON
-        missing = index < 0
-        value_width = codec.slots
-      if codec.null_flag:
-        out[missing, start + value_width] = ON
       start += codec.width
+    for block in self.null_blocks:
+      missing = np.asarray([row.get(block[0]) is None for row in rows],
+                           dtype=bool)
+      out[missing, start] = ON
+      start += 1
+    return out
+
+  def null_masks(
+      self,
+      matrix: np.ndarray,
+      calibration: Calibration | None = None) -> dict[str, np.ndarray]:
+    """Column -> where it is NULL in the rows of `matrix`, for every
+        column with a NULL flag. The columns of one block get one mask."""
+    calibration = calibration or Calibration()
+    base = self.value_width
+    out: dict[str, np.ndarray] = {}
+    for i, block in enumerate(self.null_blocks):
+      mask = matrix[:, base + i] > calibration.cuts.get(block[0], 0.0)
+      out.update(dict.fromkeys(block, mask))
     return out
 
   def decode(self,
              matrix: np.ndarray,
              rng: np.random.Generator,
              calibration: Calibration | None = None) -> dict[str, list]:
-    """Column name -> one value per row of `matrix`. `rng` resolves the
-        shared slot of a category column with more values than slots.
+    """Column name -> one value per row of `matrix`, for the columns with
+        a codec. `rng` resolves the shared slot of a category column with
+        more values than slots.
 
         Without `calibration` a vector is read at face value: a score
         through the standard normal, a flag at zero, the largest slot as it
@@ -397,22 +455,20 @@ class TableEncoder:
         returns, pass the calibration fitted on its own output.
         """
     calibration = calibration or Calibration()
+    masks = self.null_masks(matrix, calibration)
     out: dict[str, list] = {}
     start = 0
     for codec in self.codecs:
       if isinstance(codec, NumberCodec):
         values = codec.values(matrix[:, start].astype("float64"),
                               calibration.scores.get(codec.name))
-        value_width = 1
       else:
-        value_width = codec.slots
-        values = codec.decoded(matrix[:, start:start + value_width], rng,
+        values = codec.decoded(matrix[:, start:start + codec.width], rng,
                                calibration.offsets.get(codec.name))
-      if codec.null_flag:
-        cut = calibration.cuts.get(codec.name, 0.0)
-        null = (matrix[:, start + value_width] > cut).tolist()
+      if codec.name in masks:
         values = [
-            None if gone else v for v, gone in zip(values, null, strict=True)
+            None if gone else v
+            for v, gone in zip(values, masks[codec.name].tolist(), strict=True)
         ]
       out[codec.name] = values
       start += codec.width
@@ -441,28 +497,30 @@ class TableEncoder:
     scores: dict[str, np.ndarray] = {}
     cuts: dict[str, float] = {}
     offsets: dict[str, np.ndarray] = {}
+    base = self.value_width
+    for i, block in enumerate(self.null_blocks):
+      rate = float((reference[:, base + i] > 0.0).mean())
+      cuts[block[0]] = float(np.quantile(sample[:, base + i], 1.0 - rate))
+    flag_of = self._flag_of()
     start = 0
     for codec in self.codecs:
-      value_width = 1 if isinstance(codec, NumberCodec) else codec.slots
       held = np.ones(sample.shape[0], dtype=bool)
       held_before = np.ones(reference.shape[0], dtype=bool)
-      if codec.null_flag:
-        flag = start + value_width
+      flag = flag_of.get(codec.name)
+      if flag is not None:
+        cut = cuts[self.null_blocks[flag - base][0]]
         held_before = reference[:, flag] <= 0.0
-        rate = 1.0 - float(held_before.mean())
-        cut = float(np.quantile(sample[:, flag], 1.0 - rate))
-        cuts[codec.name] = cut
         held = sample[:, flag] <= cut
       if int(held.sum()) >= _MIN_POINTS and held_before.any():
         if isinstance(codec, NumberCodec):
           scores[codec.name] = np.sort(sample[held, start].astype("float64"))
         else:
-          before = reference[held_before, start:start + value_width]
+          before = reference[held_before, start:start + codec.width]
           target = np.bincount(
               np.argmax(before, axis=1),
-              minlength=value_width) / before.shape[0]
+              minlength=codec.width) / before.shape[0]
           offsets[codec.name] = _slot_offsets(
-              sample[held, start:start + value_width].astype("float64"), target)
+              sample[held, start:start + codec.width].astype("float64"), target)
       start += codec.width
     return Calibration(scores=scores, cuts=cuts, offsets=offsets)
 
@@ -519,7 +577,7 @@ def _number_codec(column: FieldSchema, profile: ColumnProfile,
   order = np.argsort(axis[placed], kind="stable")
   grid = axis[placed][order]
   exact = _is_tied(grid)
-  null_flag = bool(column.is_nullable and len(present) < len(values))
+  null_flag = bool(column.is_nullable and 0 < len(present) < len(values))
   if not temporal:
     return NumberCodec(
         name=column.name,
@@ -589,6 +647,16 @@ def supported(column: FieldSchema, profile: ColumnProfile) -> bool:
   return profile.kind is ColumnKind.CATEGORICAL
 
 
+def _null_mask(rows: Sequence[Mapping[str, Any]],
+               column: FieldSchema) -> np.ndarray | None:
+  """Where a column is NULL in the sample, or None when it has no NULL
+    flag to give: it is not NULLABLE, or it is NULL on no row or on all."""
+  if not column.is_nullable:
+    return None
+  mask = np.asarray([row.get(column.name) is None for row in rows], dtype=bool)
+  return mask if 0 < int(mask.sum()) < mask.size else None
+
+
 def fit_encoder(
     columns: Sequence[FieldSchema],
     profiles: Mapping[str, ColumnProfile],
@@ -596,17 +664,34 @@ def fit_encoder(
     *,
     max_categories: int,
     max_width: int,
+    flag_only: Sequence[FieldSchema] = (),
 ) -> TableEncoder:
   """The encoder of `columns` (schema order) over the reference `rows`.
 
-    A column is skipped, and named in `left_out`, when adding it would make
-    the row wider than `max_width`; a later, narrower column may still fit.
-    One whose values no codec can hold is named in `not_encoded`.
+    A column is skipped, and named in `left_out`, when adding it (its value
+    features, and a NULL flag if it opens a new block) would make the row
+    wider than `max_width`; a later, narrower column may still fit. One
+    whose values no codec can hold is named in `not_encoded`.
+
+    `flag_only` are columns whose values are drawn outside the model. Each
+    one that holds NULLs gets its NULL flag here all the same, as do the
+    columns just skipped, while there is room: joining a block that exists
+    costs nothing, a new block one feature.
     """
   codecs: list[Codec] = []
   left_out: list[str] = []
   not_encoded: list[str] = []
+  blocks: dict[bytes, list[str]] = {}
   width = 0
+
+  def flag_cost(mask: np.ndarray | None) -> int:
+    return int(mask is not None and np.packbits(mask).tobytes() not in blocks)
+
+  def join(name: str, mask: np.ndarray | None) -> None:
+    if mask is not None:
+      blocks.setdefault(np.packbits(mask).tobytes(), []).append(name)
+
+  skipped: list[FieldSchema] = []
   for column in columns:
     profile = profiles[column.name]
     values = [row.get(column.name) for row in rows]
@@ -615,17 +700,30 @@ def fit_encoder(
       codec = _category_codec(column, profile, values, max_categories)
     else:
       codec = _number_codec(column, profile, values)
+    mask = _null_mask(rows, column)
     if codec is None:
       not_encoded.append(column.name)
-    elif width + codec.width > max_width:
+      skipped.append(column)
+    elif width + codec.width + flag_cost(mask) > max_width:
       left_out.append(column.name)
+      skipped.append(column)
     else:
+      width += codec.width + flag_cost(mask)
       codecs.append(codec)
-      width += codec.width
+      join(column.name, mask)
+  for column in [*flag_only, *skipped]:
+    mask = _null_mask(rows, column)
+    if width + flag_cost(mask) <= max_width:
+      width += flag_cost(mask)
+      join(column.name, mask)
+  order = {column.name: i for i, column in enumerate([*columns, *flag_only])}
   return TableEncoder(
       codecs=tuple(codecs),
       left_out=tuple(left_out),
-      not_encoded=tuple(not_encoded))
+      not_encoded=tuple(not_encoded),
+      null_blocks=tuple(
+          tuple(sorted(block, key=lambda name: order.get(name, 0)))
+          for block in blocks.values()))
 
 
 __all__ = [

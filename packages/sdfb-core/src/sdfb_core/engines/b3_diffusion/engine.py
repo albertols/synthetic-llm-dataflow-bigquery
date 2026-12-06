@@ -47,6 +47,7 @@ Design: docs/DESIGN.md §2 Engines; §4 Relational generation
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
 from collections.abc import Iterator, Mapping, Sequence
@@ -98,6 +99,10 @@ OUTSIDE_CONSTANT = "constant"
 OUTSIDE_NESTED = "nested"
 OUTSIDE_WIDTH = "width_cap"
 OUTSIDE_NOT_ENCODED = "not_encoded"
+# Outside the model for what their values are, not for a key role: the
+# model still decides on which rows such a column is NULL.
+_FLAGGED_OUTSIDE = frozenset(
+    {OUTSIDE_FREE_TEXT, OUTSIDE_CONSTANT, OUTSIDE_NESTED, OUTSIDE_NOT_ENCODED})
 # Rows of the model's own output the decoder is calibrated on: one sampling
 # chunk. At 8,192 rows a share is known to about half a point.
 CALIBRATION_ROWS = fit.SAMPLE_CHUNK_ROWS
@@ -122,6 +127,9 @@ class B3DiffusionEngine(GenerationEngine):
     self._ctx: GenerationContext | None = None
     self._record_model: type[GeneratedRecord] | None = None
     self._profiles: dict[str, ColumnProfile] = {}
+    # The profiles the outside samplers draw from: `_profiles`, but with no
+    # NULL share where the model decides a column's NULLs.
+    self._draw_profiles: dict[str, ColumnProfile] = {}
     self._free_text_cols: list[str] = []
     # Column -> why it is outside the model (the constants above).
     self._outside: dict[str, str] = {}
@@ -265,16 +273,24 @@ class B3DiffusionEngine(GenerationEngine):
     self._encoder = None
     self._model = None
     self._calibration = None
-    if inside and ctx.reference_rows:
+    # A column drawn outside the model still has its NULLs decided inside
+    # it, with every other column's, unless a key mechanism owns the column
+    # (an FK tuple and a fan-out edge carry their own NULLs).
+    flag_only = [
+        c for c in ctx.table_schema.columns
+        if fit_model and outside.get(c.name) in _FLAGGED_OUTSIDE
+    ]
+    if (inside or flag_only) and ctx.reference_rows:
       encoder = encoding.fit_encoder(
           inside,
           self._profiles,
           ctx.reference_rows,
           max_categories=settings.max_categories,
-          max_width=settings.max_encoded_width)
+          max_width=settings.max_encoded_width,
+          flag_only=flag_only)
       outside.update(dict.fromkeys(encoder.left_out, OUTSIDE_WIDTH))
       outside.update(dict.fromkeys(encoder.not_encoded, OUTSIDE_NOT_ENCODED))
-      if encoder.codecs:
+      if encoder.width:
         seed = fit.fit_seed(ctx.reference_digest, ctx.table_schema.fqn,
                             settings, encoder.layout())
         matrix = encoder.encode(ctx.reference_rows, np.random.default_rng(seed))
@@ -288,6 +304,18 @@ class B3DiffusionEngine(GenerationEngine):
             self._model.sample(CALIBRATION_ROWS, seed), matrix)
         self._log_fit(ctx, seed)
     self._outside = outside
+    # A column whose NULL flag is in the model is drawn without NULLs and
+    # the model's are laid over it (`_draw`): its samplers get a profile
+    # with no NULL share, and the empty strings' share among the rest.
+    flagged = set(self._encoder.flag_only) if self._encoder is not None else ()
+    self._draw_profiles = dict(self._profiles)
+    for name in flagged:
+      profile = self._profiles[name]
+      kept = max(1.0 - profile.null_fraction, 1e-9)
+      self._draw_profiles[name] = dataclasses.replace(
+          profile,
+          null_fraction=0.0,
+          empty_fraction=min(1.0, profile.empty_fraction / kept))
     # Outside, not free text (the hook's), not nested (drawn whole): b2's
     # empirical samplers. Key columns are overlaid afterwards where a key
     # mechanism owns them, exactly as in b2.
@@ -296,13 +324,14 @@ class B3DiffusionEngine(GenerationEngine):
         column.name: [
             row.get(column.name)
             for row in ctx.reference_rows
-            if column.is_nullable or row.get(column.name) is not None
+            if row.get(column.name) is not None or
+            (column.is_nullable and column.name not in flagged)
         ] for column in ctx.table_schema.columns if column.name in nested
     }
     self._empirical = EmpiricalBackend()
-    self._empirical.fit(
-        ctx.reference_rows,
-        {name: self._profiles[name] for name in outside if name not in nested})
+    self._empirical.fit(ctx.reference_rows, {
+        name: self._draw_profiles[name] for name in outside if name not in nested
+    })
 
   def _log_fit(self, ctx: GenerationContext, seed: int) -> None:
     assert self._model is not None and self._encoder is not None
@@ -315,6 +344,7 @@ class B3DiffusionEngine(GenerationEngine):
         table=ctx.table_schema.fqn,
         rows=fitted.rows,
         columns=len(self._encoder.codecs),
+        null_flags=len(self._encoder.null_blocks),
         width=fitted.width,
         steps=fitted.steps,
         planned_steps=fit.planned_steps(fitted.rows,
@@ -349,6 +379,11 @@ class B3DiffusionEngine(GenerationEngine):
         width_capped=",".join(
             sorted(
                 n for n, why in self._outside.items() if why == OUTSIDE_WIDTH)),
+        # Each NULL flag of the model and the columns that share it; a
+        # column named here and not in `modelled` has its value drawn
+        # outside the model and its NULLs decided inside it.
+        null_blocks=json.dumps([list(block) for block in self.null_blocks],
+                               separators=(",", ":")),
     )
     constraints = build_constraints_detail(self._profiles)
     if constraints:
@@ -388,6 +423,7 @@ class B3DiffusionEngine(GenerationEngine):
     self._freetext_hook = None
     self._record_model = None
     self._profiles = {}
+    self._draw_profiles = {}
     self._free_text_cols = []
     self._outside = {}
     self._fk_key_pools = []
@@ -404,6 +440,11 @@ class B3DiffusionEngine(GenerationEngine):
     return self._encoder.names if self._encoder is not None else ()
 
   @property
+  def null_blocks(self) -> tuple[tuple[str, ...], ...]:
+    """The columns behind each NULL flag of the model: NULL together."""
+    return self._encoder.null_blocks if self._encoder is not None else ()
+
+  @property
   def outside_columns(self) -> dict[str, str]:
     """Column -> why it is generated outside the model."""
     return dict(self._outside)
@@ -417,12 +458,22 @@ class B3DiffusionEngine(GenerationEngine):
     for name, observed in self._observed.items():
       picks = rng.integers(0, len(observed), size=n) if observed else ()
       columns[name] = [observed[i] for i in picks] if observed else [None] * n
+    matrix = None
     if self._model is not None and self._encoder is not None:
       matrix = self._model.sample(n, int(rng.integers(0, _SEED_SPAN)))
       columns.update(self._encoder.decode(matrix, rng, self._calibration))
     for name in self._free_text_cols:
-      columns[name] = self._freetext_hook.sample(self._profiles[name], n, cfg,
-                                                 rng)
+      columns[name] = self._freetext_hook.sample(self._draw_profiles[name], n,
+                                                 cfg, rng)
+    if matrix is not None and self._encoder is not None:
+      # The NULLs of the columns drawn outside the model, as the model
+      # placed them: together with each other and with its own columns.
+      masks = self._encoder.null_masks(matrix, self._calibration)
+      for name in self._encoder.flag_only:
+        columns[name] = [
+            None if gone else value for value, gone in zip(
+                columns[name], masks[name].tolist(), strict=True)
+        ]
     return columns
 
   def _records(
