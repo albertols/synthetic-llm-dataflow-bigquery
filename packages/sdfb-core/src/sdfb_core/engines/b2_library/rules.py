@@ -31,8 +31,8 @@ A ``TIME`` column has no date and no place among instants; a temporal
 column of twenty values or fewer is a category to this engine (its values
 are an enumeration), and is read as one.
 
-Design: docs/DESIGN.md §2 Engines; §5 Fidelity
-(ADR 0048, 0049).
+Design: docs/DESIGN.md §5 Fidelity
+(ADR 0048).
 """
 
 from __future__ import annotations
