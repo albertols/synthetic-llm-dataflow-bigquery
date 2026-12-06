@@ -895,3 +895,139 @@ def test_columns_outside_the_model_keep_their_nulls_tied_to_the_row():
   assert refs and all(len(v) == 10 and v.startswith("CR-") for v in refs)
   _, independent = absent_by_status(B2LibraryEngine(use_sdgx=False))
   assert abs(independent["open"] - independent["closed"]) < 0.1
+
+
+def _visits(n: int = 5000) -> tuple[TableSchema, list[dict]]:
+  """Visits with a list of 120 invented codes, each ward with its own
+    range of them, a second code that is only ever there with the first,
+    and a reference that is unique per row."""
+  schema = TableSchema.model_validate({
+      "table_info": {
+          "table_id": "p.src.invented_stays"
+      },
+      "schema": [
+          {
+              "name": "ward",
+              "type": "STRING",
+              "mode": "REQUIRED"
+          },
+          {
+              "name": "nights",
+              "type": "INT64",
+              "mode": "REQUIRED"
+          },
+          {
+              "name": "code_1",
+              "type": "STRING",
+              "mode": "NULLABLE"
+          },
+          {
+              "name": "code_2",
+              "type": "STRING",
+              "mode": "NULLABLE"
+          },
+          {
+              "name": "stay_ref",
+              "type": "STRING",
+              "mode": "REQUIRED"
+          },
+      ],
+  })
+  rng = np.random.default_rng(41)
+  wards = ["north", "south", "east"]
+  rows = []
+
+  def code(ward: int) -> str:
+    # A skewed pick among the ward's 40 codes.
+    rank = min(int(rng.exponential(8.0)), 39)
+    return "NSE"[ward] + f"{rank:02d}.{rank % 7}"
+
+  for i in range(n):
+    ward = int(rng.integers(0, 3))
+    first = None if rng.random() < 0.2 else code(ward)
+    second = None if first is None or rng.random() < 0.5 else code(ward)
+    rows.append({
+        "ward": wards[ward],
+        "nights": int(rng.integers(1, 30)),
+        "code_1": first,
+        "code_2": second,
+        "stay_ref": f"ST{i:06d}",
+    })
+  return schema, rows
+
+
+def test_a_long_code_list_is_a_category_with_a_shared_slot(monkeypatch):
+  """Hundreds of codes are still a closed list. They enter the model (the
+    most frequent with a slot each, the rest sharing one), so a code comes
+    back as a code the sample holds, on a row of the ward it belongs to. As
+    free text, b2's route, the same column is grown from its shape."""
+  seen: list[dict] = []
+  real = b3_engine.log_milestone
+
+  def spy(name, **fields):
+    if name == "closed_vocabulary":
+      seen.append(fields)
+    return real(name, **fields)
+
+  monkeypatch.setattr(b3_engine, "log_milestone", spy)
+  schema, rows = _visits()
+  ctx = GenerationContext(
+      table_schema=schema,
+      reference_rows=rows,
+      reference_digest="b3-stays",
+      pipeline_run_id="b3-run",
+      generator_config=_config(fit_steps=2000))
+  engine = B3DiffusionEngine()
+  engine.setup(_client(rows), ctx)
+  assert {entry["column"] for entry in seen} == {"code_1", "code_2"}
+  assert engine.modelled_columns == ("ward", "nights", "code_1", "code_2")
+  # The reference is new on every row: text, and outside the model.
+  assert engine.outside_columns == {"stay_ref": b3_engine.OUTSIDE_FREE_TEXT}
+  codec = engine._encoder.codecs[2]
+  assert codec.slots == 32 and len(codec.rest) > 60
+  out = _dump(engine.generate_batch(4000, GenerationConfig(seed=2)))
+  held = {r["code_1"] for r in rows} | {r["code_2"] for r in rows}
+  assert {r["code_1"] for r in out} <= held
+  assert {r["code_2"] for r in out} <= held
+  # More codes come back than have a slot: the shared slot is resolved.
+  assert len({r["code_1"] for r in out}) > 50
+
+  # A code with a slot follows its ward. One from the shared slot is drawn
+  # from the rest of the list whatever the row, so it is right one time in
+  # three: what the shared slot costs.
+  def own_ward(records) -> float:
+    return sum(
+        r["code_1"][0] == r["ward"][0].upper() for r in records) / len(records)
+
+  coded = [r for r in out if r["code_1"] is not None]
+  slotted = [r for r in coded if r["code_1"] in codec.values]
+  shared = [r for r in coded if r["code_1"] not in codec.values]
+  assert own_ward(slotted) > 0.75
+  assert 0.2 < own_ward(shared) < 0.5
+  assert len(shared) < 0.4 * len(coded)
+  # The second code is never there without the first (two NULL blocks, one
+  # inside the other): learned, so rarely. Independent draws: 8 in 100.
+  orphan = sum(r["code_1"] is None and r["code_2"] is not None for r in out)
+  assert orphan / len(out) < 0.05
+  for name in ("code_1", "code_2"):
+    expected = sum(r[name] is None for r in rows) / len(rows)
+    assert abs(sum(r[name] is None for r in out) / len(out) - expected) < 0.03
+
+  # With the key off, the profiler's ceiling decides: text again.
+  off = GeneratorConfig.model_validate({
+      "diffusion": {
+          **_SETTINGS, "fit_steps": 40
+      },
+      "free_text": {
+          "closed_vocabulary_unseen_mass": None
+      },
+  })
+  plain = B3DiffusionEngine()
+  plain.setup(
+      _client(rows),
+      ctx.model_copy(update={
+          "generator_config": off,
+          "reference_digest": "b3-stays-off"
+      }))
+  assert plain.modelled_columns == ("ward", "nights")
+  assert plain.null_blocks == (("code_1",), ("code_2",))

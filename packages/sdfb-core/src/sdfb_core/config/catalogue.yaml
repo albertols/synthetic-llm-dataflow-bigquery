@@ -428,7 +428,8 @@ settings:
     unit: share of rows
     tip: Change it in a config file (--config_uri); 0.01 keeps a list whose new values have all but stopped
       appearing. It does not reach a list the sample has not saturated. A launch logs closed_vocabulary
-      for each column it keeps; a repeated identifier among them wants its key declared.
+      for each column it keeps; a repeated identifier among them wants its key declared. b3_diffusion
+      reads it too, and a list it keeps enters its model as a category, the rarest codes sharing one slot.
     null_means: 'off: only the distinct-count ceiling decides'
     formula: \hat{p}_{\text{unseen}} = N_1 / n
     refs:

@@ -20,7 +20,7 @@ Design: docs/DESIGN.md §2 Engines
 """
 
 # Test module: pytest fixtures and white-box access are intentional.
-# pylint: disable=import-outside-toplevel
+# pylint: disable=import-outside-toplevel,protected-access
 
 from __future__ import annotations
 
@@ -139,6 +139,85 @@ def test_the_pool_branch_fits_nothing_and_needs_no_torch(monkeypatch):
   assert "b3_fit" not in seen and "generation_plan" not in seen
   assert not engine.modelled_columns
   engine.teardown()
+
+
+def test_a_saturated_string_column_is_a_code_list_and_the_rest_stay_text():
+  """b2's profiler sends a string column of more than 50 values to free
+    text. A list the sample has saturated (b1's Good-Turing test) is a
+    category here; an open list, a column routed to the model server and a
+    key are not, and the plan has each tested column's share."""
+  routed = '{"llm_prompt_constraint": {"route": "llm"}}'
+  schema = TableSchema.model_validate({
+      "table_info": {
+          "table_id": "p.d.invented_codes"
+      },
+      "primary_keys": ["ref"],
+      "schema": [
+          {
+              "name": "ref",
+              "type": "STRING",
+              "mode": "REQUIRED"
+          },
+          {
+              "name": "code",
+              "type": "STRING",
+              "mode": "NULLABLE"
+          },
+          {
+              "name": "asked",
+              "type": "STRING",
+              "mode": "REQUIRED",
+              "description": routed
+          },
+          {
+              "name": "open_code",
+              "type": "STRING",
+              "mode": "REQUIRED"
+          },
+      ],
+  })
+  # 80 codes seen 10 times each; the open list adds a new code every
+  # fourth row.
+  rows = [{
+      "ref": f"R{i:04d}",
+      "code": None if i % 9 == 0 else f"K{i % 80:02d}",
+      "asked": f"K{i % 80:02d}",
+      "open_code": f"Q{i:03d}" if i % 4 == 0 else f"K{i % 60:02d}",
+  } for i in range(800)]
+  ctx = GenerationContext(
+      table_schema=schema,
+      reference_rows=rows,
+      reference_digest="no-torch-codes",
+      pipeline_run_id="no-torch-run",
+      pk_columns=["ref"],
+      pool_branch=True)
+  engine = B3DiffusionEngine()
+  engine.setup(FakeModelClient(reference_pool=rows), ctx)
+  kinds = {name: p.kind.value for name, p in engine._profiles.items()}
+  assert kinds == {
+      "ref": "free_text",
+      "code": "categorical",
+      "asked": "free_text",
+      "open_code": "free_text",
+  }
+  code = engine._profiles["code"]
+  assert len(code.categories) == 80 and code.nullable
+  assert abs(sum(code.weights) - 1.0) < 1e-9
+  assert engine._unseen_mass == {"code": 0.0, "open_code": 0.25}
+
+  # With the key off, the profiler's ceiling decides alone.
+  off = DEFAULT_CONFIG.model_copy(
+      update={
+          "free_text":
+              DEFAULT_CONFIG.free_text.model_copy(
+                  update={"closed_vocabulary_unseen_mass": None})
+      })
+  plain = B3DiffusionEngine()
+  plain.setup(
+      FakeModelClient(reference_pool=rows),
+      ctx.model_copy(update={"generator_config": off}))
+  assert plain._profiles["code"].kind.value == "free_text"
+  assert not plain._unseen_mass
 
 
 def test_the_default_settings_are_the_documented_model():

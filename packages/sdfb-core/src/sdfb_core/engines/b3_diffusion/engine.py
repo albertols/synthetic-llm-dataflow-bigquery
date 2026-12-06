@@ -19,15 +19,19 @@ this one fits a model of whole rows on that sample and emits the values the
 model decodes:
 
   setup(model_client, ctx):       # once per worker process, idempotent
-      profile the columns as b2 does, and split them:
-        inside   numbers, instants, categories and their NULLs
+      profile the columns as b2 does (a string list the sample has
+      saturated is a category, b1's test), and split them:
+        inside   numbers, instants, categories, and the NULLs of every
+                 column no key mechanism writes, one flag per NULL block
         outside  keys, FK tuples, a driven child's fan-out columns, free
                  text, shaped identifiers, constants, nested and REPEATED
                  columns, and what the encoded-width cap leaves out
-      encode the reference rows, fit the diffusion model ONCE  (fit.py)
+      encode the reference rows, fit the diffusion model ONCE  (fit.py);
+      in the pool branch, fit nothing
   generate_batch(n, cfg):         # many times
       sample n encoded rows and decode them          (model.py, encoding.py)
-      draw the outside columns with b2's samplers and the free-text hook
+      draw the outside columns with b2's samplers and the free-text hook,
+      and lay the model's NULLs over the ones it flags
       overlay FK tuples and candidate keys, validate, yield
   generate_for_keys(keys, cfg):   # a driven child (ADR 0036, 0037)
       the same rows, laid over the parent keys and their cells
@@ -41,8 +45,9 @@ PURE sdfb-core: no ``apache_beam``, no GCP, and PyTorch only inside
 `model.py` and `fit.py`, imported when `setup()` runs. Without PyTorch,
 `setup()` raises `TorchMissingError` and says what to install.
 
-Design: docs/DESIGN.md §2 Engines; §4 Relational generation
-(ADR 0031, 0036, 0037, 0046, 0052).
+Design: docs/DESIGN.md §2 Engines; §4 Relational generation; §5 Fidelity;
+§7 Validation and the dead-letter queue
+(ADR 0031, 0036, 0037, 0044, 0046, 0048, 0052).
 """
 
 from __future__ import annotations
@@ -50,6 +55,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import logging
+from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
 from typing import Any
 
@@ -57,6 +63,7 @@ import numpy as np
 
 from sdfb_core.codegen import derive_record_model
 from sdfb_core.contracts import GeneratedRecord
+from sdfb_core.contracts.prompt_constraint import parse_prompt_constraint
 from sdfb_core.engines.b2_library.backends import EmpiricalBackend
 from sdfb_core.engines.b2_library.fidelity import (
     ColumnKind,
@@ -131,6 +138,9 @@ class B3DiffusionEngine(GenerationEngine):
     # NULL share where the model decides a column's NULLs.
     self._draw_profiles: dict[str, ColumnProfile] = {}
     self._free_text_cols: list[str] = []
+    # String column -> the share of its rows holding a value seen once, for
+    # each column tested as a code list (`_keep_code_lists`).
+    self._unseen_mass: dict[str, float] = {}
     # Column -> why it is outside the model (the constants above).
     self._outside: dict[str, str] = {}
     self._encoder: encoding.TableEncoder | None = None
@@ -164,6 +174,7 @@ class B3DiffusionEngine(GenerationEngine):
         ctx.reference_rows,
         max_age_years=ctx.generator_config.generation.temporal_max_age_years_b2)
     self._bind_relational(ctx)
+    self._keep_code_lists(ctx)
     self._free_text_cols = [
         name for name, p in self._profiles.items()
         if p.kind is ColumnKind.FREE_TEXT
@@ -184,6 +195,70 @@ class B3DiffusionEngine(GenerationEngine):
       # Once per process and table: the generating engine's to log.
       self._log_generation_plan(ctx)
     self._fitted = True
+
+  def _keep_code_lists(self, ctx: GenerationContext) -> None:
+    """A string column the sample has saturated is a code list, not text.
+
+        b2's profiler sends every string column of more than 50 distinct
+        values to free text, where the hook grows new values from the
+        column's shape or asks the model for them: for a list of diagnosis
+        or product codes, codes that do not exist, drawn without regard to
+        the rest of the row. The test is `b1_rag`'s (ADR 0048 D6,
+        `free_text.closed_vocabulary_unseen_mass`): the share of rows
+        holding a value seen once, the Good-Turing estimate of the chance
+        that the next row holds a new value. At or under the key's value
+        the column becomes a category, and the encoder gives its most
+        frequent values a slot each and the rest one slot between them.
+
+        Above it the column stays text and outside the model, its NULLs
+        inside: the shared slot draws from the rows the engine read, and on
+        a list the sample has not saturated the codes seen once would come
+        back as copies (`field.value_memorization_lift`). The plan carries
+        each tested column's share (`unseen_mass`). As in `b1_rag`, a
+        column routed to the model server (`route: "llm"`) is not tested,
+        nor is one a key mechanism writes.
+        """
+    self._unseen_mass = {}
+    limit = ctx.generator_config.free_text.closed_vocabulary_unseen_mass
+    if limit is None:
+      return
+    roles = self._outside_by_role(ctx)
+    for column in ctx.table_schema.columns:
+      if (roles.get(column.name) != OUTSIDE_FREE_TEXT or
+          column.bq_type != "STRING"):
+        continue
+      constraint = parse_prompt_constraint(
+          column.description, column=column.name)
+      if constraint is not None and constraint.route == "llm":
+        continue
+      counts = Counter(row[column.name]
+                       for row in ctx.reference_rows
+                       if isinstance(row.get(column.name), str))
+      rows = sum(counts.values())
+      if not rows:
+        continue
+      once = sum(1 for count in counts.values() if count == 1)
+      self._unseen_mass[column.name] = round(once / rows, 4)
+      if once / rows > limit:
+        continue
+      profile = self._profiles[column.name]
+      ranked = counts.most_common()
+      self._profiles[column.name] = ColumnProfile(
+          name=profile.name,
+          bq_type=profile.bq_type,
+          kind=ColumnKind.CATEGORICAL,
+          nullable=profile.nullable,
+          null_fraction=profile.null_fraction,
+          categories=tuple(value for value, _ in ranked),
+          weights=tuple(count / rows for _, count in ranked),
+      )
+      log_milestone(
+          "closed_vocabulary",
+          engine=self.name,
+          column=column.name,
+          distinct=len(counts),
+          rows=rows,
+      )
 
   def _bind_relational(self, ctx: GenerationContext) -> None:
     """FK tuples, candidate keys and the fan-out recipe, as b2 binds them:
@@ -384,6 +459,11 @@ class B3DiffusionEngine(GenerationEngine):
         # outside the model and its NULLs decided inside it.
         null_blocks=json.dumps([list(block) for block in self.null_blocks],
                                separators=(",", ":")),
+        # Why a string column of many values is a category or stays text:
+        # its share of rows holding a value seen once, against the limit.
+        unseen_mass=json.dumps(self._unseen_mass, separators=(",", ":")),
+        unseen_mass_limit=(
+            ctx.generator_config.free_text.closed_vocabulary_unseen_mass),
     )
     constraints = build_constraints_detail(self._profiles)
     if constraints:
@@ -425,6 +505,7 @@ class B3DiffusionEngine(GenerationEngine):
     self._profiles = {}
     self._draw_profiles = {}
     self._free_text_cols = []
+    self._unseen_mass = {}
     self._outside = {}
     self._fk_key_pools = []
     self._candidate_keys = []
