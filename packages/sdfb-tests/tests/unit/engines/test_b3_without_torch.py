@@ -33,6 +33,7 @@ from pydantic import ValidationError
 from sdfb_core.config.model import DEFAULT_CONFIG, DiffusionSettings
 from sdfb_core.contracts import TableSchema
 from sdfb_core.engines import GenerationConfig, GenerationContext, get_engine
+from sdfb_core.engines.b3_diffusion import engine as b3_engine
 from sdfb_core.engines.b3_diffusion import (
     B3DiffusionEngine,
     TorchMissingError,
@@ -117,6 +118,27 @@ def test_setup_fails_clearly_and_leaves_the_engine_unset(monkeypatch):
   assert "--engine" in str(raised.value)
   with pytest.raises(RuntimeError, match="before setup"):
     list(engine.generate_batch(1, GenerationConfig(seed=1)))
+
+
+def test_the_pool_branch_fits_nothing_and_needs_no_torch(monkeypatch):
+  """The pool branch builds an engine for its free-text pools only. The
+    first local sweeps logged `b3_fit` twice per table, once there."""
+  _without_torch(monkeypatch)
+  seen: list[str] = []
+  real = b3_engine.log_milestone
+
+  def spy(name, **fields):
+    seen.append(name)
+    return real(name, **fields)
+
+  monkeypatch.setattr(b3_engine, "log_milestone", spy)
+  ctx = _ctx().model_copy(update={"pool_branch": True})
+  engine = B3DiffusionEngine()
+  engine.setup(FakeModelClient(reference_pool=ctx.reference_rows), ctx)
+  assert "b3_fit_skipped" in seen
+  assert "b3_fit" not in seen and "generation_plan" not in seen
+  assert not engine.modelled_columns
+  engine.teardown()
 
 
 def test_the_default_settings_are_the_documented_model():

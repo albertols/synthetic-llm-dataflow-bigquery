@@ -142,7 +142,12 @@ class B3DiffusionEngine(GenerationEngine):
   def setup(self, model_client: ModelClient, ctx: GenerationContext) -> None:
     if self._fitted:
       return  # idempotent: never re-profile, never re-fit.
-    model.require_torch()
+    # The pool branch (ADR 0044) builds an engine for its free-text pools
+    # only: no row is generated there, so nothing is fitted and PyTorch is
+    # not asked for. Fitting there too doubled every table's setup.
+    pool_only = bool(getattr(ctx, "pool_branch", False))
+    if not pool_only:
+      model.require_torch()
 
     self._ctx = ctx
     self._record_model = derive_record_model(ctx.table_schema)
@@ -160,8 +165,16 @@ class B3DiffusionEngine(GenerationEngine):
         strict=ctx.strict_freetext,
         source_value_store=getattr(ctx, "source_value_store", None),
     )
-    self._fit_row_model(ctx)
-    self._log_generation_plan(ctx)
+    self._fit_row_model(ctx, fit_model=not pool_only)
+    if pool_only:
+      log_milestone(
+          "b3_fit_skipped",
+          engine=self.name,
+          table=ctx.table_schema.fqn,
+          reason="pool_branch")
+    else:
+      # Once per process and table: the generating engine's to log.
+      self._log_generation_plan(ctx)
     self._fitted = True
 
   def _bind_relational(self, ctx: GenerationContext) -> None:
@@ -239,12 +252,16 @@ class B3DiffusionEngine(GenerationEngine):
         outside[column.name] = OUTSIDE_NOT_ENCODED
     return outside
 
-  def _fit_row_model(self, ctx: GenerationContext) -> None:
+  def _fit_row_model(self, ctx: GenerationContext, *, fit_model: bool) -> None:
     """Split the columns, fit the model on the ones inside, and prepare
-        the samplers of the ones outside."""
+        the samplers of the ones outside. Without `fit_model` every column
+        is left to the samplers."""
     settings = ctx.generator_config.diffusion
     outside = self._outside_by_role(ctx)
-    inside = [c for c in ctx.table_schema.columns if c.name not in outside]
+    inside = [
+        c for c in ctx.table_schema.columns
+        if fit_model and c.name not in outside
+    ]
     self._encoder = None
     self._model = None
     self._calibration = None
