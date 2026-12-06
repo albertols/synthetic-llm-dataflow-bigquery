@@ -2467,6 +2467,7 @@ Row structure (`b1_rag`, on by default since 2026-12-04; [ADR 0048](adr/0048-row
 | `categorical_value_floor column= kept= dropped= min_count= source=` | the value floor (`generation.min_value_count`, default 10) dropped `dropped` categories fewer than `min_count` source rows share; `source=store` asked the source table, `source=sample` had only the reference sample and drops what it holds once |
 | `numeric_value_floor column= ties= softened= min_count= source=` | the same floor on a non-integer number: `softened` repeated amounts are moved a step off themselves |
 | `value_floor_skipped column= categories= min_count=` (WARNING) | the floor would have emptied the column (a table of a dozen rows): it keeps what it has |
+| `short_code_column column= distinct= mean_len=` | a string column of very short values (at most `free_text.code_max_mean_len` characters on average) sampled from its observed values instead of asked of the model ([ADR 0050](adr/0050-llm-requests-sized-and-observable.md), revision of 2026-12-06): a house number or a floor. A column you want written anyway takes `route: "llm"` in its prompt constraint |
 | `closed_vocabulary column= distinct= rows=` | a string column above the distinct ceiling kept categorical because the sample has stopped showing new values (`free_text.closed_vocabulary_unseen_mass`, default 0.01). A repeated identifier in a small table qualifies and is then drawn from source values: declare its key in the relationship model or route it (`route: "llm"`) |
 
 The way back for any of the three is a `config_uri` file

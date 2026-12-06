@@ -138,3 +138,25 @@ serving:
 ```
 
 In a `config_uri` file, never in `sdfb_env.yaml`. If the L4 acceptance fails for a key, its value line and its table entries go back in one commit.
+
+## Revision 2026-12-06: a short code is sampled, not asked (`free_text.code_max_mean_len`)
+
+**Claim:** a string column whose values average at most four characters, that no clause asks the model for and that no shape route generates, is sampled from its observed values instead of asked of the model.
+
+**What was wrong.** `b1_rag` asked the model for any string column of more than 50 distinct values. On the energy-certificate table of the local loop's open data that sent a house number, a floor and a staircase to the model beside the street name. A pool may hold no source value ([ADR 0023](0023-source-domain-pool-rejection.md)), and for a house number the values a model can write are the source's own: every answer was refused as a copy. On Gemma 4 E4B the ladder then filled the pools from the shape fallback (every landed house number one the source never holds); on Qwen 2.5 7B, the model served on Dataflow, it found nothing to keep and the launch failed twice with `FreeTextEmptyYieldError` (`numero`: 614 values parsed, 614 refused as copies).
+
+**What changed.** One routing key, `free_text.code_max_mean_len` (default `4`; `0` is off), checked after the date and identifier shape routes and only for a column that would otherwise reach the model (`engines/b1_rag/profile.py::_short_code`). A column whose clause says `route: llm`, or carries any clause, is still asked. A launch logs `short_code_column column= distinct= mean_len=`.
+
+**Evidence** (local loop, the certificates table at 5,000 rows, five seeds a side, Gemma 4 E4B; this ADR's other keys at their defaults):
+
+| | before | after |
+|---|---|---|
+| columns asked of the model | 5 | 2 (the street, the renovation works) |
+| launch, seconds (mean) | 412 | 277 |
+| `column.*` and `field.*` cells failing (mean) | 72.2 | 62.8 (moved) |
+| `table.pmse_ratio` (mean) | 23.7 | 16.6 (moved) |
+| any other reading of 55 | — | not moved beyond the seed-to-seed spread |
+
+On Qwen 2.5 7B the launch now completes (three seeds) and no reading differs from Gemma's beyond the spread. With two columns left for the model the allowance question moved too: two cold pool builds each way gave 24 the faster on Gemma (277 and 267 s against 316 and 361 s at 48) and 48 the faster on Qwen (273 and 250 s against 317 and 322 s at 24); the default stays at 24.
+
+**Stored caches.** The key shapes the three caches the routing keys shape, so its old value (`0`) enters `BUILT_UNDER`: the first launch at the new default builds them under a suffixed key, and a file with `code_max_mean_len: 0` finds the old ones. The way back is that line in a `config_uri` file.
