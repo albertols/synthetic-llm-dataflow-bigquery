@@ -52,6 +52,7 @@ export type GeneratorKnobId =
   | "free_text_min_mean_len"
   | "free_text_max_categories"
   | "closed_vocabulary_unseen_mass"
+  | "code_max_mean_len"
   | "freetext_expansion"
   | "pool_seed_strategy"
   | "prompt_constraints"
@@ -390,6 +391,12 @@ export const generatorGuides: Readonly<Record<GeneratorKnobId, GeneratedGuide>> 
         "url": "https://doi.org/10.1093/biomet/40.3-4.237"
       }
     ]
+  },
+  "code_max_mean_len": {
+    "purpose": "A string column whose values average at most this many characters is a code, not text. It is sampled from its observed values and never asked of the model.",
+    "up": "More short columns (a house number, a floor, a unit) keep their own values.",
+    "down": "0: a short column of more than free_text_max_categories values is asked of the model, whose pool may hold no source value.",
+    "tip": "Change it in a config file (--config_uri). A model asked for values of a short code writes the source's own, every one is refused as a copy, and the pool is filled from the shape fallback or the launch fails (FreeTextEmptyYieldError). A launch logs short_code_column for each column it keeps. A column whose clause says route llm is still asked."
   },
   "freetext_expansion": {
     "purpose": "The shape-preserving expander after pool draws: off (pool draws only), identifiers (code-like columns expand from their shape mix) or all.",
