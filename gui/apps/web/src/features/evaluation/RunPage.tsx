@@ -45,6 +45,7 @@ import { fmtScore, shortModel } from "./lib/format";
 import { buildGraph, WIDE_GRAPH_MIN_TILES } from "./lib/graph";
 import { findings, headline } from "./lib/interpret";
 import { columnSummaries, countStatuses, familyCards, heatmapModel, tableNames } from "./lib/model";
+import { poolLookup } from "./lib/pools";
 import { generationRegion, projectOf, toleranceOf } from "./lib/record";
 import { evaluationRoutes } from "./lib/routes";
 import {
@@ -643,6 +644,7 @@ function RunPageContent() {
         columnKey={search.column}
         summary={drawerSummary}
         routes={derived.routes}
+        pool={drawerSummary ? poolLookup(evaluation, record, drawerSummary.table) : null}
         onClose={() => setSearch({ column: undefined })}
       />
     </div>

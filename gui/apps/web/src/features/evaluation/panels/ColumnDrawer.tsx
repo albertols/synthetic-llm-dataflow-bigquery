@@ -48,8 +48,10 @@ import {
   routeWords,
   type EvaluationRoutes,
 } from "../lib/routes";
+import type { PoolLookup } from "../lib/pools";
 import { niceTicks } from "../lib/scale";
 import { useChartTokens } from "../lib/tokens";
+import { PoolView } from "./PoolView";
 
 type Profiles = Map<string, ProfileRow>;
 
@@ -500,6 +502,7 @@ export function ColumnDrawer({
   columnKey,
   summary,
   routes = NO_ROUTES,
+  pool = null,
   onClose,
 }: {
   evaluationId: string;
@@ -507,6 +510,8 @@ export function ColumnDrawer({
   summary: ColumnSummary | undefined;
   /** The launch's routes (lib/routes.ts): whether it recorded a plan at all, and where it was read. */
   routes?: EvaluationRoutes;
+  /** Where this column's pool is stored (lib/pools.ts); shown for a column the record routes to the model's pool. */
+  pool?: PoolLookup | null;
   onClose: () => void;
 }) {
   const open = columnKey !== undefined;
@@ -565,6 +570,7 @@ export function ColumnDrawer({
           <>
             <NoiseLegend className="rounded-md border border-border bg-surface-1 px-3 py-2" />
             <MadeSection summary={summary} routes={routes} />
+            {summary.route === MODEL_POOL_ROUTE && pool ? <PoolView lookup={pool} column={summary.column} /> : null}
             {problems.length ? (
               <Section id={`${drawerId}-verdict`} title="What to look at" concept="eval:interpretation">
                 <ul className="grid gap-1.5 text-sm text-text-2">

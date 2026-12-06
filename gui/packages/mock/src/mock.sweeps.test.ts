@@ -77,4 +77,15 @@ describe("the engine's routes in the mock (ADR 0051)", { timeout: 60_000 }, () =
     const routes = columnRoutes(parseGenerationPlan(row.generation_params), row.tables[0]!.landing_table);
     expect(routeDisagreement(routes.city, adherence.column_kind)).toBe("pool_scored_categorical");
   });
+
+  it("a model-written column's pool is in the store under the table's digest and the launch's model_uri", () => {
+    // The mock records no pool cache key (cache_keys is empty): the key is the model weights URI.
+    const row = latest.get(ROUTES_EVALUATION)!;
+    const users = row.tables[0]!;
+    const pool = data.pools.find(
+      (p) => p.reference_digest === users.reference_digest && p.model_uri === row.llm_model_uri && p.column === "city",
+    );
+    expect(pool?.values.length).toBeGreaterThan(0);
+    expect(pool!.target).toBeGreaterThanOrEqual(pool!.values.length);
+  });
 });
