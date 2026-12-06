@@ -14,8 +14,15 @@
  * A spec only states parameters and generator behaviour (`quality`): every
  * metric, score and status is computed from the generated data.
  */
+import type { ColumnKind } from "./thelook";
 
-export type Engine = "b1_rag" | "b2_library";
+/**
+ * A generation engine's name as the registry writes it (`evaluation_data_history.engine`): any string. The storyline
+ * runs `b1_rag` and `b2_library`; the sweeps launch adds `b3_diffusion` and `b4_great` (engines of other branches),
+ * so nothing downstream may switch over a closed list of engines.
+ */
+export type Engine = string;
+
 export type Llm = "gemma4-e4b" | "gemma4-26b-a4b-awq" | "qwen2.5-7b";
 export type EmbedderId = "hashing-384" | "bge-small-en-v1.5";
 export type Retrieval = "centroid" | "kcenter" | "kcenter_rotate";
@@ -82,6 +89,16 @@ export interface EvalSpec {
    * state the EVALUATION tab explains; the scorer (scoreRow) still decides every status.
    */
   staged?: Staged;
+  /**
+   * ADR 0051: columns the evaluator scored as another kind than the mock's own (`"<table>.<column>"` → kind), as an
+   * evaluator that reads the source's statistics alone scores a model-written column of ≤ 1,000 source values.
+   * The engine still generated the column by its own route.
+   */
+  scoredAs?: Record<string, ColumnKind>;
+  /** The evaluator's version, when not the storyline's (0.1.0 up to eval-0020, then 0.2.0). */
+  evaluatorVersion?: string;
+  /** The generator's version (`<base>-<branch>-<sha7>`), when every seed of a sweep shares one (sweeps.ts). */
+  generatorVersion?: string;
 }
 
 export interface Staged {

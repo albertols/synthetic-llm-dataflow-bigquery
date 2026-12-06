@@ -33,7 +33,13 @@ import {
   type EvaluationAdjustments,
   type Facets,
 } from "@synthetic-platform/contracts";
-import { ADJUSTED_EVALUATIONS, FOREST_EVALUATION, getMockDataset, STORYLINE } from "@synthetic-platform/mock";
+import {
+  ADJUSTED_EVALUATIONS,
+  FOREST_EVALUATION,
+  getMockDataset,
+  STORYLINE,
+  SWEEP_SPECS,
+} from "@synthetic-platform/mock";
 import type { FastifyInstance } from "fastify";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
@@ -47,7 +53,7 @@ let app: FastifyInstance;
 let staticDir: string;
 let facets: Facets;
 /** Every evaluation the mock holds: the storyline's, the adjusted-keys launch's two and the isolated-forest launch's one. */
-const EVALUATIONS = STORYLINE.length + ADJUSTED_EVALUATIONS.length + 1;
+const EVALUATIONS = STORYLINE.length + ADJUSTED_EVALUATIONS.length + 1 + SWEEP_SPECS.length;
 
 beforeAll(async () => {
   staticDir = mkdtempSync(join(tmpdir(), "spa-"));
@@ -96,10 +102,11 @@ describe("the BFF in mock mode", { timeout: 60_000 }, () => {
   });
 
   it("/api/facets lists every filter option", () => {
-    // The storyline's 40, the two evaluations of the adjusted-keys launch and the isolated-forest launch's one.
+    // The storyline's 40, the two evaluations of the adjusted-keys launch, the isolated-forest launch's one and
+    // the sweeps launches' sixteen.
     expect(facets.counts.evaluations).toBe(EVALUATIONS);
     expect(facets.relationship_models).toEqual(["adjusted_keys_demo", "isolated_forest_demo", "thelook_demo"]);
-    expect(facets.engines).toEqual(["b1_rag", "b2_library"]);
+    expect(facets.engines).toEqual(["b1_rag", "b2_library", "b3_diffusion", "b4_great"]);
     expect(facets.tables).toEqual(expect.arrayContaining(["users", "orders", "order_items", "user_features"]));
     expect(facets.latest?.evaluation_id).toBe("eval-0039");
     expect(facets.rag.length).toBeGreaterThan(0);

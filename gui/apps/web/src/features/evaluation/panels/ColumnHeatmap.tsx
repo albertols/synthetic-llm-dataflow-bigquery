@@ -3,9 +3,12 @@
  * field- or column-level metric, each cell the status as an icon + a word for
  * screen readers + the raw value, tinted by status. It is a real table — the
  * accessible form IS the visual — and renders `rows` rows at a time so a
- * 200-column evaluation stays fast.
+ * 200-column evaluation stays fast. Each column names the evaluator's kind
+ * and, when the launch recorded it, the engine's route (ADR 0051), with a
+ * flag where the two disagree in a way that changes what the scores mean.
  */
-import { Search } from "lucide-react";
+
+import { Search, TriangleAlert } from "lucide-react";
 import { memo } from "react";
 
 import { InfoHint } from "@/components/InfoHint";
@@ -20,6 +23,7 @@ import { FAMILIES, FAMILY_LABEL, metricConcept, metricShort, metricTitle } from 
 import { fmtMetric } from "../lib/format";
 import { countsPhrase, type ColumnSummary, type HeatmapModel } from "../lib/model";
 import { downgradedFrom, downgradeLabel, isDocumentedEdge } from "../lib/reading";
+import { DISAGREEMENT_TITLE, disagreementSentence, routeShort, routeWords } from "../lib/routes";
 
 export const HEATMAP_PAGE = 50;
 
@@ -43,20 +47,42 @@ const HeatRow = memo(function HeatRow({
   onOpen: (key: string) => void;
 }) {
   const worst = CELL[summary.worst ?? ""];
+  const made = [
+    summary.kind ? `scored as ${summary.kind}` : null,
+    summary.route ? `engine ${routeShort(summary.route)}: ${routeWords(summary.route)}` : null,
+    summary.disagreement ? `flag: ${DISAGREEMENT_TITLE[summary.disagreement].toLowerCase()}` : null,
+  ].filter((part): part is string => part !== null);
   return (
-    <TableRow data-column={summary.key}>
+    <TableRow data-column={summary.key} data-route={summary.route ?? undefined}>
       <th scope="row" className="sticky left-0 z-[1] bg-surface-1 px-2 py-1 text-left font-normal">
         <button
           type="button"
           onClick={() => onOpen(summary.key)}
-          className="flex max-w-[15rem] min-w-0 cursor-pointer items-center gap-1.5 rounded-sm text-left hover:underline"
-          aria-label={`Open ${summary.key}: ${countsPhrase(summary.counts)}`}
+          className="flex max-w-[19rem] min-w-0 cursor-pointer items-center gap-1.5 rounded-sm text-left hover:underline"
+          aria-label={`Open ${summary.key}: ${[...made, countsPhrase(summary.counts)].join("; ")}`}
+          title={
+            summary.disagreement && summary.route
+              ? disagreementSentence(summary.disagreement, summary.route)
+              : summary.route
+                ? `The evaluator scored it as ${summary.kind ?? "an unknown kind"}; the engine: ${routeWords(summary.route)}.`
+                : undefined
+          }
         >
           <span aria-hidden="true" className="w-3 shrink-0 text-center text-xs text-text-2">
             {worst?.glyph ?? "·"}
           </span>
           <span className="truncate font-mono text-xs text-link">{summary.key}</span>
-          <span className="shrink-0 text-[10px] text-text-3">{summary.kind ?? ""}</span>
+          <span aria-hidden="true" className="shrink-0 text-[10px] text-text-3">
+            {summary.kind ?? ""}
+            {summary.route ? ` · ${routeShort(summary.route)}` : ""}
+          </span>
+          {summary.disagreement ? (
+            <TriangleAlert
+              aria-hidden="true"
+              data-flag={summary.disagreement}
+              className="size-3 shrink-0 text-status-warn-text"
+            />
+          ) : null}
         </button>
       </th>
       {metricIds.map((id) => {
@@ -253,7 +279,11 @@ export function ColumnHeatmap({
       ) : null}
       <p className="text-[11px] text-text-3">
         ✓ pass · ! warn · ✕ fail · i info · – not evaluated (n/e) · · not applicable to this column kind. Values are raw
-        (not scores); the header (i) gives each metric&apos;s thresholds and reading.
+        (not scores); the header (i) gives each metric&apos;s thresholds and reading. Beside each column: the
+        evaluator&apos;s kind, then how the engine produced it when the launch recorded its plan (ADR 0051);{" "}
+        <TriangleAlert aria-hidden="true" className="inline size-3 text-status-warn-text" />
+        <span className="sr-only">a warning sign</span> marks a column where the two disagree in a way that changes what
+        its scores mean (the drawer says how).
       </p>
     </section>
   );

@@ -351,6 +351,8 @@ export const generationRecordSchema = z.object({
   config_digests: z.array(z.string()),
   declared_tables: z.array(declaredTableSchema),
   batches: z.array(recordBatchSchema),
+  /** ADR 0051: landing table → column → the engine's route, unioned over the launch's snapshots. */
+  generation_plan: z.record(z.string(), z.record(z.string(), z.string())),
 });
 
 // ------------------------------------------------------------------ trend --

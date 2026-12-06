@@ -23,6 +23,16 @@ import { FAMILY_LABEL, isRollup, metricMeta, metricShort } from "./catalogue";
 import { fmtCompared, fmtMetric, fmtSampleSize, fmtScore, fmtSig, scopeLabel } from "./format";
 import { countsPhrase, countStatuses, countsTotal, metricKey, statusRank } from "./model";
 import { downgradeLabel, noEffectText, readingOf, undefinedValueText, type Reading } from "./reading";
+import {
+  ADHERENCE_METRIC,
+  MODEL_POOL_ROUTE,
+  NO_ROUTES,
+  POOL_ADHERENCE_SENTENCE,
+  POOL_COPY_RATE_CLAUSE,
+  poolNotText,
+  routeOf,
+  type EvaluationRoutes,
+} from "./routes";
 
 export type RunTab = "overview" | "columns" | "pairs" | "privacy" | "detection" | "relational" | "params";
 
@@ -120,8 +130,16 @@ function thresholdText(reading: Reading, which: "warn" | "fail"): string {
   return reading.direction === "higher_better" ? `${gate} ≤ ${which} ${tt}` : `${gate} ≥ ${which} ${tt}`;
 }
 
-/** One sentence (two with the catalogue's reading) for a metric row. */
-export function interpretRow(row: MetricRow, referenceN?: number | null, orphanSource?: number | null): string {
+/**
+ * One sentence (two with the catalogue's reading) for a metric row. `route` is how the engine produced the row's
+ * column (ADR 0051), when the launch recorded it.
+ */
+export function interpretRow(
+  row: MetricRow,
+  referenceN?: number | null,
+  orphanSource?: number | null,
+  route?: string | null,
+): string {
   const reading = readingOf(row);
   const name = metricShort(row.metric_id);
   const scope = scopeLabel(row);
@@ -141,7 +159,9 @@ export function interpretRow(row: MetricRow, referenceN?: number | null, orphanS
     return `${name} ${value} on ${scope} is informational: the edge is documented (enforced: false), so it never fails${source}.`;
   }
   if (reading.ungated && row.status === "info") {
-    return `${name} ${value} on ${scope} is informational: the copy rate is gated only on free text, and this column is ${row.column_kind}.`;
+    // The kind is the evaluator's reading of the column; a column a model wrote says so (ADR 0051).
+    const pool = poolNotText(route, row.column_kind) ? `, ${POOL_COPY_RATE_CLAUSE}` : "";
+    return `${name} ${value} on ${scope} is informational: the copy rate is gated only on free text, and the evaluator scored this column as ${row.column_kind}${pool}.`;
   }
   const parts = [noisePhrase(reading), baselinePhrase(reading, referenceN)].filter((p): p is string => !!p);
   const ci = ciPhrase(reading);
@@ -164,7 +184,12 @@ export function interpretRow(row: MetricRow, referenceN?: number | null, orphanS
         ? `${reading.gateSource === "value" ? "value" : reading.gateSource} ${reading.nonfinite === "+inf" ? "+∞" : "−∞"}, past the bad side`
         : thresholdText(reading, status);
       const unavailable = reading.noiseUnavailable ? " No noise check: its floor or CI is missing." : "";
-      verdict = `${word} (${why}).${unavailable} ${firstSentence(meta?.interpretation.bad)}`.trim();
+      // The catalogue's reading assumes a closed list; on a column a model wrote it is the wrong one (ADR 0051).
+      const bad =
+        row.metric_id === ADHERENCE_METRIC && route === MODEL_POOL_ROUTE
+          ? POOL_ADHERENCE_SENTENCE
+          : firstSentence(meta?.interpretation.bad);
+      verdict = `${word} (${why}).${unavailable} ${bad}`.trim();
       break;
     }
     case "info":
@@ -227,6 +252,7 @@ export function findings(
   detail: Pick<EvaluationDetail, "evaluation" | "metrics">,
   adjustments?: readonly TableModelAdjustment[],
   tolerance?: number,
+  routes: EvaluationRoutes = NO_ROUTES,
 ): Finding[] {
   const orphanSource = new Map<string, number | null>();
   for (const row of detail.metrics)
@@ -263,7 +289,12 @@ export function findings(
       adjusted?.kind === "adjusted";
     if (!notable) continue;
     const tab = adjusted ? "relational" : tabFor(row);
-    const own = interpretRow(row, referenceNFor(detail, row.table_name), row.edge ? orphanSource.get(row.edge) : null);
+    const own = interpretRow(
+      row,
+      referenceNFor(detail, row.table_name),
+      row.edge ? orphanSource.get(row.edge) : null,
+      routeOf(routes, row.table_name, row.column_name),
+    );
     out.push({
       key: metricKey(row),
       // An adjusted reading sets the severity; a question or a disagreement keeps the evaluator's.

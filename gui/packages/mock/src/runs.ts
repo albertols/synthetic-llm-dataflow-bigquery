@@ -145,14 +145,15 @@ function sampleRecord(table: string, rng: Random): Record<string, unknown> {
   return def.row(rng, rng.int(0, 99_999));
 }
 
-export function buildRuns(storyline: readonly EvalSpec[], seed: number) {
+/** `extraLaunches: false` builds the given launches' rows only (the sweeps launches, sweeps.ts). */
+export function buildRuns(storyline: readonly EvalSpec[], seed: number, { extraLaunches = true } = {}) {
   const launches: Launch[] = storyline.map((spec) => ({
     spec,
     base: baseRunId(spec),
     createdAt: isoMicros(Date.parse(spec.evaluatedAt) - 30 * 60_000, 412),
     record: true,
   }));
-  EXTRA_LAUNCHES.forEach((extra, i) => {
+  (extraLaunches ? EXTRA_LAUNCHES : []).forEach((extra, i) => {
     const template = storyline[0]!;
     const spec: Launch["spec"] = {
       ...template,

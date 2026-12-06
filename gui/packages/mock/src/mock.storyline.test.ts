@@ -42,6 +42,7 @@ import {
 
 import {
   ADJUSTED_EVALUATIONS,
+  SWEEP_SPECS,
   ADJUSTED_LAUNCH,
   ADJUSTED_MODEL,
   ADJUSTED_RELATIONSHIP_MODEL,
@@ -88,9 +89,9 @@ function profile(
 }
 
 describe("the storyline", { timeout: 60_000 }, () => {
-  it("has 40 evaluations over 8 weeks, RUNNING then FINAL (plus the two of the adjusted-keys launch and the isolated-forest one)", () => {
+  it("has 40 evaluations over 8 weeks, RUNNING then FINAL (plus the two of the adjusted-keys launch, the isolated-forest one and the sweeps launches')", () => {
     expect(STORYLINE).toHaveLength(40);
-    expect(latest.size).toBe(STORYLINE.length + ADJUSTED_EVALUATIONS.length + 1);
+    expect(latest.size).toBe(STORYLINE.length + ADJUSTED_EVALUATIONS.length + 1 + SWEEP_SPECS.length);
     const dates = [...latest.values()].map((r) => r.evaluated_at).sort();
     expect(dates[0]!.slice(0, 10)).toBe("2026-08-03");
     expect(dates.at(-1)!.slice(0, 10)).toBe("2026-09-27");
@@ -145,11 +146,12 @@ describe("the storyline", { timeout: 60_000 }, () => {
   it("varies every generation parameter the GUI filters on", () => {
     const rows = [...latest.values()];
     const distinct = (f: (r: EvaluationDataHistoryRow) => unknown) => new Set(rows.map(f));
-    expect(distinct((r) => r.engine)).toEqual(new Set(["b1_rag", "b2_library"]));
+    // The sweeps launches add two engines of other branches (sweeps.ts): engine names come from the data.
+    expect(distinct((r) => r.engine)).toEqual(new Set(["b1_rag", "b2_library", "b3_diffusion", "b4_great"]));
     expect(distinct((r) => r.llm_model_uri).size).toBe(3);
     expect(distinct((r) => r.embedder_id)).toEqual(new Set(["hashing-384", "bge-small-en-v1.5"]));
     expect(distinct((r) => r.retrieval_method)).toEqual(new Set(["centroid", "kcenter", "kcenter_rotate"]));
-    expect(distinct((r) => r.seed)).toEqual(new Set(["derived", "42", "7"]));
+    expect(distinct((r) => r.seed)).toEqual(new Set(["derived", "42", "7", "1", "2", "3", "4", "5"]));
     expect(distinct((r) => r.similarity)).toEqual(new Set([0.3, 0.5, 0.8]));
     expect(distinct((r) => r.reference_rows_limit)).toEqual(new Set([10_000, 50_000]));
     expect(distinct((r) => r.num_rows_requested)).toEqual(new Set([1_000_000, 10_000_000, 90_000_000]));
@@ -171,7 +173,10 @@ describe("the storyline", { timeout: 60_000 }, () => {
         row.evaluation_id,
       ).toBe(true);
     }
-    const clean = finals().filter((r) => idx(r.evaluation_id) >= 21 && ![25, 35].includes(idx(r.evaluation_id)));
+    // The storyline's weeks 5–8 (the sweeps launches after eval-0043 stage a leaking branch of their own).
+    const clean = finals().filter(
+      (r) => idx(r.evaluation_id) >= 21 && idx(r.evaluation_id) <= 40 && ![25, 35].includes(idx(r.evaluation_id)),
+    );
     expect(clean.length).toBeGreaterThan(10);
     for (const row of clean) {
       const lifts = metricsOf(row.evaluation_id).filter((m) =>

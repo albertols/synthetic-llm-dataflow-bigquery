@@ -12,6 +12,7 @@ const SCHEMAS = `${REPO}/packages/sdfb-evaluation/src/sdfb_evaluation/schemas`;
 const RELATIONSHIPS = `${REPO}/config/relationships/README.md`;
 const CONTRACTS = `${REPO}/gui/docs/DATA_CONTRACTS.md`;
 const ADR_0038 = `${REPO}/docs/adr/0038-measured-conflicts-adjust-the-model.md`;
+const ADR_0051 = `${REPO}/docs/adr/0051-column-routes-on-record.md`;
 
 const catalogueLink = { label: "Metric catalogue (metrics.yaml)", url: CATALOGUE, kind: "code" } as const;
 
@@ -481,6 +482,16 @@ export const concepts = defineConcepts([
       tip: "“Other status” counts rows whose status is newer than this GUI's vocabulary; they are shown as plain text wherever they appear. Every breakdown here adds up to its total.",
     },
     links: [catalogueLink],
+  },
+  {
+    id: "eval:engine-route",
+    title: "Engine route and evaluator kind",
+    purpose:
+      "The engine's route is how the generation produced a column, written into its record before the job (derived.generation_plan); the evaluator's kind is how it scored the column, decided from the source's statistics. A flag marks the two disagreements that change what the scores mean: a column a model wrote, scored as categorical, and a column scored as free text that no model wrote.",
+    interpretation: {
+      tip: "A launch from before ADR 0051, or an engine that does not say, recorded no route: only the kind is shown.",
+    },
+    links: [{ label: "ADR 0051 — column routes on the record", url: ADR_0051, kind: "adr" }],
   },
   {
     id: "eval:heatmap",

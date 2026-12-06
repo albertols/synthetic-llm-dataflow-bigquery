@@ -54,7 +54,9 @@ describe("explanations re-read the evaluator's rule (golden/scoring.json)", () =
       else if (c.input.metric_id === "relationship.orphan_rate" && c.row.status === "info")
         expect(text, c.id).toMatch(/^Documented edge/);
       else if (c.rule === "R66" && c.row.status === "info")
-        expect(text, c.id).toBe(`INFO on a ${c.input.column_kind} column, whatever the rate — ${detail.reason}.`);
+        expect(text, c.id).toBe(
+          `INFO, whatever the rate: the evaluator scored this column as ${c.input.column_kind} — ${detail.reason}.`,
+        );
       else if (c.row.status !== "info") expect(text, c.id).toMatch(new RegExp(`→ ${c.row.status.toUpperCase()}`));
     }
   });
