@@ -40,8 +40,9 @@ that change, under master's values and batch seeds, into
 `pipelines_recaptured.json`, which `master_golden` lays over master's file.
 Master's file is still never edited.
 
-Design: docs/DESIGN.md §3 Serving; §4 Relational generation; §8 Configuration
-(ADR 0043, 0045, 0047).
+Design: docs/DESIGN.md §2 Engines; §3 Serving; §4 Relational generation;
+§8 Configuration
+(ADR 0043, 0045, 0047, 0049).
 """
 from __future__ import annotations
 
