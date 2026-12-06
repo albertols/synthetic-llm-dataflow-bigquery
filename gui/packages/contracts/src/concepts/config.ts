@@ -71,6 +71,10 @@ export const ADRS: Readonly<Record<string, { file: string; title: string }>> = {
     title: "A local Apple Silicon stack: the production client over vllm-metal, BigQuery and GCS emulators",
   },
   "0048": { file: "0048-row-coherent-sampling.md", title: "The columns of a row are drawn together" },
+  "0052": {
+    file: "0052-b3-tabular-diffusion-engine.md",
+    title: "b3_diffusion: a tabular diffusion model learns whole rows",
+  },
 };
 
 export const adrLink = (number: string): ConceptLink | null => {
