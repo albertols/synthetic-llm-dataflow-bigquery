@@ -277,10 +277,11 @@ def test_a_flag_the_evaluator_dropped_fails_the_export(knobs_module, tmp_path):
 
 def test_docs_differ_annotations_are_verified_in_code(knobs):
   annotations = {a["id"]: a for a in knobs["annotations"]}
-  assert {
-      "similarity-semantics", "inverse-cdf-resolution", "bge-pooling",
-      "fk-orphan-not-blocker"
-  } <= set(annotations)
+  assert {"similarity-semantics", "bge-pooling",
+          "fk-orphan-not-blocker"} <= set(annotations)
+  # Both engines draw through the whole sorted sample since 2026-12-06
+  # (ADR 0049, revised): the resolution no longer differs.
+  assert "inverse-cdf-resolution" not in annotations
   known = {k["id"] for k in knobs["knobs"]}
   for annotation in annotations.values():
     assert set(annotation["knobs"]) <= known, annotation["id"]

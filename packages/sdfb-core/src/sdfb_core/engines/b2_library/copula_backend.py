@@ -51,10 +51,10 @@ every worker, and plain data once fitted.
    at the reference rows' own shares. Then the derived columns are computed
    from what was drawn (``joint.derive``), and keep their own NULLs.
 
-So NULL rates, ``similarity``, the temporal quantiles, ranges and rounding
-are the profile's under this backend too, and no marginal of a drawn column
-moves with it. A derived column is the one exception to "the values are the
-profiles'": its value is its rule's.
+So NULL rates, ``similarity``, the sorted sample a number or an instant is
+drawn through, ranges and rounding are the profile's under this backend too,
+and no marginal of a drawn column moves with it. A derived column is the one
+exception to "the values are the profiles'": its value is its rule's.
 
 Design: docs/DESIGN.md §2 Engines; §5 Fidelity
 (ADR 0048, 0049).

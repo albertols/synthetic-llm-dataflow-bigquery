@@ -40,9 +40,9 @@ guarantee the empirical backend gives:
 
 So a marginal the model fits badly costs nothing (a parametric fit of a
 skewed amount, a category it over-draws): only the order of the model's
-draws is used. NULL rates, ``similarity``, the temporal quantiles, ranges
-and rounding are the profile's, as with the empirical backend. No value the
-model emits reaches a row.
+draws is used. NULL rates, ``similarity``, the sorted samples numbers and
+instants are drawn through, ranges and rounding are the profile's, as with
+the empirical backend. No value the model emits reaches a row.
 
 ``sdgx`` is imported in :meth:`SdgxBackend.fit` only: it pulls torch, and
 this module must import with ``sdfb-core``'s base dependencies alone.

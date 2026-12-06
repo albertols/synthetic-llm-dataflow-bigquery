@@ -33,6 +33,13 @@ now hashes. `observe_pipelines` puts master's sum back while it runs
 (`masters_batch_seed`), so the pipeline goldens still prove that nothing else
 moved.
 
+A change to how an engine draws, with no key to put the old draws back, moves
+a scenario's rows under every value. Such a scenario is listed in
+`RECAPTURED`, with the change that moved it; its rows were captured again at
+that change, under master's values and batch seeds, into
+`pipelines_recaptured.json`, which `master_golden` lays over master's file.
+Master's file is still never edited.
+
 Design: docs/DESIGN.md §3 Serving; §4 Relational generation; §8 Configuration
 (ADR 0043, 0045, 0047).
 """
@@ -327,7 +334,30 @@ def _apply_to_parser(golden: dict[str, Any]) -> dict[str, Any]:
   return golden
 
 
-_APPLY = {"namespaces": _apply_to_namespaces, "parser": _apply_to_parser}
+# Pipeline scenarios whose rows moved on purpose with no key to put the old
+# rows back: scenario -> the change. Each one's rows at that change are in
+# `pipelines_recaptured.json`, captured with `observe_pipelines` (master's
+# values and batch seeds), and replace master's in the comparison.
+RECAPTURED: dict[str, str] = {
+    "b2_library":
+        "2026-12-06: b2_library draws numbers and instants through the whole "
+        "sorted sample, not 11 deciles (ADR 0049, revised)",
+}
+
+
+def _apply_to_pipelines(golden: dict[str, Any]) -> dict[str, Any]:
+  """Each recaptured scenario's rows are the ones captured at its change."""
+  recaptured = json.loads(
+      (GOLDENS_DIR / "pipelines_recaptured.json").read_text())
+  assert set(recaptured) == set(RECAPTURED), set(recaptured) ^ set(RECAPTURED)
+  return {**golden, **recaptured}
+
+
+_APPLY = {
+    "namespaces": _apply_to_namespaces,
+    "parser": _apply_to_parser,
+    "pipelines": _apply_to_pipelines,
+}
 
 
 def raw_golden(name: str) -> dict[str, Any]:
@@ -336,9 +366,10 @@ def raw_golden(name: str) -> dict[str, Any]:
 
 
 def master_golden(name: str) -> dict[str, Any]:
-  """A master golden with `DELIBERATE_CHANGES` applied: what the branch must
-    observe. The constants and pipeline goldens hold none of the seven keys
-    and come back unchanged."""
+  """A master golden with `DELIBERATE_CHANGES` applied, and the pipeline
+    golden with its `RECAPTURED` scenarios: what the branch must observe.
+    The constants golden holds none of the seven keys and comes back
+    unchanged."""
   golden = raw_golden(name)
   apply = _APPLY.get(name)
   return apply(copy.deepcopy(golden)) if apply else golden

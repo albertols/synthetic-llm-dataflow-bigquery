@@ -58,14 +58,12 @@ from sdfb_core.engines.b1_rag.profile import (
 if TYPE_CHECKING:  # pragma: no cover - typing only
   from collections.abc import Sequence
 
+  from sdfb_core.engines.empirical_cdf import RareTies
+
 # A value is a spike when it fills at least this share of a numeric column,
 # observed on at least this many rows.
 _SPIKE_MIN_SHARE = 0.05
 _SPIKE_MIN_ROWS = 40
-# A coupled temporal draw keeps a reference instant exact only when at least
-# this many sample rows share it: the floor the validation probes call
-# k-anonymous, met in the sample and so in the source.
-_TEMPORAL_TIE_KEEP = 10
 
 
 def numpy_available() -> bool:
@@ -116,7 +114,7 @@ class ColumnSampler:
     self._category_order: list | None = None  # set by the row plan's fit
     self._spike_state: tuple | None = None  # see `spike`
     self._spike_looked = False
-    self._temporal_ties = None  # (distinct instants, the rarely tied ones)
+    self._temporal_ties: RareTies | None = None
 
   def _temporal_obs_floats(self) -> list[float]:
     """Observed TEMPORAL values on the float axis (computed once).
@@ -268,8 +266,9 @@ class ColumnSampler:
     if obs.size == 1:
       base = [float(obs[0])] * n
     else:
-      grid = np.linspace(0.0, 1.0, obs.size)
-      base = np.interp(rng.random(n), grid, obs).tolist()
+      from sdfb_core.engines.empirical_cdf import inverse_cdf
+
+      base = inverse_cdf(rng.random(n), obs).tolist()
     return [self._coerce_numeric(v) for v in base]
 
   def _temporal_numpy(self, np, rng, n: int, similarity: float) -> list:
@@ -419,33 +418,15 @@ class ColumnSampler:
         [-1 if v is None else code.get(_hashable(v), -1) for v in values])
 
   def _spread_rare_ties(self, np, rng, base):
-    """Move a drawn instant off a reference instant that a few rows share.
-
-        Inverse transform through sorted instants is flat between two equal
-        ones, so an instant the sample holds twice would be emitted as it
-        is: a rare real instant, replayed. Each such draw is redrawn between
-        the midpoints to the neighbouring distinct instants, which is where
-        interpolation puts a draw between two instants that are not tied.
-        An instant many rows share (a load time, a batch stamp) is no one's
-        own and stays exact."""
+    """Move a drawn instant off a reference instant that a few rows share
+        (`sdfb_core.engines.empirical_cdf.RareTies`): a rare real instant is
+        never replayed, and one a load job stamped on many rows stays
+        exact."""
     if self._temporal_ties is None:
-      distinct, counts = np.unique(
-          self._temporal_sorted(np), return_counts=True)
-      rare = distinct[(counts > 1) & (counts < _TEMPORAL_TIE_KEEP)]
-      self._temporal_ties = (distinct, rare)
-    distinct, rare = self._temporal_ties
-    if not rare.size:
-      return base
-    hit = np.flatnonzero(np.isin(base, rare))
-    if not hit.size:
-      return base
-    at = np.searchsorted(distinct, base[hit])
-    below = distinct[np.maximum(at - 1, 0)]
-    above = distinct[np.minimum(at + 1, distinct.size - 1)]
-    low, high = (below + base[hit]) / 2.0, (above + base[hit]) / 2.0
-    base = base.copy()
-    base[hit] = low + rng.random(hit.size) * (high - low)
-    return base
+      from sdfb_core.engines.empirical_cdf import RareTies
+
+      self._temporal_ties = RareTies(self._temporal_sorted(np))
+    return self._temporal_ties.spread(rng, base)
 
   def reference_scores(self, np, values):
     """Each reference value's normal score under this column's own CDF,
@@ -505,6 +486,8 @@ class ColumnSampler:
         anchored and uniform blend. A column cannot move with another and
         be smeared over its range at once (ADR 0048). No instant a few rows
         share is emitted as it is (`_spread_rare_ties`)."""
+    from sdfb_core.engines.empirical_cdf import inverse_cdf
+
     p = self.profile
     if u is None:
       values = self._draw_numpy(np, rng, n, similarity)
@@ -518,14 +501,12 @@ class ColumnSampler:
       if spike is not None:
         value, share, low, rest = spike
         held = spike_u < share if low else spike_u >= 1.0 - share
-        drawn = np.interp(u, np.linspace(0.0, 1.0, rest.size), rest)
-        base = np.where(held, value, drawn).tolist()
+        base = np.where(held, value, inverse_cdf(u, rest)).tolist()
       else:
-        base = np.interp(u, np.linspace(0.0, 1.0, obs.size), obs).tolist()
+        base = inverse_cdf(u, obs).tolist()
       values = [self._coerce_numeric(v) for v in base]
     else:
-      obs = self._temporal_sorted(np)
-      drawn = np.interp(u, np.linspace(0.0, 1.0, obs.size), obs)
+      drawn = inverse_cdf(u, self._temporal_sorted(np))
       base = self._spread_rare_ties(np, rng, drawn).tolist()
       values = self._inject_temporal_sentinels(
           self._render_temporal(base), rng.random)

@@ -16,12 +16,14 @@
 High-cardinality DATE/TIME/TIMESTAMP columns (and date-shaped STRING
 columns) must never be resampled verbatim from the observed value table —
 the 2026-07-20 E2E run landed 8 such columns at copy_ratio=1.0. Instead
-the profile records the observed [min, max] as epoch floats and the
-backend samples uniformly within it, rendering back to the column's
-native value type / observed string format. Mirrors B.1's temporal
-novel-range behavior (b1_rag/profile.py `_profile_temporal`).
+the profile records the observed instants as sorted epoch floats and the
+backend draws through them by inverse transform, moving a draw off an
+instant a few rows share (``sdfb_core.engines.empirical_cdf``, b1's coupled
+temporal draw too), and renders back to the column's native value type /
+observed string format.
 
-Pure stdlib + the shared text_shapes detector. No Beam, no GCP, no torch.
+Pure stdlib + the shared text_shapes detector; NumPy only where a batch is
+drawn. No Beam, no GCP, no torch.
 
 Design: docs/DESIGN.md §2 Engines; §5 Fidelity
 (ADR 0022, 0048, 0049).
@@ -42,6 +44,8 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
   from collections.abc import Sequence
 
   import numpy as np
+
+  from sdfb_core.engines.empirical_cdf import RareTies
 
 # ColumnProfile.temporal_value_type values. Epoch units per type:
 # seconds since 1970 (datetimes and rendered strings), proleptic ordinal
@@ -185,15 +189,17 @@ def sample_temporal(
     fmt: str | None,
     n: int,
     rng: np.random.Generator,
-    quantiles: tuple[float, ...] = (),
+    ordered: np.ndarray | None = None,
+    ties: RareTies | None = None,
     u: np.ndarray | None = None,
 ) -> list:
   """``n`` novel values within the observed epoch bounds.
 
-    With a quantile vector: inverse transform sampling over the empirical
-    CDF, so the density of instants follows the source (burst months stay
-    bursty) while every draw is still a novel in-range value. Without one:
-    uniform (pre-ADR-0022 behavior).
+    With ``ordered``, the observed instants sorted: inverse transform
+    sampling through them, so the density of instants follows the source
+    (burst months stay bursty, a busy day stays busy), and ``ties`` moves a
+    draw off an instant a few rows share, so no rare real instant comes
+    back. Without them: uniform (pre-ADR-0022 behavior).
 
     ``u`` replaces the generator's uniforms with the caller's, one per row
     (ADR 0049: a joint model decides where in its distribution each row's
@@ -203,12 +209,13 @@ def sample_temporal(
     return [None] * n
   if maximum <= minimum:
     return [from_epoch(minimum, value_type, fmt)] * n
-  if len(quantiles) >= _MIN_QUANTILE_POINTS:
-    import numpy as np  # deferred: sdfb-core stays numpy-free at import
+  if ordered is not None and ordered.size >= _MIN_QUANTILE_POINTS:
+    # deferred: this module imports without NumPy
+    from sdfb_core.engines.empirical_cdf import inverse_cdf
 
-    grid = np.linspace(0.0, 1.0, len(quantiles))
-    draws = np.interp(
-        rng.random(n) if u is None else u, grid, np.asarray(quantiles))
+    draws = inverse_cdf(rng.random(n) if u is None else u, ordered)
+    if ties is not None:
+      draws = ties.spread(rng, draws)
   elif u is None:
     draws = rng.uniform(minimum, maximum, size=n)
   else:

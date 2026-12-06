@@ -1,0 +1,271 @@
+{
+  "b2_library": {
+    "dlq": [],
+    "landing": [
+      {
+        "country": "DE",
+        "customer_id": 179648065751890239,
+        "email": "rmvch@example.com",
+        "lifetime_value": "322.06",
+        "signup_at": "2025-10-22 11:30:00+00:00",
+        "tier": "FREE"
+      },
+      {
+        "country": "DE",
+        "customer_id": 2150934206603982194,
+        "email": "ajhy@example.com",
+        "lifetime_value": "1773.38",
+        "signup_at": "2025-11-08 13:20:00+00:00",
+        "tier": "ENTERPRISE"
+      },
+      {
+        "country": "DE",
+        "customer_id": 3733450970286744243,
+        "email": "crxr@example.com",
+        "lifetime_value": "511.82",
+        "signup_at": "2025-11-08 13:20:00+00:00",
+        "tier": "ENTERPRISE"
+      },
+      {
+        "country": "DE",
+        "customer_id": 3823154088874502757,
+        "email": "efckr@example.com",
+        "lifetime_value": "3364.27",
+        "signup_at": "2025-10-22 11:30:00+00:00",
+        "tier": "ENTERPRISE"
+      },
+      {
+        "country": "DE",
+        "customer_id": 4280992199207187336,
+        "email": "onldl@example.com",
+        "lifetime_value": "408.90",
+        "signup_at": "2025-07-20 14:15:00+00:00",
+        "tier": "STARTUP"
+      },
+      {
+        "country": "DE",
+        "customer_id": 535020501910697536,
+        "email": "anwx@example.com",
+        "lifetime_value": "497.01",
+        "signup_at": "2025-11-08 13:20:00+00:00",
+        "tier": "STARTUP"
+      },
+      {
+        "country": "DE",
+        "customer_id": 6178095591580067707,
+        "email": "iir@example.com",
+        "lifetime_value": "3402.44",
+        "signup_at": "2025-08-05 09:00:00+00:00",
+        "tier": "ENTERPRISE"
+      },
+      {
+        "country": "DE",
+        "customer_id": 6391857627138447942,
+        "email": "ztwbc@example.com",
+        "lifetime_value": "682.61",
+        "signup_at": "2025-12-14 08:00:00+00:00",
+        "tier": "STARTUP"
+      },
+      {
+        "country": "ES",
+        "customer_id": 7668018982003652871,
+        "email": "kdt@example.com",
+        "lifetime_value": "2819.69",
+        "signup_at": "2025-06-15 10:30:00+00:00",
+        "tier": "STARTUP"
+      },
+      {
+        "country": "ES",
+        "customer_id": 8428268867571541876,
+        "email": "rwesg@example.com",
+        "lifetime_value": "2011.23",
+        "signup_at": "2025-10-22 11:30:00+00:00",
+        "tier": "ENTERPRISE"
+      },
+      {
+        "country": "FR",
+        "customer_id": 1528327365872228626,
+        "email": "feyu@example.com",
+        "lifetime_value": "3454.70",
+        "signup_at": "2025-08-05 09:00:00+00:00",
+        "tier": "ENTERPRISE"
+      },
+      {
+        "country": "FR",
+        "customer_id": 6150178993181784611,
+        "email": "fgi@example.com",
+        "lifetime_value": "357.19",
+        "signup_at": "2025-08-05 09:00:00+00:00",
+        "tier": "STARTUP"
+      },
+      {
+        "country": "GB",
+        "customer_id": 3021346731753188516,
+        "email": "gkzjy@example.com",
+        "lifetime_value": "2082.28",
+        "signup_at": "2025-07-20 14:15:00+00:00",
+        "tier": "SMB"
+      },
+      {
+        "country": "IT",
+        "customer_id": 6386008494973042101,
+        "email": "lslnh@example.com",
+        "lifetime_value": "2360.68",
+        "signup_at": "2026-02-19 12:15:00+00:00",
+        "tier": "SMB"
+      },
+      {
+        "country": "IT",
+        "customer_id": 7309138293119807789,
+        "email": "qotji@example.com",
+        "lifetime_value": null,
+        "signup_at": "2026-02-19 12:15:00+00:00",
+        "tier": "SMB"
+      },
+      {
+        "country": "NL",
+        "customer_id": 5301448791083250613,
+        "email": "nkzge@example.com",
+        "lifetime_value": null,
+        "signup_at": "2025-11-08 13:20:00+00:00",
+        "tier": "ENTERPRISE"
+      },
+      {
+        "country": "NL",
+        "customer_id": 5805787195338920876,
+        "email": "hth@example.com",
+        "lifetime_value": null,
+        "signup_at": "2026-02-19 12:15:00+00:00",
+        "tier": "FREE"
+      },
+      {
+        "country": "NL",
+        "customer_id": 7513640992907684607,
+        "email": "buf@example.com",
+        "lifetime_value": "3420.90",
+        "signup_at": "2025-08-05 09:00:00+00:00",
+        "tier": "ENTERPRISE"
+      },
+      {
+        "country": "NL",
+        "customer_id": 829273760500806757,
+        "email": "hphl@example.com",
+        "lifetime_value": "1920.62",
+        "signup_at": "2026-03-25 17:45:00+00:00",
+        "tier": "FREE"
+      },
+      {
+        "country": "PL",
+        "customer_id": 1024877483352507046,
+        "email": "abj@example.com",
+        "lifetime_value": "770.50",
+        "signup_at": "2025-06-15 10:30:00+00:00",
+        "tier": "STARTUP"
+      },
+      {
+        "country": "PL",
+        "customer_id": 154533449191188469,
+        "email": "izcvm@example.com",
+        "lifetime_value": "1612.82",
+        "signup_at": "2025-10-22 11:30:00+00:00",
+        "tier": "ENTERPRISE"
+      },
+      {
+        "country": "PL",
+        "customer_id": 1588417171215421230,
+        "email": "tdl@example.com",
+        "lifetime_value": "879.09",
+        "signup_at": "2026-02-19 12:15:00+00:00",
+        "tier": "ENTERPRISE"
+      },
+      {
+        "country": "PL",
+        "customer_id": 5622251695636161653,
+        "email": "imrt@example.com",
+        "lifetime_value": "982.96",
+        "signup_at": "2025-10-22 11:30:00+00:00",
+        "tier": "STARTUP"
+      },
+      {
+        "country": "PL",
+        "customer_id": 6463394056803415426,
+        "email": "unerc@example.com",
+        "lifetime_value": null,
+        "signup_at": "2025-09-10 16:45:00+00:00",
+        "tier": "SMB"
+      },
+      {
+        "country": "PL",
+        "customer_id": 6893656117598027428,
+        "email": "xzs@example.com",
+        "lifetime_value": null,
+        "signup_at": "2025-07-20 14:15:00+00:00",
+        "tier": "STARTUP"
+      },
+      {
+        "country": "PL",
+        "customer_id": 8748815383113517284,
+        "email": "wpzeg@example.com",
+        "lifetime_value": "646.73",
+        "signup_at": "2025-11-08 13:20:00+00:00",
+        "tier": "STARTUP"
+      },
+      {
+        "country": "US",
+        "customer_id": 6825240867833153783,
+        "email": "iylu@example.com",
+        "lifetime_value": "1322.43",
+        "signup_at": "2026-01-03 15:30:00+00:00",
+        "tier": "ENTERPRISE"
+      },
+      {
+        "country": "US",
+        "customer_id": 7156515238425727535,
+        "email": "jwuys@example.com",
+        "lifetime_value": "1216.96",
+        "signup_at": "2025-07-20 14:15:00+00:00",
+        "tier": "SMB"
+      },
+      {
+        "country": "US",
+        "customer_id": 7335354228930183242,
+        "email": "vovs@example.com",
+        "lifetime_value": "628.49",
+        "signup_at": "2025-10-22 11:30:00+00:00",
+        "tier": "SMB"
+      },
+      {
+        "country": "US",
+        "customer_id": 8426555586418152896,
+        "email": "rmhw@example.com",
+        "lifetime_value": "379.56",
+        "signup_at": "2025-12-14 08:00:00+00:00",
+        "tier": "ENTERPRISE"
+      }
+    ],
+    "validation_runs": [
+      {
+        "blocker_count": 0,
+        "blocker_failure_ratio": 0.2,
+        "dlq_by_rule": "{}",
+        "dlq_count": 0,
+        "engine": "b2_library",
+        "env": "dev",
+        "excluded_blocker_rules": "",
+        "landing_repeat_share": null,
+        "landing_table": "proj.ds.customers_landing",
+        "model_uri": "",
+        "num_rows_requested": 30,
+        "observed_blocker_ratio": 0.0,
+        "reference_digest": "6f6db1106a2748a6c39196a0e0f434f49aa62d512718fa8e7f7aefb86cc3dea6",
+        "reference_table": "proj.ds.customers",
+        "repeat_share_delta": null,
+        "repeat_share_within_tolerance": null,
+        "run_id": "parity-b2_library",
+        "source_repeat_share": null,
+        "status": "PASSED",
+        "valid_count": 30
+      }
+    ]
+  }
+}

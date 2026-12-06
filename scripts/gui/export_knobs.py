@@ -887,9 +887,7 @@ def _annotations() -> list[dict[str, Any]]:
   from sdfb_core.engines import base
   from sdfb_core.engines.b1_rag import _fidelity as b1_fidelity
   from sdfb_core.engines.b1_rag import engine as b1
-  from sdfb_core.engines.b2_library import backends as b2_backends
   from sdfb_core.engines.b2_library import engine as b2
-  from sdfb_core.engines.b2_library import fidelity as b2_fidelity
   from sdfb_core.engines.b2_library import freetext as b2_freetext
   from sdfb_core.rag import embedding
   from sdfb_core.validation import summary
@@ -935,33 +933,6 @@ def _annotations() -> list[dict[str, Any]]:
       ],
       "related_adrs": ["0013", "0025"],
   }]
-  deciles = b2_fidelity._decile_points([float(i) for i in range(100)])  # pylint: disable=protected-access  # verified
-  if len(
-      deciles
-  ) == 11:  # noqa: PLR2004 — the discrepancy holds only while b2 keeps 11 points
-    out.append({
-        "id": "inverse-cdf-resolution",
-        "title": "Inverse-CDF resolution differs by engine",
-        "knobs": ["engine", "reference_rows_limit"],
-        "docs_say": "Both engines are described as inverse-CDF sampling of "
-                    "the source marginal (ADR 0022, ADR 0025).",
-        "code_does": "b1 interpolates across the whole sorted reference "
-                     "sample (one knot per observed value); b2 interpolates "
-                     "across 11 decile points (p0..p100), so b2 cannot "
-                     "reproduce any shape inside a decile.",
-        "evidence": [
-            _evidence(b1_fid, "grid = np.linspace(0.0, 1.0, obs.size)", "code"),
-            _evidence(
-                _module_file(b2_fidelity),
-                "return tuple(ordered[round(i * last / 10)] for i in range(11))",
-                "code"),
-            _evidence(
-                _module_file(b2_backends),
-                "draws = np.interp(uniform, grid, np.asarray(p.quantiles))",
-                "code"),
-        ],
-        "related_adrs": ["0022", "0025"],
-    })
   embed_path = _module_file(embedding)
   article = REPO / "docs" / "articles" / "04-b1-rag-deep-dive.md"
   out.append({

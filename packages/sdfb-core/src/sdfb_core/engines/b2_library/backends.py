@@ -59,6 +59,7 @@ import numpy as np
 
 from sdfb_core.engines.b2_library.fidelity import ColumnKind, ColumnProfile
 from sdfb_core.engines.b2_library.temporal import sample_temporal
+from sdfb_core.engines.empirical_cdf import inverse_cdf
 from sdfb_core.observability import log_milestone
 
 # Below this temperature, categorical sampling collapses to the modal value
@@ -106,10 +107,10 @@ def _samplable_profiles(
 class EmpiricalBackend:
   """Pure-NumPy empirical sampler. Deterministic. The contract-test backend.
 
-    Per the FASTGEN spine: constants are copied, numerics sampled uniformly
-    within the observed ``[min, max]`` (a deliberately conservative,
-    fidelity-by-construction choice that never escapes the support),
-    categoricals drawn from the empirical frequency table. ``temperature``
+    Per the FASTGEN spine: constants are copied, numbers and instants drawn
+    through their whole sorted sample by inverse transform (never outside
+    the observed ``[min, max]``), categoricals drawn from the empirical
+    frequency table. ``temperature``
     (from ``cfg.similarity``) widens categorical sampling toward uniform as
     it rises; at ``temperature == 0`` categorical draws collapse to the
     modal value (maximal mimicry).
@@ -173,14 +174,14 @@ class EmpiricalBackend:
       lo = p.minimum if p.minimum is not None else 0.0
       hi = p.maximum if p.maximum is not None else lo
       if len(p.quantiles) >= _MIN_QUANTILE_POINTS:
-        # Inverse transform sampling over the empirical CDF: uniform
-        # draws map through the observed decile vector, so a skewed
-        # source marginal lands skewed. Plain uniform-in-range put
-        # ~99% of a 90/10 heavy-tailed column above its true p90
-        # (ADR 0022).
-        grid = np.linspace(0.0, 1.0, len(p.quantiles))
-        uniform = rng.random(n) if u is None else u
-        draws = np.interp(uniform, grid, np.asarray(p.quantiles))
+        # Inverse transform sampling through the whole sorted sample,
+        # b1's marginal too (sdfb_core.engines.empirical_cdf): a skewed
+        # source marginal lands skewed, and a spike, a run of round
+        # amounts or the top of a long tail survives. Plain
+        # uniform-in-range put ~99% of a 90/10 heavy-tailed column above
+        # its true p90 (ADR 0022); eleven deciles flattened everything
+        # inside a decile (ADR 0049, revised 2026-12-06).
+        draws = inverse_cdf(rng.random(n) if u is None else u, p.ordered)
       elif hi > lo:
         draws = rng.uniform(lo, hi, size=n) if u is None else lo + u * (hi - lo)
       else:
@@ -202,7 +203,9 @@ class EmpiricalBackend:
               p.temporal_format,
               n,
               rng,
-              quantiles=p.quantiles,
+              ordered=(p.ordered
+                       if len(p.quantiles) >= _MIN_QUANTILE_POINTS else None),
+              ties=p.rare_ties,
               u=u,
           ),
           rng,

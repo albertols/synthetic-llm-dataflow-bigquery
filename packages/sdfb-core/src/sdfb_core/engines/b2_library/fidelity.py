@@ -27,7 +27,7 @@ Pure Python + NumPy only — no Beam, no GCP, no torch, no sdgx. Importing
 this module must succeed with only ``sdfb-core``'s base deps present.
 
 Design: docs/DESIGN.md §2 Engines; §5 Fidelity; §8 Configuration
-(ADR 0013, 0022, 0024, 0025, 0043).
+(ADR 0013, 0022, 0024, 0025, 0043, 0049).
 """
 
 from __future__ import annotations
@@ -39,7 +39,10 @@ from collections import Counter
 from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal
 from enum import StrEnum
+from functools import cached_property
 from typing import Any, cast
+
+import numpy as np
 
 from sdfb_core.config.model import DEFAULT_CONFIG
 from sdfb_core.contracts.prompt_constraint import (
@@ -54,6 +57,7 @@ from sdfb_core.engines.b2_library.temporal import (
     to_epoch,
     value_year,
 )
+from sdfb_core.engines.empirical_cdf import RareTies
 from sdfb_core.engines.text_shapes import (
     RelaxedShapes,
     build_shape_mix,
@@ -192,21 +196,25 @@ class ColumnProfile:
   # TEMPORAL: sentinel values (year 1 / 9999) excluded from [min, max] and
   # re-injected at their observed fraction: ((value, fraction), ...).
   temporal_sentinels: tuple[tuple[object, float], ...] = ()
-  # NUMERIC/TEMPORAL: 11-point empirical quantile vector (p0..p100; epoch
-  # floats for TEMPORAL, clamped like [minimum, maximum]). Samplers
-  # inverse-transform uniform draws through it so skewed source marginals
-  # land skewed (uniform-in-range flattened them — ADR 0022); () falls
-  # back to uniform.
+  # NUMERIC/TEMPORAL: every observed value, ascending (epoch floats for
+  # TEMPORAL, sentinels left out, clamped like [minimum, maximum]): the
+  # empirical quantile vector, one point per observed value. Samplers
+  # inverse-transform uniform draws through it
+  # (sdfb_core.engines.empirical_cdf), so a skewed source marginal lands
+  # skewed (ADR 0022) and a shape inside any interval of it survives: a
+  # spike, a run of round amounts, the top of a long tail. Eleven deciles
+  # until 2026-12-06 (ADR 0049, revised). () falls back to uniform.
   quantiles: tuple[float, ...] = ()
 
+  @cached_property
+  def ordered(self) -> np.ndarray:
+    """``quantiles`` as an array: built once per profile, not per batch."""
+    return np.asarray(self.quantiles, dtype="float64")
 
-def _decile_points(ordered: list[float]) -> tuple[float, ...]:
-  """11 evenly-spaced empirical quantiles (p0..p100) from an ALREADY
-    sorted list — one sort serves min/max and the inverse-CDF vector."""
-  if not ordered:
-    return ()
-  last = len(ordered) - 1
-  return tuple(ordered[round(i * last / 10)] for i in range(11))
+  @cached_property
+  def rare_ties(self) -> RareTies:
+    """The instants a few sample rows share, which a draw is moved off."""
+    return RareTies(self.ordered)
 
 
 def _non_null(values: list[object]) -> list[object]:
@@ -346,9 +354,9 @@ def _temporal_profile(
         column=field.name,
         max_age_years=max_age_years,
     )
-  # Quantile points below the clamp floor collapse onto it — same
-  # semantics as the [minimum, maximum] clamp, applied to the CDF vector.
-  quantiles = tuple(max(q, lo) for q in _decile_points(ordered))
+  # Instants below the clamp floor collapse onto it — same semantics as the
+  # [minimum, maximum] clamp, applied to the CDF vector.
+  quantiles = tuple(max(q, lo) for q in ordered)
   return ColumnProfile(
       name=field.name,
       bq_type=field.bq_type,
@@ -447,7 +455,7 @@ def profile_column(
         maximum=nums[-1],
         is_integer=is_int,
         decimal_scale=decimal_scale,
-        quantiles=_decile_points(nums),
+        quantiles=tuple(nums),
     )
 
   if kind is ColumnKind.TEMPORAL:

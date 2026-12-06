@@ -261,9 +261,9 @@ generation:
   # Engine — Which GenerationEngine runs, by its ENGINE_REGISTRY name: b1_rag
   # (retrieval plus bounded LLM pools) or b2_library (column profiles).
   # [--engine · ADR 0006]
-  # ↑ b2_library draws each column from its profile, numerics through 11
-  # deciles; b2_backend can pair them. · ↓ b1_rag samples marginals from the
-  # whole sorted sample and seeds LLM pools by retrieval.
+  # ↑ b2_library draws each column from its profile, numbers and instants
+  # through their whole sorted sample; b2_backend can pair them. · ↓ b1_rag
+  # draws from the same marginals and seeds its LLM pools by retrieval.
   engine: b1_rag
 
   # Rows to generate (M) — Rows to generate (M) for a root table. A driven
@@ -307,8 +307,8 @@ generation:
   # Temporal floor, b2 (now minus years) — b2's floor for generated dates and
   # timestamps: max(observed min, now minus this many years). A column whose
   # whole range is older keeps it.
-  # ↑ Older dates are allowed again. · ↓ A tighter window; the decile
-  # vector's sub-floor points collapse onto the floor.
+  # ↑ Older dates are allowed again. · ↓ A tighter window; the sample's
+  # instants below the floor collapse onto it.
   temporal_max_age_years_b2: 10
 
   # Backend, b2 — What decides how the columns of a b2_library row go

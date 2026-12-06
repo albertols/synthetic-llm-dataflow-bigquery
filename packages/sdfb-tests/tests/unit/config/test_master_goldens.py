@@ -12,11 +12,12 @@
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
 """The generator behaves exactly as on master (spec AC-A1-1), but for the
-seven deliberate changes `config_parity.DELIBERATE_CHANGES` lists and for
-the seed of a batch in a launch with an explicit seed.
+seven deliberate changes `config_parity.DELIBERATE_CHANGES` lists, for
+the seed of a batch in a launch with an explicit seed, and for the pipeline
+scenarios `config_parity.RECAPTURED` names.
 
 The goldens are master's and never edited: each comparison applies the
-table to the golden first, and the pipeline scenarios run with master's
+tables to the golden first, and the pipeline scenarios run with master's
 batch seeds (`config_parity.masters_batch_seed`).
 
 Design: docs/DESIGN.md §3 Serving
@@ -83,9 +84,35 @@ def test_choices_change_only_as_declared_and_move_no_default():
     assert now[dest]["default"] == raw[dest]["default"]
 
 
-def test_the_changes_touch_no_constant_or_pipeline_golden():
-  for name in ("constants", "pipelines"):
-    assert cp.master_golden(name) == cp.raw_golden(name)
+def test_the_changes_touch_no_constant_golden_and_only_recaptured_rows():
+  assert cp.master_golden("constants") == cp.raw_golden("constants")
+  now, raw = cp.master_golden("pipelines"), cp.raw_golden("pipelines")
+  assert set(now) == set(raw)
+  assert {scenario for scenario in raw if now[scenario] != raw[scenario]
+         } == set(cp.RECAPTURED) == {"b2_library"}
+
+
+def test_a_recaptured_scenario_moved_its_drawn_values_and_nothing_else():
+  """As many rows in every sink, the same columns, the same DLQ and
+    `validation_runs` rows; other landed values. Of the customers table only
+    `lifetime_value` is a number b2 draws through its sorted sample."""
+  now, raw = cp.master_golden("pipelines"), cp.raw_golden("pipelines")
+  for scenario in cp.RECAPTURED:
+    assert set(now[scenario]) == set(raw[scenario])
+    for sink, rows in raw[scenario].items():
+      got = now[scenario][sink]
+      assert len(got) == len(rows), (scenario, sink)
+      if sink != "landing":
+        assert got == rows, (scenario, sink)
+        continue
+      assert {tuple(sorted(row)) for row in got
+             } == {tuple(sorted(row)) for row in rows}
+      moved = {
+          column for column in rows[0]
+          if sorted(map(str, (r[column] for r in got
+                             ))) != sorted(map(str, (r[column] for r in rows)))
+      }
+      assert moved == {"lifetime_value"}, moved
 
 
 def test_constants_golden_is_complete():
@@ -94,7 +121,8 @@ def test_constants_golden_is_complete():
 
 @pytest.mark.slow
 def test_pipelines_match_master(tmp_path):
-  """With master's batch seeds the pipeline lands master's rows: the seed
+  """With master's batch seeds the pipeline lands master's rows (a
+    recaptured scenario's, the rows captured at its change): the seed
     of a batch is the only thing that differs."""
   assert cp.observe_pipelines(tmp_path) == cp.master_golden("pipelines")
 
@@ -132,7 +160,7 @@ def test_the_moved_defaults_move_b1_rows_and_no_others(tmp_path):
   """Today's defaults against master's rows, master's batch seeds kept:
     `b1_rag` now draws the columns of a row together, so its rows and the
     relational launch's (two b1 tables) are other rows of the same shape;
-    `b2_library` reads none of the moved keys and lands master's rows.
+    `b2_library` reads none of the moved keys and lands its golden rows.
 
     As many rows are generated. One that repeats an earlier row whole is
     rejected, as ever, and a three-column table whose columns are functions
