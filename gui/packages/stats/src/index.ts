@@ -13,6 +13,8 @@
  * - scoring (the evaluator's rules, golden-pinned): assess, statusFor, scoreValue, scoreRow,
  *   aggregateScores, headlineCounts, tableFamilyScores, modelFamilyScores
  * - rng: mulberry32, Random, seedFrom
+ * - sweeps (the local loop's seed-sweep rule, golden-pinned): sweepStats, summarise, margin, compareSweeps,
+ *   tTail, tCritical
  */
 export * from "./correlation";
 export * from "./distances";
@@ -28,4 +30,5 @@ export * from "./scale";
 export * from "./scoring";
 export * from "./sha256";
 export * from "./special";
+export * from "./sweeps";
 export * from "./teaching";

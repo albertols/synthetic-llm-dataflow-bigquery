@@ -22,7 +22,8 @@
     "gui/packages/contracts/generated/golden/great_serialize.json": "f8f80eab3936eb4eaa0aebdb009673820bc09706f2d59d2126dc111a7e26fded",
     "gui/packages/contracts/generated/golden/hashing_embedder.json": "a1b5dc3b342bb457ba6c99338e1c002fb8bdfa4d78a280549f95c27a2d8376e8",
     "gui/packages/contracts/generated/golden/retrieval.json": "6e1cfa588aaa264ab7e3d8d9893a037ae09c1b085a7a023aacd37d02de8bc630",
-    "gui/packages/contracts/generated/golden/scoring.json": "e005e5426b705be7b25b676c712d040efed6eef0b8164ee21844c0fbcfc92f2f"
+    "gui/packages/contracts/generated/golden/scoring.json": "e005e5426b705be7b25b676c712d040efed6eef0b8164ee21844c0fbcfc92f2f",
+    "gui/packages/contracts/generated/golden/sweeps.json": "bddfeef1af247b527e9f3d1f7e81189942493d359cc4ce8c85a0cf7979ea7d5e"
   },
   "outputs": [
     "schemas.ts",

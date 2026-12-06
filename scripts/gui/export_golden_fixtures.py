@@ -45,6 +45,10 @@ This script runs the Python originals and writes what they return into
   (`sdfb_evaluation.report.render.compare`: equal, within noise, worse,
   better, changed, nothing to judge) over the pairs in
   `export_compare_golden.py`, which the GUI's compare view must reproduce.
+- `sweeps.json`: the local loop's seed-sweep statistics and noise-aware
+  comparison (`scripts/local/sweeps.py`: summarise, margin, compare,
+  critical) over the cases in `export_sweep_golden.py`, which the GUI's
+  sweep comparison (`packages/stats/src/sweeps.ts`) must reproduce.
 
 Floats are rounded to 12 decimals: the TS tests compare vectors to 1e-6 and
 the integer parts (buckets, counts, picks) exactly. Every number is integer
@@ -75,6 +79,7 @@ from sdfb_core.rag.index import _PyExactIPIndex  # pylint: disable=protected-acc
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import export_scoring_golden  # sibling import; path must be set up first  # pylint: disable=wrong-import-position
 import export_compare_golden  # sibling import; path must be set up first  # pylint: disable=wrong-import-position
+import export_sweep_golden  # sibling import; path must be set up first  # pylint: disable=wrong-import-position
 
 REPO = Path(__file__).resolve().parents[2]
 OUT_DIR = REPO / "gui" / "packages" / "contracts" / "generated" / "golden"
@@ -528,6 +533,7 @@ def build() -> dict[str, dict[str, Any]]:
       "retrieval": _retrieval(),
       "scoring": export_scoring_golden.scoring_golden(),
       "compare": export_compare_golden.compare_golden(),
+      "sweeps": export_sweep_golden.sweep_golden(),
   }
 
 
