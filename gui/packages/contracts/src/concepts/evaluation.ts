@@ -494,6 +494,33 @@ export const concepts = defineConcepts([
     links: [{ label: "ADR 0051 — column routes on the record", url: ADR_0051, kind: "adr" }],
   },
   {
+    id: "eval:sweep",
+    title: "Seed sweep",
+    purpose:
+      "Runs that differ only in their seed: the same engine, generator version, tables, rows requested and generation parameters with the seed removed, read from the registry. Its readings are means with a seed-to-seed standard deviation, and two sweeps differ on a reading only beyond that spread: a Welch interval at 95 % for the comparison as a whole, shared out over the readings judged, with three seeds a side at least.",
+    pitfalls:
+      "A run whose seed is derived stays single, and each run keeps its own config digest (it includes the seed). Two runs that agree by chance are no spread: below three seeds nothing is judged.",
+    links: [
+      {
+        label: "scripts/local/sweeps.py — the rule the GUI ports",
+        url: `${REPO}/scripts/local/sweeps.py`,
+        kind: "code",
+      },
+      {
+        label: "Welch 1947 — the generalization of Student's problem",
+        url: "https://doi.org/10.1093/biomet/34.1-2.28",
+        kind: "paper",
+      },
+    ],
+  },
+  {
+    id: "eval:engines",
+    title: "Engines side by side",
+    purpose:
+      "The latest evaluation of each engine for one set of tables and one row count, per metric family; an evaluation that is a run of a seed sweep stands for its sweep. Engine names come from the registry.",
+    links: [catalogueLink],
+  },
+  {
     id: "eval:heatmap",
     title: "Column × metric heatmap",
     purpose:

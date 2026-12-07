@@ -10,6 +10,7 @@ import {
   ArrowDown,
   ArrowUp,
   Bookmark,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   GitCompareArrows,
@@ -20,6 +21,7 @@ import {
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 
 import type { EvaluationSummary, Facets } from "@contracts/api";
+import type { SweepReading } from "@synthetic-platform/stats/sweeps";
 
 import { Callout } from "@/components/Callout";
 import { ChartFrame } from "@/components/ChartFrame";
@@ -34,7 +36,7 @@ import { Combobox } from "@/components/ui/combobox";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableContainer, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { toast } from "@/components/ui/toast";
-import { useEvaluations, useFacets } from "@/lib/api";
+import { useEvaluations, useFacets, useSweeps } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { formatCompact, formatCount, formatDateTime, MISSING } from "@/lib/format";
 import { isStale, latestEvent } from "@/lib/runState";
@@ -55,6 +57,16 @@ import {
 } from "./lib/filters";
 import { fmtScore, fmtSig, shortModel } from "./lib/format";
 import { dataflowJobUrl, projectOf, shortVersion } from "./lib/record";
+import {
+  fmtSpread,
+  foldSweeps,
+  seedRange,
+  sweepLabel,
+  sweepSummary,
+  SWEEP_READINGS,
+  versionLabel,
+  type ListEntry,
+} from "./lib/sweeps";
 import { useChartTokens } from "./lib/tokens";
 import type { EvaluationListSearch } from "./route";
 import { RelatedKnobsProvider } from "./components/RelatedKnobs";
@@ -358,18 +370,294 @@ export function MetricsCell({ e }: { e: EvaluationSummary }) {
   );
 }
 
+/** The sweep's mean of a score, with its seed-to-seed standard deviation. */
+function MeanCell({ reading, label }: { reading: SweepReading | undefined; label: string }) {
+  if (!reading) return <ScoreCell score={null} label={label} />;
+  return (
+    <span
+      className="inline-flex flex-col items-end"
+      title={`${label}: mean of ${reading.n} seed${reading.n === 1 ? "" : "s"}${reading.sd === null ? "" : `, seed-to-seed standard deviation ${fmtSpread(reading.sd)}`}`}
+    >
+      <ScoreCell score={reading.mean} label={`${label} mean`} />
+      <span className="font-mono text-[10px] text-text-3 tabular-nums">
+        {reading.sd === null ? `n = ${reading.n}` : `± ${fmtSpread(reading.sd)}`}
+      </span>
+    </span>
+  );
+}
+
+const SCORE_READINGS = SWEEP_READINGS.filter((r) => r.kind === "score");
+
+/**
+ * A sweep's row: one line for every run that differs only in its seed, with each headline reading's mean and
+ * seed-to-seed standard deviation over ALL its runs; expanded, the runs on this page under it.
+ */
+function SweepRows({
+  entry,
+  picked,
+  onPick,
+  sweepPicked,
+  onPickSweep,
+  expanded,
+  onToggle,
+}: {
+  entry: Extract<ListEntry, { kind: "sweep" }>;
+  picked: Set<string>;
+  onPick: (id: string) => void;
+  sweepPicked: boolean;
+  onPickSweep: (id: string) => void;
+  expanded: boolean;
+  onToggle: (id: string) => void;
+}) {
+  const { sweep, members } = entry;
+  const summary = sweepSummary(sweep);
+  const first = members[0]!;
+  const label = sweepLabel(sweep);
+  const dates = sweep.runs.map((r) => r.evaluated_at).sort();
+  const elsewhere = sweep.runs.filter((r) => !members.some((m) => m.evaluation_id === r.evaluation_id));
+  const fail = summary.metrics_fail;
+  return (
+    <>
+      <TableRow
+        data-sweep={sweep.sweep_id}
+        data-state={sweepPicked ? "selected" : undefined}
+        className="bg-surface-2/60"
+      >
+        <TableCell className="sticky left-0 z-[1] w-10 bg-surface-2">
+          <input
+            type="checkbox"
+            checked={sweepPicked}
+            onChange={() => onPickSweep(sweep.sweep_id)}
+            aria-label={`Pick the sweep ${label} for compare`}
+            className="size-4 cursor-pointer accent-accent"
+          />
+        </TableCell>
+        <th scope="row" className="sticky left-10 z-[1] bg-surface-2 px-3 py-2 text-left font-normal">
+          <button
+            type="button"
+            onClick={() => onToggle(sweep.sweep_id)}
+            aria-expanded={expanded}
+            aria-label={`Sweep of ${sweep.runs.length} seeds: ${label}. ${expanded ? "Hide" : "Show"} its runs`}
+            className="inline-flex cursor-pointer items-center gap-1 text-sm whitespace-nowrap text-link hover:underline"
+          >
+            {expanded ? (
+              <ChevronDown aria-hidden="true" className="size-4" />
+            ) : (
+              <ChevronRight aria-hidden="true" className="size-4" />
+            )}
+            Sweep · {sweep.runs.length} seeds
+            <InfoHint concept="eval:sweep" />
+          </button>
+          <span className="block text-[11px] text-text-3">
+            {members.length} of {sweep.runs.length} runs on this page
+          </span>
+        </th>
+        <TableCell className="text-xs whitespace-nowrap text-text-2">
+          {formatDateTime(dates[0])} – {formatDateTime(dates.at(-1))}
+        </TableCell>
+        <TableCell className="text-xs whitespace-nowrap text-text-2">{sweep.runs.length} runs</TableCell>
+        {SCORE_READINGS.map((r) => (
+          <TableCell key={r.key} className="text-right">
+            <MeanCell reading={summary[r.key]} label={r.label.toLowerCase()} />
+          </TableCell>
+        ))}
+        <TableCell className="text-xs whitespace-nowrap text-text-2">
+          {fail ? `${fmtSig(fail.mean)} fail${fail.sd === null ? "" : ` ± ${fmtSpread(fail.sd)}`} per run` : MISSING}
+        </TableCell>
+        <TableCell className="text-xs whitespace-nowrap">
+          {sweep.engine ?? MISSING} · <span className="text-text-2">{shortModel(first.llm_model_uri)}</span>
+        </TableCell>
+        <TableCell className="text-xs whitespace-nowrap text-text-2">
+          {first.embedder_id ?? MISSING} · {first.retrieval_method ?? MISSING}
+        </TableCell>
+        <TableCell className="text-right text-xs tabular-nums">{fmtSig(first.similarity)}</TableCell>
+        <TableCell className="text-xs whitespace-nowrap">{seedRange(sweep)}</TableCell>
+        <TableCell className="text-right text-xs tabular-nums">{formatCompact(first.reference_rows_limit)}</TableCell>
+        <TableCell className="text-right text-xs tabular-nums">{formatCompact(sweep.num_rows_requested)}</TableCell>
+        <TableCell className="text-xs">{first.source_stats_tier ?? MISSING}</TableCell>
+        <TableCell className="text-xs">{first.env ?? MISSING}</TableCell>
+        <TableCell className="text-xs whitespace-nowrap">
+          <span className="font-mono" title={sweep.generator_version ?? undefined}>
+            {versionLabel(sweep.generator_version)}
+          </span>
+          <span className="text-text-3"> · one config digest per seed</span>
+        </TableCell>
+        <TableCell className="text-xs whitespace-nowrap text-text-2">
+          {first.trigger ?? MISSING} · {first.runner?.replace("Runner", "") ?? MISSING} · {first.mode ?? MISSING}
+        </TableCell>
+        <TableCell className="max-w-[14rem] truncate font-mono text-[11px] text-text-2" title={sweep.tables.join(", ")}>
+          {sweep.tables.join(", ")}
+        </TableCell>
+        <TableCell className="font-mono text-[11px] whitespace-nowrap text-text-2">
+          {first.catalogue_version} · {first.evaluator_version}
+        </TableCell>
+      </TableRow>
+      {expanded
+        ? members.map((e) => <EvaluationRow key={e.evaluation_id} e={e} picked={picked} onPick={onPick} nested />)
+        : null}
+      {expanded && elsewhere.length ? (
+        <TableRow data-sweep-elsewhere="">
+          <TableCell />
+          <TableCell colSpan={21} className="pl-8 text-xs text-text-3">
+            On another page or filtered out:{" "}
+            {elsewhere.map((r, i) => (
+              <span key={r.evaluation_id}>
+                {i ? ", " : ""}
+                <Link
+                  to="/evaluation/$evaluationId"
+                  params={{ evaluationId: r.evaluation_id }}
+                  className="font-mono text-link underline-offset-2 hover:underline"
+                >
+                  {r.evaluation_id}
+                </Link>{" "}
+                (seed {r.seed})
+              </span>
+            ))}
+            . The means above read every run of the sweep.
+          </TableCell>
+        </TableRow>
+      ) : null}
+    </>
+  );
+}
+
+/** One evaluation's row; `nested` when it is shown under its sweep's row. */
+function EvaluationRow({
+  e,
+  picked,
+  onPick,
+  nested = false,
+}: {
+  e: EvaluationSummary;
+  picked: Set<string>;
+  onPick: (id: string) => void;
+  nested?: boolean;
+}) {
+  const isPicked = picked.has(e.evaluation_id);
+  return (
+    <TableRow
+      data-state={isPicked ? "selected" : undefined}
+      data-evaluation={e.evaluation_id}
+      data-sweep-member={nested ? "" : undefined}
+    >
+      <TableCell className="sticky left-0 z-[1] w-10 bg-surface-1">
+        <input
+          type="checkbox"
+          checked={isPicked}
+          onChange={() => onPick(e.evaluation_id)}
+          aria-label={`Pick ${e.evaluation_id} for compare`}
+          className="size-4 cursor-pointer accent-accent"
+        />
+      </TableCell>
+      <th
+        scope="row"
+        className={cn("sticky left-10 z-[1] bg-surface-1 px-3 py-2 text-left font-normal", nested && "pl-8")}
+      >
+        <Link
+          to="/evaluation/$evaluationId"
+          params={{ evaluationId: e.evaluation_id }}
+          className="font-mono text-sm whitespace-nowrap text-link hover:underline"
+        >
+          {e.evaluation_id}
+        </Link>
+      </th>
+      <TableCell className="text-xs whitespace-nowrap text-text-2">{formatDateTime(e.evaluated_at)}</TableCell>
+      <TableCell>
+        <RunStatusPill row={e} size="sm" />
+      </TableCell>
+      <TableCell className="text-right">
+        <ScoreCell score={e.overall_score} label="overall" />
+      </TableCell>
+      <TableCell className="text-right">
+        <ScoreCell score={e.fidelity_score} label="fidelity" />
+      </TableCell>
+      <TableCell className="text-right">
+        <ScoreCell score={e.privacy_score} label="privacy" />
+      </TableCell>
+      <TableCell className="text-right">
+        <ScoreCell score={e.integrity_score} label="integrity" />
+      </TableCell>
+      <TableCell className="text-right">
+        <ScoreCell score={e.diversity_score} label="diversity" />
+      </TableCell>
+      <TableCell>
+        <MetricsCell e={e} />
+      </TableCell>
+      <TableCell className="text-xs whitespace-nowrap">
+        {e.engine ?? MISSING} · <span className="text-text-2">{shortModel(e.llm_model_uri)}</span>
+      </TableCell>
+      <TableCell className="text-xs whitespace-nowrap text-text-2">
+        {e.embedder_id ?? MISSING} · {e.retrieval_method ?? MISSING}
+      </TableCell>
+      <TableCell className="text-right text-xs tabular-nums">{fmtSig(e.similarity)}</TableCell>
+      <TableCell className="text-xs">{e.seed ?? MISSING}</TableCell>
+      <TableCell className="text-right text-xs tabular-nums">{formatCompact(e.reference_rows_limit)}</TableCell>
+      <TableCell className="text-right text-xs tabular-nums">{formatCompact(e.num_rows_requested)}</TableCell>
+      <TableCell className="text-xs">{e.source_stats_tier ?? MISSING}</TableCell>
+      <TableCell className="text-xs">{e.env ?? MISSING}</TableCell>
+      <TableCell className="text-xs whitespace-nowrap">
+        <span className="font-mono" title={e.generator_version ?? undefined}>
+          {shortVersion(e.generator_version)}
+        </span>
+        {" · "}
+        {e.generation_job_id && !e.generation_region ? (
+          // A `--run_id` evaluation records no region (ADR 0045); the run view reads the record's.
+          <span className="font-mono text-text-2">{e.generation_job_id}</span>
+        ) : e.generation_job_id ? (
+          <a
+            className="font-mono text-text-2 underline-offset-2 hover:underline"
+            href={dataflowJobUrl(e.generation_job_id, e.generation_region, projectOf(e.tables[0]?.landing_table))}
+            target="_blank"
+            rel="noreferrer"
+            title="Open the generation job in the Dataflow console"
+          >
+            {e.generation_job_id}
+          </a>
+        ) : (
+          MISSING
+        )}
+        {e.generator_config_digest ? (
+          <Badge variant="outline" className="ml-1 font-mono" title="Same digest, same generator config">
+            {e.generator_config_digest}
+          </Badge>
+        ) : null}
+      </TableCell>
+      <TableCell className="text-xs whitespace-nowrap text-text-2">
+        {e.trigger ?? MISSING} · {e.runner?.replace("Runner", "") ?? MISSING} · {e.mode ?? MISSING}
+      </TableCell>
+      <TableCell
+        className="max-w-[14rem] truncate font-mono text-[11px] text-text-2"
+        title={e.tables.map((t) => t.name).join(", ")}
+      >
+        {e.tables.map((t) => t.name).join(", ")}
+      </TableCell>
+      <TableCell className="font-mono text-[11px] whitespace-nowrap text-text-2">
+        {e.catalogue_version} · {e.evaluator_version}
+      </TableCell>
+    </TableRow>
+  );
+}
+
 function EvaluationsTable({
-  items,
+  entries,
   search,
   picked,
   onPick,
   onSort,
+  pickedSweeps,
+  onPickSweep,
+  expanded,
+  onToggle,
 }: {
-  items: EvaluationSummary[];
+  entries: ListEntry[];
   search: EvaluationListSearch;
   picked: Set<string>;
   onPick: (id: string) => void;
   onSort: (sort: NonNullable<EvaluationListSearch["sort"]>) => void;
+  pickedSweeps: Set<string>;
+  onPickSweep: (id: string) => void;
+  expanded: Set<string>;
+  onToggle: (id: string) => void;
 }) {
   return (
     <TableContainer aria-label="Evaluations" className="max-h-[75vh]">
@@ -409,133 +697,129 @@ function EvaluationsTable({
           </TableRow>
         </TableHeader>
         <TableBody>
-          {items.map((e) => {
-            const isPicked = picked.has(e.evaluation_id);
-            return (
-              <TableRow
-                key={e.evaluation_id}
-                data-state={isPicked ? "selected" : undefined}
-                data-evaluation={e.evaluation_id}
-              >
-                <TableCell className="sticky left-0 z-[1] w-10 bg-surface-1">
-                  <input
-                    type="checkbox"
-                    checked={isPicked}
-                    onChange={() => onPick(e.evaluation_id)}
-                    aria-label={`Pick ${e.evaluation_id} for compare`}
-                    className="size-4 cursor-pointer accent-accent"
-                  />
-                </TableCell>
-                <th scope="row" className="sticky left-10 z-[1] bg-surface-1 px-3 py-2 text-left font-normal">
-                  <Link
-                    to="/evaluation/$evaluationId"
-                    params={{ evaluationId: e.evaluation_id }}
-                    className="font-mono text-sm whitespace-nowrap text-link hover:underline"
-                  >
-                    {e.evaluation_id}
-                  </Link>
-                </th>
-                <TableCell className="text-xs whitespace-nowrap text-text-2">
-                  {formatDateTime(e.evaluated_at)}
-                </TableCell>
-                <TableCell>
-                  <RunStatusPill row={e} size="sm" />
-                </TableCell>
-                <TableCell className="text-right">
-                  <ScoreCell score={e.overall_score} label="overall" />
-                </TableCell>
-                <TableCell className="text-right">
-                  <ScoreCell score={e.fidelity_score} label="fidelity" />
-                </TableCell>
-                <TableCell className="text-right">
-                  <ScoreCell score={e.privacy_score} label="privacy" />
-                </TableCell>
-                <TableCell className="text-right">
-                  <ScoreCell score={e.integrity_score} label="integrity" />
-                </TableCell>
-                <TableCell className="text-right">
-                  <ScoreCell score={e.diversity_score} label="diversity" />
-                </TableCell>
-                <TableCell>
-                  <MetricsCell e={e} />
-                </TableCell>
-                <TableCell className="text-xs whitespace-nowrap">
-                  {e.engine ?? MISSING} · <span className="text-text-2">{shortModel(e.llm_model_uri)}</span>
-                </TableCell>
-                <TableCell className="text-xs whitespace-nowrap text-text-2">
-                  {e.embedder_id ?? MISSING} · {e.retrieval_method ?? MISSING}
-                </TableCell>
-                <TableCell className="text-right text-xs tabular-nums">{fmtSig(e.similarity)}</TableCell>
-                <TableCell className="text-xs">{e.seed ?? MISSING}</TableCell>
-                <TableCell className="text-right text-xs tabular-nums">
-                  {formatCompact(e.reference_rows_limit)}
-                </TableCell>
-                <TableCell className="text-right text-xs tabular-nums">{formatCompact(e.num_rows_requested)}</TableCell>
-                <TableCell className="text-xs">{e.source_stats_tier ?? MISSING}</TableCell>
-                <TableCell className="text-xs">{e.env ?? MISSING}</TableCell>
-                <TableCell className="text-xs whitespace-nowrap">
-                  <span className="font-mono" title={e.generator_version ?? undefined}>
-                    {shortVersion(e.generator_version)}
-                  </span>
-                  {" · "}
-                  {e.generation_job_id && !e.generation_region ? (
-                    // A `--run_id` evaluation records no region (ADR 0045); the run view reads the record's.
-                    <span className="font-mono text-text-2">{e.generation_job_id}</span>
-                  ) : e.generation_job_id ? (
-                    <a
-                      className="font-mono text-text-2 underline-offset-2 hover:underline"
-                      href={dataflowJobUrl(
-                        e.generation_job_id,
-                        e.generation_region,
-                        projectOf(e.tables[0]?.landing_table),
-                      )}
-                      target="_blank"
-                      rel="noreferrer"
-                      title="Open the generation job in the Dataflow console"
-                    >
-                      {e.generation_job_id}
-                    </a>
-                  ) : (
-                    MISSING
-                  )}
-                  {e.generator_config_digest ? (
-                    <Badge variant="outline" className="ml-1 font-mono" title="Same digest, same generator config">
-                      {e.generator_config_digest}
-                    </Badge>
-                  ) : null}
-                </TableCell>
-                <TableCell className="text-xs whitespace-nowrap text-text-2">
-                  {e.trigger ?? MISSING} · {e.runner?.replace("Runner", "") ?? MISSING} · {e.mode ?? MISSING}
-                </TableCell>
-                <TableCell
-                  className="max-w-[14rem] truncate font-mono text-[11px] text-text-2"
-                  title={e.tables.map((t) => t.name).join(", ")}
-                >
-                  {e.tables.map((t) => t.name).join(", ")}
-                </TableCell>
-                <TableCell className="font-mono text-[11px] whitespace-nowrap text-text-2">
-                  {e.catalogue_version} · {e.evaluator_version}
-                </TableCell>
-              </TableRow>
-            );
-          })}
+          {entries.map((entry) =>
+            entry.kind === "run" ? (
+              <EvaluationRow key={entry.e.evaluation_id} e={entry.e} picked={picked} onPick={onPick} />
+            ) : (
+              <SweepRows
+                key={entry.sweep.sweep_id}
+                entry={entry}
+                picked={picked}
+                onPick={onPick}
+                sweepPicked={pickedSweeps.has(entry.sweep.sweep_id)}
+                onPickSweep={onPickSweep}
+                expanded={expanded.has(entry.sweep.sweep_id)}
+                onToggle={onToggle}
+              />
+            ),
+          )}
         </TableBody>
       </Table>
     </TableContainer>
   );
 }
 
-function EvaluationCards({
-  items,
+/** A sweep as a card (narrow screens): its means, and its runs on this page behind a disclosure. */
+function SweepCard({
+  entry,
   picked,
   onPick,
+  sweepPicked,
+  onPickSweep,
 }: {
-  items: EvaluationSummary[];
+  entry: Extract<ListEntry, { kind: "sweep" }>;
   picked: Set<string>;
   onPick: (id: string) => void;
+  sweepPicked: boolean;
+  onPickSweep: (id: string) => void;
 }) {
+  const { sweep, members } = entry;
+  const summary = sweepSummary(sweep);
+  const label = sweepLabel(sweep);
+  return (
+    <li data-sweep={sweep.sweep_id} className="grid gap-2 rounded-lg border border-border-strong bg-surface-2 p-3">
+      <div className="flex items-center gap-2">
+        <input
+          type="checkbox"
+          checked={sweepPicked}
+          onChange={() => onPickSweep(sweep.sweep_id)}
+          aria-label={`Pick the sweep ${label} for compare`}
+          className="size-5 cursor-pointer accent-accent"
+        />
+        <span className="text-sm font-semibold text-text-1">Sweep · {sweep.runs.length} seeds</span>
+        <InfoHint concept="eval:sweep" />
+      </div>
+      <p className="text-xs break-words text-text-2">{label}</p>
+      <dl className="grid grid-cols-5 gap-1 text-center">
+        {SCORE_READINGS.map((r) => (
+          <div key={r.key} className="grid">
+            <dt className="text-[10px] text-text-3">{r.label.slice(0, 5)}</dt>
+            <dd className="text-sm">
+              <MeanCell reading={summary[r.key]} label={r.label.toLowerCase()} />
+            </dd>
+          </div>
+        ))}
+      </dl>
+      <details>
+        <summary className="cursor-pointer text-xs text-link">
+          Its runs ({members.length} of {sweep.runs.length} on this page)
+        </summary>
+        <ul className="mt-2 grid gap-1 text-xs">
+          {members.map((e) => (
+            <li key={e.evaluation_id} data-evaluation={e.evaluation_id} className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={picked.has(e.evaluation_id)}
+                onChange={() => onPick(e.evaluation_id)}
+                aria-label={`Pick ${e.evaluation_id} for compare`}
+                className="size-5 cursor-pointer accent-accent"
+              />
+              <Link
+                to="/evaluation/$evaluationId"
+                params={{ evaluationId: e.evaluation_id }}
+                className="font-mono text-link"
+              >
+                {e.evaluation_id}
+              </Link>
+              <span className="text-text-2">seed {e.seed}</span>
+              <span className="ml-auto">
+                <ScoreCell score={e.overall_score} label="overall" />
+              </span>
+            </li>
+          ))}
+        </ul>
+      </details>
+    </li>
+  );
+}
+
+function EvaluationCards({
+  entries,
+  picked,
+  onPick,
+  pickedSweeps,
+  onPickSweep,
+}: {
+  entries: ListEntry[];
+  picked: Set<string>;
+  onPick: (id: string) => void;
+  pickedSweeps: Set<string>;
+  onPickSweep: (id: string) => void;
+}) {
+  const sweeps = entries.filter((x): x is Extract<ListEntry, { kind: "sweep" }> => x.kind === "sweep");
+  const items = entries.flatMap((x) => (x.kind === "run" ? [x.e] : []));
   return (
     <ul className="grid gap-3" aria-label="Evaluations">
+      {sweeps.map((entry) => (
+        <SweepCard
+          key={entry.sweep.sweep_id}
+          entry={entry}
+          picked={picked}
+          onPick={onPick}
+          sweepPicked={pickedSweeps.has(entry.sweep.sweep_id)}
+          onPickSweep={onPickSweep}
+        />
+      ))}
       {items.map((e) => (
         <li
           key={e.evaluation_id}
@@ -722,6 +1006,9 @@ function ListPageContent() {
   const facets = useFacets();
   const filter = useMemo(() => toFilter(search), [search]);
   const list = useEvaluations(filter);
+  // Seed sweeps fold into one row; without them (a failed request) every run reads as its own row, as before.
+  const sweepsQuery = useSweeps();
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
   const [moreOpen, setMoreOpen] = useState(() =>
     FACETS.some((f) => !f.primary && (search[f.key] as unknown[] | undefined)?.length),
   );
@@ -742,6 +1029,18 @@ function ListPageContent() {
     const next = picked.has(id) ? [...picked].filter((p) => p !== id) : [...picked, id].slice(-12);
     setSearch({ pick: next.length ? next : undefined }, { keepPage: true });
   };
+  const pickedSweeps = useMemo(() => new Set(search.psweep ?? []), [search.psweep]);
+  const onPickSweep = (id: string) => {
+    const next = pickedSweeps.has(id) ? [...pickedSweeps].filter((p) => p !== id) : [...pickedSweeps, id].slice(-2);
+    setSearch({ psweep: next.length ? next : undefined }, { keepPage: true });
+  };
+  const onToggle = (id: string) =>
+    setExpanded((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
   const onSort = (sort: NonNullable<EvaluationListSearch["sort"]>) => {
     const same = (search.sort ?? "evaluated_at") === sort;
     setSearch({ sort, order: same ? ((search.order ?? "desc") === "desc" ? "asc" : "desc") : "desc" });
@@ -752,7 +1051,12 @@ function ListPageContent() {
   const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
   const chips = activeChips(search, facets.data?.data);
   const latest = facets.data?.data.latest;
-  const items = page?.items ?? [];
+  const items = useMemo(() => page?.items ?? [], [page]);
+  const allSweeps = sweepsQuery.data?.data.sweeps;
+  const entries = useMemo(() => foldSweeps(items, allSweeps ?? []), [items, allSweeps]);
+  const sweepsOnPage = entries.filter((x) => x.kind === "sweep").length;
+  // Two picked sweeps compare by their seed-to-seed spread; every run of both goes side by side (≤ 12).
+  const sweepPair = [...pickedSweeps].flatMap((id) => (allSweeps ?? []).filter((x) => x.sweep_id === id));
   const failing = items.filter((e) => (e.metrics_fail ?? 0) > 0).length;
   const worstPrivacy = items.reduce<EvaluationSummary | null>(
     (acc, e) => (e.privacy_score !== null && (acc === null || e.privacy_score < (acc.privacy_score ?? 2)) ? e : acc),
@@ -767,19 +1071,34 @@ function ListPageContent() {
         concept="eval:evaluation"
         description="Every evaluation of a generation launch: status, scores per family, and the parameters behind them. Filter by any facet, pick runs to compare, open one to see why it scored what it did."
         actions={
-          <Button asChild={picked.size >= 2} variant="primary" disabled={picked.size < 2}>
-            {picked.size >= 2 ? (
-              <Link to="/evaluation/compare" search={{ ids: [...picked] }}>
+          sweepPair.length === 2 ? (
+            <Button asChild variant="primary">
+              <Link
+                to="/evaluation/compare"
+                search={{
+                  sweeps: sweepPair.map((x) => x.sweep_id),
+                  ids: sweepPair.flatMap((x) => x.runs.map((r) => r.evaluation_id)).slice(0, 12),
+                }}
+              >
                 <GitCompareArrows aria-hidden="true" />
-                Compare {picked.size}
+                Compare 2 sweeps
               </Link>
-            ) : (
-              <>
-                <GitCompareArrows aria-hidden="true" />
-                Pick 2+ to compare
-              </>
-            )}
-          </Button>
+            </Button>
+          ) : (
+            <Button asChild={picked.size >= 2} variant="primary" disabled={picked.size < 2}>
+              {picked.size >= 2 ? (
+                <Link to="/evaluation/compare" search={{ ids: [...picked] }}>
+                  <GitCompareArrows aria-hidden="true" />
+                  Compare {picked.size}
+                </Link>
+              ) : (
+                <>
+                  <GitCompareArrows aria-hidden="true" />
+                  Pick 2+ to compare
+                </>
+              )}
+            </Button>
+          )
         }
       />
 
@@ -934,6 +1253,12 @@ function ListPageContent() {
           <h2 id="list-title" className="text-lg font-semibold tracking-tight text-text-1">
             {page ? `${formatCount(total)} evaluation${total === 1 ? "" : "s"}` : "Loading evaluations…"}
           </h2>
+          {sweepsOnPage ? (
+            <span className="text-xs text-text-3">
+              {sweepsOnPage} seed sweep{sweepsOnPage === 1 ? "" : "s"} on this page, each one row (open it for its runs)
+              ·
+            </span>
+          ) : null}
           {picked.size ? (
             <span className="text-xs text-text-3">
               {picked.size} picked for compare ·{" "}
@@ -964,9 +1289,25 @@ function ListPageContent() {
         ) : items.length ? (
           <>
             {wide ? (
-              <EvaluationsTable items={items} search={search} picked={picked} onPick={onPick} onSort={onSort} />
+              <EvaluationsTable
+                entries={entries}
+                search={search}
+                picked={picked}
+                onPick={onPick}
+                onSort={onSort}
+                pickedSweeps={pickedSweeps}
+                onPickSweep={onPickSweep}
+                expanded={expanded}
+                onToggle={onToggle}
+              />
             ) : (
-              <EvaluationCards items={items} picked={picked} onPick={onPick} />
+              <EvaluationCards
+                entries={entries}
+                picked={picked}
+                onPick={onPick}
+                pickedSweeps={pickedSweeps}
+                onPickSweep={onPickSweep}
+              />
             )}
             <nav aria-label="Pages" className="flex items-center gap-2 text-sm text-text-2">
               <Button

@@ -86,7 +86,7 @@ const LAUNCHES: Launch[] = [
     quality: { corrKeep: 0.5, rowLeak: 0.003, exposureLeak: 0.002, nearLeak: 0.002 },
   },
   {
-    at: "2026-09-23T19:05:00",
+    at: "2026-09-21T07:05:00",
     seed: "derived",
     engine: "b1_rag",
     generatorVersion: MASTER,
