@@ -125,10 +125,10 @@
     {
       "name": "engine",
       "label": "Generation engine",
-      "helpText": "b1_rag (RAG over reference rows) or b2_library (CTGAN/SDV-family wrapper). Generation defaults to b1_rag when it is omitted.",
+      "helpText": "b1_rag (RAG over reference rows), b2_library (CTGAN/SDV-family wrapper) or b3_diffusion (a tabular diffusion model of whole rows; needs PyTorch in the image). Generation defaults to b1_rag when it is omitted.",
       "isOptional": true,
       "regexes": [
-        "^(b1_rag|b2_library)$"
+        "^(b1_rag|b2_library|b3_diffusion)$"
       ]
     },
     {

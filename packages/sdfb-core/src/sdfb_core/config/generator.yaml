@@ -259,10 +259,12 @@ sampling:
 # =========================================================================
 generation:
   # Engine — Which GenerationEngine runs, by its ENGINE_REGISTRY name: b1_rag
-  # (retrieval plus bounded LLM pools) or b2_library (the sdgx wrapper).
-  # [--engine · ADR 0006]
+  # (retrieval plus bounded LLM pools), b2_library (the sdgx wrapper) or
+  # b3_diffusion (a tabular diffusion model of whole rows). [--engine ·
+  # ADR 0006, 0052]
   # ↑ b2_library fits a library model once per worker and keeps more joint
-  # structure; numerics interpolate through 11 deciles. · ↓ b1_rag samples
+  # structure; numerics interpolate through 11 deciles. b3_diffusion fits its
+  # own row model and emits the values it decodes. · ↓ b1_rag samples
   # marginals from the whole sorted sample and seeds LLM pools by retrieval.
   engine: b1_rag
 
@@ -519,6 +521,63 @@ rag:
   # ↑ The embedder yields the GPU more often (safer next to vLLM). · ↓ More
   # CUDA embeds, and a real OOM risk when the card is already spoken for.
   embedder_min_free_vram: 536870912
+
+# =========================================================================
+# DIFFUSION — b3_diffusion's row model: size, fit, sampling
+# =========================================================================
+diffusion:
+  # Fit steps — Optimiser steps b3_diffusion fits its row model for, once per
+  # worker process. A small sample stops earlier, at 500 passes over its
+  # rows. [ADR 0052]
+  # ↑ A closer fit of how the columns of a row move together; setup time
+  # grows linearly. · ↓ A faster setup and a looser fit; dependence between
+  # columns weakens first.
+  fit_steps: 3000
+
+  # Fit wall-clock cap — Seconds of wall clock after which the fit stops,
+  # whatever fit_steps says. [ADR 0052]
+  # ↑ A slow worker gets to finish its steps. · ↓ Setup is bounded sooner; a
+  # fit the clock stops depends on the machine and is not reproducible.
+  fit_seconds_max: 600
+
+  # Rows per fit step — Reference rows drawn for each optimiser step of the
+  # fit. [ADR 0052]
+  # ↑ Smoother steps that each cost more; fewer of them fit in the same time.
+  # · ↓ Noisier, cheaper steps.
+  batch_rows: 1024
+
+  # Denoiser width — Units in each hidden layer of the denoiser. [ADR 0052]
+  # ↑ More capacity for wide tables, at a cost per step and per sampled row
+  # that grows with its square. · ↓ A faster, smaller model; it may not
+  # exceed what max_encoded_width needs.
+  hidden_width: 512
+
+  # Denoiser layers — Hidden layers of the denoiser. [ADR 0052]
+  # ↑ A deeper model; fit and sampling cost grow linearly. · ↓ A shallower,
+  # faster model.
+  layers: 3
+
+  # Sampling steps — DDIM steps each chunk of rows is denoised in, out of the
+  # 1,000 the model is fitted on. [ADR 0052]
+  # ↑ Samples closer to what the model learned; rows per second fall in
+  # proportion. · ↓ Faster sampling; too few steps overstate how closely
+  # columns follow each other.
+  sample_steps: 50
+
+  # Category slots — A category column takes one feature per value up to this
+  # many; above it the most frequent values keep a slot each and the rest
+  # share one. [ADR 0052]
+  # ↑ More values are modelled jointly with the other columns; the encoded
+  # row widens. · ↓ A narrower row; the values in the shared slot are drawn
+  # from their own frequencies.
+  max_categories: 32
+
+  # Encoded row cap — Features the encoded row may hold. Columns are taken in
+  # schema order until it is full; the generation plan names those left out,
+  # which are drawn independently. [ADR 0052]
+  # ↑ More columns inside the model; it may not exceed hidden_width. · ↓
+  # Fewer columns keep their dependence on the rest of the row.
+  max_encoded_width: 512
 
 # =========================================================================
 # GUARDRAILS — the gate and the landing write mode

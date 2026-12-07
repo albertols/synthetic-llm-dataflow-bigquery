@@ -368,7 +368,7 @@ export const validationRunsRowSchema = z.object({
   reference_table: z.string().nullable(),
   /** Destination table for valid synthetic rows. */
   landing_table: z.string().nullable(),
-  /** b1_rag | b2_library. */
+  /** b1_rag | b2_library | b3_diffusion. */
   engine: z.string().nullable(),
   /** gs:// URI of the LLM weights used. */
   model_uri: z.string().nullable(),
@@ -414,7 +414,7 @@ export const validationRunsRowSchema = z.object({
   launched_at: z.iso.datetime({ offset: true }).nullable(),
   /** ADR 0044 — rag.embedder_uri; empty means the HashingEmbedder. */
   embedder_uri: z.string().nullable(),
-  /** ADR 0044 — free_text.pool_seed_strategy for b1_rag; NULL for b2_library. */
+  /** ADR 0044 — free_text.pool_seed_strategy for b1_rag; NULL for b2_library and b3_diffusion. */
   retrieval_method: z.string().nullable(),
   /** ADR 0044 — generation.similarity. */
   similarity: z.number().nullable(),

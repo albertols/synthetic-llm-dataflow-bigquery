@@ -62,6 +62,14 @@ export type GeneratorKnobId =
   | "rag_top_k"
   | "bge_max_length"
   | "embedder_min_free_vram"
+  | "fit_steps"
+  | "fit_seconds_max"
+  | "batch_rows"
+  | "hidden_width"
+  | "layers"
+  | "sample_steps"
+  | "max_categories"
+  | "max_encoded_width"
   | "embedder_uri"
   | "build_rag_layer"
   | "env"
@@ -213,10 +221,10 @@ export const generatorGuides: Readonly<Record<GeneratorKnobId, GeneratedGuide>> 
     "tip": "Set it in a config file (--config_uri); a cache it shapes is rebuilt under the new value."
   },
   "engine": {
-    "purpose": "Which GenerationEngine runs, by its ENGINE_REGISTRY name: b1_rag (retrieval plus bounded LLM pools) or b2_library (the sdgx wrapper).",
-    "up": "b2_library fits a library model once per worker and keeps more joint structure; numerics interpolate through 11 deciles.",
+    "purpose": "Which GenerationEngine runs, by its ENGINE_REGISTRY name: b1_rag (retrieval plus bounded LLM pools), b2_library (the sdgx wrapper) or b3_diffusion (a tabular diffusion model of whole rows).",
+    "up": "b2_library fits a library model once per worker and keeps more joint structure; numerics interpolate through 11 deciles. b3_diffusion fits its own row model and emits the values it decodes.",
     "down": "b1_rag samples marginals from the whole sorted sample and seeds LLM pools by retrieval.",
-    "tip": "Both engines sit behind one interface, so the pipeline, validation and audit are identical; swap with the flag."
+    "tip": "The engines sit behind one interface, so the pipeline, validation and audit are identical; swap with the flag. b3_diffusion needs PyTorch on the workers (the embedding extra)."
   },
   "num_rows": {
     "purpose": "Rows to generate (M) for a root table. A driven child derives its count from its parent's landed keys times the measured fan-out (ADR 0036).",
@@ -372,7 +380,7 @@ export const generatorGuides: Readonly<Record<GeneratorKnobId, GeneratedGuide>> 
     "purpose": "A string column stays categorical, whatever its distinct count, when at most this share of the sample's rows hold a value seen once.",
     "up": "More long code lists are sampled from their observed values instead of grown from their shape.",
     "down": "Only lists that are nearly saturated in the sample qualify.",
-    "tip": "Change it in a config file (--config_uri); 0.01 keeps a list whose new values have all but stopped appearing. It does not reach a list the sample has not saturated. A launch logs closed_vocabulary for each column it keeps; a repeated identifier among them wants its key declared.",
+    "tip": "Change it in a config file (--config_uri); 0.01 keeps a list whose new values have all but stopped appearing. It does not reach a list the sample has not saturated. A launch logs closed_vocabulary for each column it keeps; a repeated identifier among them wants its key declared. b3_diffusion reads it too, and a list it keeps enters its model as a category, the rarest codes sharing one slot.",
     "formula": "\\hat{p}_{\\text{unseen}} = N_1 / n",
     "refs": [
       {
@@ -448,6 +456,62 @@ export const generatorGuides: Readonly<Record<GeneratorKnobId, GeneratedGuide>> 
     "up": "The embedder yields the GPU more often (safer next to vLLM).",
     "down": "More CUDA embeds, and a real OOM risk when the card is already spoken for.",
     "tip": "cuda.is_available() answers “does a GPU exist”, never “is there room”."
+  },
+  "fit_steps": {
+    "purpose": "Optimiser steps b3_diffusion fits its row model for, once per worker process. A small sample stops earlier, at 500 passes over its rows.",
+    "up": "A closer fit of how the columns of a row move together; setup time grows linearly.",
+    "down": "A faster setup and a looser fit; dependence between columns weakens first.",
+    "tip": "Set it in a config file (--config_uri). Read the b3_fit milestone for the loss and the seconds the fit took before changing it.",
+    "refs": [
+      {
+        "kind": "paper",
+        "label": "Kotelnikov, Baranchuk, Rubachev & Babenko 2023 — TabDDPM",
+        "url": "https://arxiv.org/abs/2209.15421"
+      }
+    ]
+  },
+  "fit_seconds_max": {
+    "purpose": "Seconds of wall clock after which the fit stops, whatever fit_steps says.",
+    "up": "A slow worker gets to finish its steps.",
+    "down": "Setup is bounded sooner; a fit the clock stops depends on the machine and is not reproducible.",
+    "tip": "A safety cap, not a dial. A b3_fit milestone with stopped=seconds says it was reached."
+  },
+  "batch_rows": {
+    "purpose": "Reference rows drawn for each optimiser step of the fit.",
+    "up": "Smoother steps that each cost more; fewer of them fit in the same time.",
+    "down": "Noisier, cheaper steps."
+  },
+  "hidden_width": {
+    "purpose": "Units in each hidden layer of the denoiser.",
+    "up": "More capacity for wide tables, at a cost per step and per sampled row that grows with its square.",
+    "down": "A faster, smaller model; it may not exceed what max_encoded_width needs."
+  },
+  "layers": {
+    "purpose": "Hidden layers of the denoiser.",
+    "up": "A deeper model; fit and sampling cost grow linearly.",
+    "down": "A shallower, faster model."
+  },
+  "sample_steps": {
+    "purpose": "DDIM steps each chunk of rows is denoised in, out of the 1,000 the model is fitted on.",
+    "up": "Samples closer to what the model learned; rows per second fall in proportion.",
+    "down": "Faster sampling; too few steps overstate how closely columns follow each other.",
+    "refs": [
+      {
+        "kind": "paper",
+        "label": "Song, Meng & Ermon 2021 — Denoising Diffusion Implicit Models",
+        "url": "https://arxiv.org/abs/2010.02502"
+      }
+    ]
+  },
+  "max_categories": {
+    "purpose": "A category column takes one feature per value up to this many; above it the most frequent values keep a slot each and the rest share one.",
+    "up": "More values are modelled jointly with the other columns; the encoded row widens.",
+    "down": "A narrower row; the values in the shared slot are drawn from their own frequencies."
+  },
+  "max_encoded_width": {
+    "purpose": "Features the encoded row may hold. Columns are taken in schema order until it is full; the generation plan names those left out, which are drawn independently.",
+    "up": "More columns inside the model; it may not exceed hidden_width.",
+    "down": "Fewer columns keep their dependence on the rest of the row."
   },
   "embedder_uri": {
     "purpose": "gs:// path of the B.1 RAG embedder's weights; empty uses the HashingEmbedder.",

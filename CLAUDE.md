@@ -4,7 +4,7 @@
 
 ## Mission
 
-Generate fictitious-but-realistic synthetic rows for a target BigQuery table, driven by its DDL plus a live reference sample. Pipeline runs on Apache Beam (Python SDK) on Google Cloud Dataflow with L4 GPU workers; LLM inference happens **inside** the DAG: the generation `DoFn`'s engine calls a `ModelClient` that owns a vLLM server on the worker — O(1) calls per run, so this is deliberately **not** `RunInference` with a `ModelHandler` (ADR 0014). Two engines coexist behind one interface: B.1 (RAG) and B.2 (library-wrapper).
+Generate fictitious-but-realistic synthetic rows for a target BigQuery table, driven by its DDL plus a live reference sample. Pipeline runs on Apache Beam (Python SDK) on Google Cloud Dataflow with L4 GPU workers; LLM inference happens **inside** the DAG: the generation `DoFn`'s engine calls a `ModelClient` that owns a vLLM server on the worker — O(1) calls per run, so this is deliberately **not** `RunInference` with a `ModelHandler` (ADR 0014). Three engines coexist behind one interface: B.1 (RAG, `b1_rag`), B.2 (library-wrapper, `b2_library`) and B.3 (tabular diffusion, `b3_diffusion`, ADR 0052: a row model fitted on the reference sample with PyTorch on the worker, no LLM for the columns it holds).
 
 ## Hard constraints — do not violate without explicit user confirmation
 
@@ -22,7 +22,7 @@ Locked rationale: [ADR 0001](docs/adr/0001-no-managed-gcp-services.md) (no manag
 - **Apple Silicon Mac, local stack** (ADR 0047; no GCP access needed): the pipeline end to end with a **real LLM** and **BigQuery/GCS emulators**. `client_type=vllm_local` is the production `VLLMModelClient` over a local vllm-metal server (installed outside the project's Python); `scripts/local/run_local.py` runs the unchanged launcher on `FnApiRunner`, single-table or relational (`--relationships`) on the public `thelook_ecommerce` tables, which are downloaded once into `data/` and never committed. Development only: it measures correctness, never L4/T4 throughput, and nothing in `packages/` may import `scripts/local/`. Setup: [`MAC_SETUP_FROM_SCRATCH.md`](MAC_SETUP_FROM_SCRATCH.md) §11; daily commands: [`docs/LOCAL_STACK.md`](docs/LOCAL_STACK.md).
 - **M4 Pro 24GB** (clones the repo, has GCP creds, runs Dataflow): GPU container builds, vLLM benchmarks, real Dataflow submissions, BigQuery reads, model fit timing for B.2.
 
-Mark M4-only tests with `@pytest.mark.gpu` or `@pytest.mark.gcp`. The default `pytest` run excludes them. Local-stack tests carry `@pytest.mark.local_llm` and/or `@pytest.mark.emulator`: they are **opt-in**, skipped unless `-m` names the marker, so the default command needs no change.
+Mark M4-only tests with `@pytest.mark.gpu` or `@pytest.mark.gcp`. The default `pytest` run excludes them. Local-stack tests carry `@pytest.mark.local_llm` and/or `@pytest.mark.emulator`: they are **opt-in**, skipped unless `-m` names the marker, so the default command needs no change. Tests that fit the `b3_diffusion` model carry `@pytest.mark.torch`, opt-in the same way: `uv sync --frozen --all-packages --group dev --extra embedding`, then `uv run pytest -m torch -q` (on macOS run them apart from the default selection: FAISS and PyTorch each bring an OpenMP runtime, and one process that loads both can abort).
 
 ## Verify workspace health
 
@@ -80,7 +80,9 @@ Full machine setup: [`docs/M4_SETUP.md`](docs/M4_SETUP.md).
 ## Package map
 
 ```
-packages/sdfb-core/    no Beam, no GCP, no torch. Pydantic, codegen, ABC, prompt templates.
+packages/sdfb-core/    no Beam, no GCP, no torch at import. Pydantic, codegen, ABC, prompt templates.
+                       `engines/b3_diffusion/` imports torch inside setup(), from the
+                       [embedding] extra below; without it the engine says what to install.
 packages/sdfb-beam/    imports sdfb-core; adds apache-beam[gcp], pandera, pandas.
                        Optional extras: [gpu] (vllm+torch), [embedding] (faiss+transformers),
                                         [library] (sdgx — B.2 candidate),
@@ -96,6 +98,7 @@ Import direction is **strict**: `sdfb-beam` depends on `sdfb-core`, never the ot
 ## Entry points
 
 - `packages/sdfb-core/src/sdfb_core/engines/base.py` — `GenerationEngine` ABC + `ModelClient` Protocol (the seam).
+- `packages/sdfb-core/src/sdfb_core/engines/b3_diffusion/` — the tabular diffusion engine (ADR 0052): `encoding.py` (rows to vectors and back, NumPy), `model.py` and `fit.py` (the denoiser, its seeded fit and the DDIM sampler; PyTorch, imported in `setup()`), `engine.py`; its settings are the `diffusion` section of `generator.yaml`.
 - `packages/sdfb-core/src/sdfb_core/config/` — GeneratorConfig (types) + catalogue (prose); `generator.yaml` there holds every default value (`config/generator.yaml` links to it; its comments are rendered from the catalogue, ADR 0043).
 - `packages/sdfb-core/src/sdfb_core/record.py` — the generation record (the `validation_runs` record columns and the config snapshot, ADR 0044); `sdfb_core/version.py` — `generator_version`.
 - `packages/sdfb-beam/src/sdfb_beam/pipeline.py` — `build_pipeline()` composer.
@@ -114,7 +117,7 @@ Import direction is **strict**: `sdfb-beam` depends on `sdfb-core`, never the ot
 ## What lives where in `.claude/`
 
 `.claude/skills/` — recipe cards for recurring tasks. Load on demand.
-- `engine-contract.md` — implementing the `GenerationEngine` ABC
+- `engine-contract.md` — implementing the `GenerationEngine` ABC (three engines: `b1_rag`, `b2_library`, `b3_diffusion`)
 - `beam-dofn.md` — writing/testing Beam DoFns (lifecycle, tagged outputs, side inputs, metrics)
 - `model-handler.md` — the `ModelClient` Protocol + the engine-owned vLLM server (why not `RunInference`)
 - `ddl-codegen.md` — Pydantic ↔ Pandera ↔ BQ DDL derivation
@@ -160,6 +163,7 @@ M1 is complete end to end, laptop and Dataflow. The work since has been relation
 - **How to validate a run after it lands** (duplication/memorization/schema defects traced to code + Dataflow observability) → [`.github/prompts/end_to_end_validation_report_generation.prompt.md`](.github/prompts/end_to_end_validation_report_generation.prompt.md).
 - **How good is what landed, for one evaluation or a fleet of them** (engine status per level and family on a fixed rubric, configuration quick wins, code-level candidates; a judge over the deterministic digest of `scripts/e2e/evaluation_digest.py`, `oss/` aliased for every table) → [`.github/prompts/end_to_end_evaluation_report_generation.prompt.md`](.github/prompts/end_to_end_evaluation_report_generation.prompt.md); on the code side, the `evaluation-interpreter` agent.
 - **Did PK/FK enforcement actually happen on a relational job** (registry-derived contract, launch milestones, read-only `bq` PK-duplicate / orphan / fan-out queries cross-checked against `validation_runs`) → [`.github/prompts/e2e_fk_pk_validator.prompt.md`](.github/prompts/e2e_fk_pk_validator.prompt.md).
+- **What `b3_diffusion` models, what stays outside its model, how it is fitted, seeded and sampled, and where its own values can meet a validator or a metric** → [ADR 0052](docs/adr/0052-b3-tabular-diffusion-engine.md) · the package's [`README.md`](packages/sdfb-core/src/sdfb_core/engines/b3_diffusion/README.md) · settings: the `diffusion` section of `generator.yaml`.
 - **What was decided and why** → [`docs/adr/`](docs/adr/) (durable ADRs).
 - **What changed in a release, and where to write it** (the `[Unreleased]` block the release Action promotes into the tag's GitHub Release) → [`CHANGELOG.md`](CHANGELOG.md).
 - **What's the current scope and what's deferred** → [`docs/ROADMAP.md`](docs/ROADMAP.md).

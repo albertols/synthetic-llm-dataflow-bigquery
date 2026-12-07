@@ -1248,7 +1248,9 @@ def _launch_arguments(sub: argparse.ArgumentParser) -> None:
       "--landing_dataset",
       help="default: the landing dataset of --source_dataset")
   sub.add_argument(
-      "--engine", default="b1_rag", choices=["b1_rag", "b2_library"])
+      "--engine",
+      default="b1_rag",
+      choices=["b1_rag", "b2_library", "b3_diffusion"])
   sub.add_argument("--num_rows", type=int, default=5_000)
   sub.add_argument(
       "--relationships",

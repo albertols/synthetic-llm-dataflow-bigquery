@@ -616,7 +616,7 @@ default_dag_params = {
         Param(
             default=DEFAULTS["engine"],
             type="string",
-            enum=["b1_rag", "b2_library"],
+            enum=["b1_rag", "b2_library", "b3_diffusion"],
             description="Generation engine.",
         ),
     "batch_size":

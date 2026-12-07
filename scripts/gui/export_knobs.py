@@ -158,6 +158,8 @@ CHANNELS = (
     ("free_text", "FREE TEXT",
      "The bounded LLM pool ladder for free-text columns."),
     ("rag", "RAG", "Row documents, value chunks, embedders and retrieval."),
+    ("diffusion", "DIFFUSION",
+     "The b3_diffusion row model: its size, its fit and its sampling."),
     ("guardrails", "GUARDRAILS",
      "Mode A gates: uniqueness, the DLQ and the BLOCKER ratio."),
     ("relational", "RELATIONAL",

@@ -17,6 +17,12 @@ type ProseField = "purpose" | "up" | "down";
  * these ids and fields; each reads as master's in the snapshot only while it equals the text here.
  */
 const REWRITTEN_PROSE: Record<string, Partial<Record<ProseField, string>>> = {
+  // ADR 0052: a third engine joins the engine knob's prose.
+  engine: {
+    purpose:
+      "Which GenerationEngine runs, by its ENGINE_REGISTRY name: b1_rag (retrieval plus bounded LLM pools), b2_library (the sdgx wrapper) or b3_diffusion (a tabular diffusion model of whole rows).",
+    up: "b2_library fits a library model once per worker and keeps more joint structure; numerics interpolate through 11 deciles. b3_diffusion fits its own row model and emits the values it decodes.",
+  },
   client_type: {
     purpose:
       "Which ModelClient generates: vllm (a server the worker owns), vllm_local (the same client over a local " +
@@ -65,6 +71,9 @@ const REWRITTEN_PROSE: Record<string, Partial<Record<ProseField, string>>> = {
  * Each reads as master's in the snapshot only while it equals the text here.
  */
 const REWRITTEN_TIPS: Record<string, string | undefined> = {
+  // ADR 0052: a third engine joins the engine knob's tip.
+  engine:
+    "The engines sit behind one interface, so the pipeline, validation and audit are identical; swap with the flag. b3_diffusion needs PyTorch on the workers (the embedding extra).",
   build_pool_layer: undefined,
   build_rag_layer: undefined,
   vllm_dtype: undefined,

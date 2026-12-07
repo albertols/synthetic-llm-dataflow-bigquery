@@ -9,6 +9,7 @@ export type ChannelId =
   | "generation"
   | "free_text"
   | "rag"
+  | "diffusion"
   | "guardrails"
   | "relational"
   | "serving"
@@ -55,6 +56,14 @@ export type KnobId =
   | "rag_top_k"
   | "bge_max_length"
   | "embedder_min_free_vram"
+  | "fit_steps"
+  | "fit_seconds_max"
+  | "batch_rows"
+  | "hidden_width"
+  | "layers"
+  | "sample_steps"
+  | "max_categories"
+  | "max_encoded_width"
   | "embedder_uri"
   | "build_rag_layer"
   | "env"
@@ -162,6 +171,11 @@ export const knobs: KnobsFile = {
       "id": "rag",
       "label": "RAG",
       "description": "Row documents, value chunks, embedders and retrieval."
+    },
+    {
+      "id": "diffusion",
+      "label": "DIFFUSION",
+      "description": "The b3_diffusion row model: its size, its fit and its sampling."
     },
     {
       "id": "guardrails",
@@ -366,7 +380,8 @@ export const knobs: KnobsFile = {
       "source": "packages/sdfb-core/src/sdfb_core/config/model.py:227",
       "source_token": "engine",
       "related_adrs": [
-        "0006"
+        "0006",
+        "0052"
       ],
       "docs": []
     },
@@ -1038,6 +1053,155 @@ export const knobs: KnobsFile = {
       "docs": []
     },
     {
+      "id": "fit_steps",
+      "channel": "diffusion",
+      "group": "Diffusion fit",
+      "label": "Fit steps",
+      "value": 3000,
+      "unit": "steps",
+      "settable_via": [
+        "config"
+      ],
+      "config_key": "diffusion.fit_steps",
+      "comment": "ADR 0052 — the fit runs once per worker process, in the engine's setup(): `fit_steps` optimiser steps of `batch_rows` reference rows each, stopped early at `fit_seconds_max` of wall clock. A fit the clock stops is not reproducible across machines; one the steps end is.",
+      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:368",
+      "source_token": "fit_steps",
+      "related_adrs": [
+        "0052"
+      ],
+      "docs": []
+    },
+    {
+      "id": "fit_seconds_max",
+      "channel": "diffusion",
+      "group": "Diffusion fit",
+      "label": "Fit wall-clock cap",
+      "value": 600,
+      "unit": "s",
+      "settable_via": [
+        "config"
+      ],
+      "config_key": "diffusion.fit_seconds_max",
+      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:369",
+      "source_token": "fit_seconds_max",
+      "related_adrs": [
+        "0052"
+      ],
+      "docs": []
+    },
+    {
+      "id": "batch_rows",
+      "channel": "diffusion",
+      "group": "Diffusion fit",
+      "label": "Rows per fit step",
+      "value": 1024,
+      "unit": "rows",
+      "settable_via": [
+        "config"
+      ],
+      "config_key": "diffusion.batch_rows",
+      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:370",
+      "source_token": "batch_rows",
+      "related_adrs": [
+        "0052"
+      ],
+      "docs": []
+    },
+    {
+      "id": "hidden_width",
+      "channel": "diffusion",
+      "group": "Diffusion model",
+      "label": "Denoiser width",
+      "value": 512,
+      "unit": "units",
+      "settable_via": [
+        "config"
+      ],
+      "config_key": "diffusion.hidden_width",
+      "comment": "The denoiser: `layers` hidden layers of `hidden_width` units.",
+      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:372",
+      "source_token": "hidden_width",
+      "related_adrs": [
+        "0052"
+      ],
+      "docs": []
+    },
+    {
+      "id": "layers",
+      "channel": "diffusion",
+      "group": "Diffusion model",
+      "label": "Denoiser layers",
+      "value": 3,
+      "unit": "layers",
+      "settable_via": [
+        "config"
+      ],
+      "config_key": "diffusion.layers",
+      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:373",
+      "source_token": "layers",
+      "related_adrs": [
+        "0052"
+      ],
+      "docs": []
+    },
+    {
+      "id": "sample_steps",
+      "channel": "diffusion",
+      "group": "Diffusion sampling",
+      "label": "Sampling steps",
+      "value": 50,
+      "unit": "steps",
+      "settable_via": [
+        "config"
+      ],
+      "config_key": "diffusion.sample_steps",
+      "comment": "DDIM steps per sampled chunk, out of the 1,000 the model is fitted on.",
+      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:375",
+      "source_token": "sample_steps",
+      "related_adrs": [
+        "0052"
+      ],
+      "docs": []
+    },
+    {
+      "id": "max_categories",
+      "channel": "diffusion",
+      "group": "Diffusion encoding",
+      "label": "Category slots",
+      "value": 32,
+      "unit": "values",
+      "settable_via": [
+        "config"
+      ],
+      "config_key": "diffusion.max_categories",
+      "comment": "A category column takes one feature per value up to this many; above it the rarest values share one slot.",
+      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:378",
+      "source_token": "max_categories",
+      "related_adrs": [
+        "0052"
+      ],
+      "docs": []
+    },
+    {
+      "id": "max_encoded_width",
+      "channel": "diffusion",
+      "group": "Diffusion encoding",
+      "label": "Encoded row cap",
+      "value": 512,
+      "unit": "features",
+      "settable_via": [
+        "config"
+      ],
+      "config_key": "diffusion.max_encoded_width",
+      "comment": "Columns are encoded in schema order until the row is this wide; the rest are drawn on their own. It may not exceed hidden_width: the denoiser predicts noise of the row's width through its hidden layers.",
+      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:382",
+      "source_token": "max_encoded_width",
+      "related_adrs": [
+        "0052"
+      ],
+      "docs": []
+    },
+    {
       "id": "embedder_uri",
       "channel": "rag",
       "group": "Embedders",
@@ -1100,7 +1264,7 @@ export const knobs: KnobsFile = {
       "cli_flag": "--env",
       "flex_param": "env",
       "help": "Environment tier selecting thresholds (dev|uat|prd)",
-      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:364",
+      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:398",
       "source_token": "env",
       "related_adrs": [],
       "docs": []
@@ -1128,7 +1292,7 @@ export const knobs: KnobsFile = {
         "streaming"
       ],
       "help": "exact = divert every duplicate to the DLQ behind ONE full-row shuffle barrier (default; PK/identity resolved from key-only groups, ADR 0034). exact_chained = the pre-ADR-0034 three-barrier chain (row digest -> PK -> identity), kept for A/B runs. streaming = land rows as they are generated and MEASURE the duplicate rate instead of removing it, so no GroupByKey barrier sits between generation and BigQuery. In streaming mode duplicate rows LAND — the run is still marked FAILED_BLOCKER, so re-run with --write_disposition=overwrite.",
-      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:365",
+      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:399",
       "source_token": "uniqueness_mode",
       "related_adrs": [
         "0034"
@@ -1158,7 +1322,7 @@ export const knobs: KnobsFile = {
         "streaming"
       ],
       "help": "Uniqueness mode for a DRIVEN child without identity columns (ADR 0036): its PK is unique by construction, so `streaming` measures duplicates without the landing-path barrier.",
-      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:366",
+      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:400",
       "source_token": "driven_uniqueness_mode",
       "related_adrs": [
         "0036"
@@ -1188,7 +1352,7 @@ export const knobs: KnobsFile = {
         "overwrite"
       ],
       "help": "Landing-table write mode. append = WRITE_APPEND (default, today's behavior); overwrite = WRITE_TRUNCATE (FILE_LOADS-compatible). DLQ, validation_runs and rag_chunks always append.",
-      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:367",
+      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:401",
       "source_token": "write_disposition",
       "related_adrs": [],
       "docs": []
@@ -1205,7 +1369,7 @@ export const knobs: KnobsFile = {
       ],
       "config_key": "guardrails.repeat_share_tolerance",
       "comment": "Absolute tolerance between the SOURCE key-repeat share and the one the landing table lands with (ADR 0038 §5).  The copy is faithful BY CONSTRUCTION — every parent key draws its child count from the same measured histogram — so the only spread is sampling: the per-key draw converges at O(1/sqrt(keys)) (well under half a point at the 52k keys of the 2026-09-12 launch), plus the derived row count's rounding and, on an orphan-heavy source, the fact that the child copies the MATCHED share's distribution rather than the whole source's. Five points is loose enough to survive all three and tight enough that a structural break is unmissable: a fan-out capped to one child lands ~0.00 and a doubled one ~0.75, both far outside.",
-      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:381",
+      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:415",
       "source_token": "repeat_share_tolerance",
       "related_adrs": [
         "0038"
@@ -1230,7 +1394,7 @@ export const knobs: KnobsFile = {
       "composer_param": "generate_fk_relationships",
       "flex_param": "generate_fk_relationships",
       "help": "true (default): declared relationships are honored — a launch expands to the table's whole FK component (parents first) and children sample landed parent keys; tables with no declared relationships behave exactly as false (zero friction). false: isolated generation — declared edges ignored LOUDLY, FK columns use marginals. ADR 0029.",
-      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:387",
+      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:421",
       "source_token": "generate_fk_relationships",
       "related_adrs": [
         "0029"
@@ -1256,7 +1420,7 @@ export const knobs: KnobsFile = {
       "composer_default": "{{SDFB_RELATIONSHIPS_URI}}",
       "flex_param": "relationships_uri",
       "help": "Where the relational models live (ADR 0032): a folder or a single YAML file, local or gs://. Default: the config/relationships folder packaged in the image. Point it at gs://... to change PK/FK without rebuilding — this is the ONLY source of relational truth; table descriptions are never read for it.",
-      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:388",
+      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:422",
       "source_token": "relationships_uri",
       "related_adrs": [
         "0032"
@@ -1287,7 +1451,7 @@ export const knobs: KnobsFile = {
         "sequential_jobs"
       ],
       "help": "How a multi-table plan executes (ADR 0030). single_job (default): every planned table in ONE Dataflow job — one worker fleet, one vLLM ignition, in-DAG FK key handoff. sequential_jobs: one job per table, parents first (fallback / debugging).",
-      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:389",
+      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:423",
       "source_token": "multi_table_mode",
       "related_adrs": [
         "0030"
@@ -1314,7 +1478,7 @@ export const knobs: KnobsFile = {
         "stop"
       ],
       "help": "What a MEASURED contradiction between the relationship model and the SOURCE does (ADR 0038). adjust (default) = drop the declared `pk:` the full-source fan-out proves is not a key, announce it in the MODEL ADJUSTED banner, emit the effective model as YAML, and carry on — the landing table then reproduces the source's key-repeat share, and that table's pk.duplicate stops counting toward the BLOCKER gate. stop = refuse the launch, exactly as before ADR 0038. Model SELF-contradictions (unknown columns, two `drives: true` edges, an ambiguous role) and the ADR 0035 capacity gate stop under BOTH settings.",
-      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:390",
+      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:424",
       "source_token": "on_model_conflict",
       "related_adrs": [
         "0035",
@@ -1338,7 +1502,7 @@ export const knobs: KnobsFile = {
       "cli_flag": "--fk_candidate_cap",
       "flex_param": "fk_candidate_cap",
       "help": "ADR 0037: Top-M candidates kept per SHARED value on a CONDITIONAL edge (an edge sharing columns with the driving edge — a diamond branch). A hot shared key never carries more than M parent candidates into a request; the engine wraps only when a key's fan-out outruns the list it was handed. Raising it widens the per-key choice and LOWERS keys_per_batch to keep a request under ~100k candidate values.",
-      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:391",
+      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:425",
       "source_token": "fk_candidate_cap",
       "related_adrs": [
         "0037"
@@ -1359,7 +1523,7 @@ export const knobs: KnobsFile = {
       ],
       "config_key": "relational.fk_key_sample_floor",
       "comment": "The ADR 0030 side-input cap: a child samples at most this many parent key tuples unless its PK needs more; `io/fk_pools` defaults to it too.",
-      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:397",
+      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:431",
       "source_token": "fk_key_sample_floor",
       "related_adrs": [
         "0030",
@@ -1379,7 +1543,7 @@ export const knobs: KnobsFile = {
       ],
       "config_key": "relational.fk_key_sample_ceiling",
       "comment": "Largest side input this sizing will ask for. 1M single-column string keys is ~40 MB pickled / ~130 MB live per SDK process; beyond it the scaling answer is the co-partitioned join (ADR 0031 escape hatch).",
-      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:401",
+      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:435",
       "source_token": "fk_key_sample_ceiling",
       "related_adrs": [
         "0031",
@@ -1399,7 +1563,7 @@ export const knobs: KnobsFile = {
       ],
       "config_key": "relational.fk_key_sample_margin",
       "comment": "Capacity / num_rows target: at 10x, expected duplicates are ~4.8%.",
-      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:403",
+      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:437",
       "source_token": "fk_key_sample_margin",
       "related_adrs": [
         "0035"
@@ -1418,7 +1582,7 @@ export const knobs: KnobsFile = {
       ],
       "config_key": "relational.max_conditional_values_per_request",
       "comment": "ADR 0037 §7 — a fan-out request carries `keys_per_batch * M` candidate tuples per conditional edge; `keys_per_batch` is lowered so the whole request stays under this many values, whatever the cap is set to.",
-      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:407",
+      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:441",
       "source_token": "max_conditional_values_per_request",
       "related_adrs": [
         "0037"
@@ -1448,7 +1612,7 @@ export const knobs: KnobsFile = {
         "vllm_local"
       ],
       "comment": "vllm_local (ADR 0047) is the Apple Silicon development client; the Flex template's own parameter check does not accept it.",
-      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:429",
+      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:463",
       "source_token": "client_type",
       "related_adrs": [
         "0014",
@@ -1480,7 +1644,7 @@ export const knobs: KnobsFile = {
       ],
       "help": "vLLM --dtype. Unset (the default) derives it from --gpu: t4 -> float16, l4 -> bfloat16; a value given here wins. auto = checkpoint dtype (bf16 for Gemma/Qwen). float16 is REQUIRED on T4 for fp16-safe bf16 checkpoints (Qwen); refused for gemma-family models (fp16 Gemma emits empty output)",
       "comment": "None = derived from gpu (DTYPE_OF_GPU); an explicit value wins.",
-      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:432",
+      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:466",
       "source_token": "vllm_dtype",
       "related_adrs": [
         "0014"
@@ -1505,7 +1669,7 @@ export const knobs: KnobsFile = {
       "composer_param": "vllm_max_model_len",
       "flex_param": "vllm_max_model_len",
       "help": "vLLM --max-model-len cap. Without it vLLM sizes the KV cache for the checkpoint's NATIVE context (Qwen3-2507: 262K → 36GiB KV, kills the T4 EngineCore at startup). 8192 fits every registry model/GPU pairing and dwarfs the synthesis prompts. Empty = no cap (native context).",
-      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:433",
+      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:467",
       "source_token": "vllm_max_model_len",
       "related_adrs": [],
       "docs": []
@@ -1533,7 +1697,7 @@ export const knobs: KnobsFile = {
         "fixed"
       ],
       "help": "auto (default) = a fleet sized by --initial_workers stays that size (THROUGHPUT_BASED with min = max = that size, so it also drains to 0 at the end), otherwise Dataflow's THROUGHPUT_BASED. fixed = same pin, and --initial_workers is required. throughput = always let Dataflow scale (the 2026-09-07/08 multi runs lost ~4 min per job to mid-job scale-downs between the parent and child stages, ADR 0034 D9).",
-      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:434",
+      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:468",
       "source_token": "autoscaling",
       "related_adrs": [
         "0034"
@@ -1558,7 +1722,7 @@ export const knobs: KnobsFile = {
       "composer_param": "initial_workers",
       "flex_param": "initial_workers",
       "help": "Initial Dataflow worker count (ADR 0034). Empty = Dataflow's own default: the 2026-08-29 R6 pair started on 2 workers and autoscaled to 4 only ~4 min into the first generate stage, so C_TABLE ran 8 min at a quarter of its steady-state rate. A scale run starts at its max_num_workers. Pinned from the launcher like disk_size_gb; an explicit Beam --num_workers on the launch wins.",
-      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:435",
+      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:469",
       "source_token": "initial_workers",
       "related_adrs": [
         "0034"
@@ -1589,7 +1753,7 @@ export const knobs: KnobsFile = {
       ],
       "help": "The workers' GPU profile (default l4). The Composer DAG picks the worker machine from it; the launcher derives --vllm_dtype from it when that is unset (ADR 0043).",
       "comment": "The launch's GPU, worker topology and launcher VM: the Composer DAG turns them into the Flex launch's machine, experiments and launcher machine type; the launcher derives vllm_dtype from gpu and records all three.",
-      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:440",
+      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:474",
       "source_token": "gpu",
       "related_adrs": [
         "0043"
@@ -1618,7 +1782,7 @@ export const knobs: KnobsFile = {
         "single"
       ],
       "help": "Worker SDK-container topology of a vLLM launch (default multi, ADR 0034). The Composer DAG turns it into the launch's experiments; a direct launch passes Beam's experiments itself, and this value is only recorded.",
-      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:441",
+      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:475",
       "source_token": "sdk_containers",
       "related_adrs": [
         "0034"
@@ -1643,7 +1807,7 @@ export const knobs: KnobsFile = {
       "composer_param": "launcher_machine_type",
       "flex_param": "launcher_machine_type",
       "help": "Machine type of the Flex Template launcher VM (default e2-standard-8). The Composer DAG launches with it; a direct launch only records it.",
-      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:442",
+      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:476",
       "source_token": "launcher_machine_type",
       "related_adrs": [],
       "docs": []
@@ -2159,7 +2323,7 @@ export const knobs: KnobsFile = {
       "composer_param": "identity_cols",
       "flex_param": "identity_cols",
       "help": "Comma-separated per-row-unique columns synthesized fresh each row (PK/UUID); never sampled from reference data",
-      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:392",
+      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:426",
       "source_token": "identity_cols",
       "related_adrs": [],
       "docs": []
@@ -2182,7 +2346,7 @@ export const knobs: KnobsFile = {
       "composer_param": "pk_cols",
       "flex_param": "pk_cols",
       "help": "Comma-separated declared primary-key columns; duplicate PK tuples divert to the DLQ (rule_id=pk.duplicate, BLOCKER). Empty disables.",
-      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:393",
+      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:427",
       "source_token": "pk_cols",
       "related_adrs": [],
       "docs": []
@@ -2205,7 +2369,7 @@ export const knobs: KnobsFile = {
       "composer_param": "fk_parent_landing",
       "flex_param": "fk_parent_landing",
       "help": "EXPERT OVERRIDE only (ADR 0029): parents are assumed landed in the --landing_table dataset and this derives automatically. Set it only when parents land in a DIFFERENT project.dataset.",
-      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:394",
+      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:428",
       "source_token": "fk_parent_landing",
       "related_adrs": [
         "0029"
@@ -2229,7 +2393,7 @@ export const knobs: KnobsFile = {
       "flex_param": "model_uri",
       "required": true,
       "help": "gs://<bucket>/synthetic/models/<family>/<model>/<version>/",
-      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:430",
+      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:464",
       "source_token": "model_uri",
       "related_adrs": [],
       "docs": []
@@ -2250,7 +2414,7 @@ export const knobs: KnobsFile = {
       "cli_flag": "--thresholds_uri",
       "flex_param": "thresholds_uri",
       "help": "gs:// or local path to thresholds.yml",
-      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:368",
+      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:402",
       "source_token": "thresholds_uri",
       "related_adrs": [],
       "docs": []
@@ -3965,7 +4129,7 @@ export const knobs: KnobsFile = {
     }
   ],
   "exported_from": {
-    "commit": "13238f08adef770348d8cbd00afd31e14d897d0c",
+    "commit": "10c78a69d098eab41916cb9848847f557b4368e4",
     "dirty": []
   }
 };
