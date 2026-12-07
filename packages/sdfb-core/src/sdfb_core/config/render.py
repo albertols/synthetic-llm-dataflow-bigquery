@@ -57,6 +57,7 @@ _SECTION_TITLES = {
     "generation": "GENERATION — what is generated, and how close to the source",
     "free_text": "FREE TEXT — pools, routing and expansion",
     "rag": "RAG — the embedder, the chunk store and the exemplar pick",
+    "great": "GREAT — b4_great, a language model that writes rows (local)",
     "guardrails": "GUARDRAILS — the gate and the landing write mode",
     "relational": "RELATIONAL — keys, edges and FK key samples",
     "serving": "SERVING — the model, vLLM and the worker fleet",

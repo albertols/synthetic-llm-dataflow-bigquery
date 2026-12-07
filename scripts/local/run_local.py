@@ -155,7 +155,11 @@ def parse_args(argv: list[str]) -> tuple[argparse.Namespace, list[str]]:
       help="a relationship model file: generates --table's whole connected "
       "component in one job, keys and foreign keys from the model")
   parser.add_argument(
-      "--engine", default="b1_rag", choices=["b1_rag", "b2_library"])
+      "--engine",
+      default="b1_rag",
+      choices=["b1_rag", "b2_library", "b4_great"],
+      help="b4_great (ADR 0053) is offered here only; it needs "
+      "great.base_model_uri in --config")
   parser.add_argument("--num_rows", type=int, default=50)
   parser.add_argument(
       "--pk_cols",

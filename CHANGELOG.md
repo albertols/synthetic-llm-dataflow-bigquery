@@ -9,6 +9,10 @@ Measured numbers behind these releases live in [`docs/releases/`](docs/releases/
 ## [Unreleased]
 
 ### 🚀 Added
+- **`b4_great`, a fourth engine: a fine-tuned language model writes whole rows (local loop only).** The GReaT method in this repository's own code, on `transformers` and `torch` from the `embedding` extra: no new dependency, and not the `be-great` package. Each reference row is written as a `column is value` sentence with its column order shuffled, a small causal language model is fine-tuned on those sentences once per worker process (capped in steps and in seconds), and sampled sentences are parsed back into typed values. A sentence that does not parse, repeats or misses a column, or holds a value out of type, domain or range is drawn again within a bound and never padded: what cannot be produced is not emitted, and `great_sampled` counts it. Keys, foreign-key tuples, a driven child's fan-out, free text, constants and nested columns stay with `b2_library`'s code, and so do the columns past `great.max_columns` or 0.8 of the model's context (`great_columns_fallback`). The base model is a local directory (`great.base_model_uri`), loaded offline as safetensors; a hub name is refused. It is the opt-in exception to ADR 0013, which stays in force for `b1_rag` and `b2_library`. Offered by `scripts/local/run_local.py` and `scripts/local/loop.py` only; the Dataflow path is designed and not built ([ADR 0053](docs/adr/0053-b4-language-model-row-writer.md), [engine README](packages/sdfb-core/src/sdfb_core/engines/b4_great/README.md)).
+- **A `great` section in the generator config**, eight catalogued keys read by `b4_great` only: `base_model_uri`, `fit_steps`, `fit_seconds_max`, `fit_batch_size`, `learning_rate`, `temperature` (1.0: it samples what the model learned; a feasibility spike measured 0.7 sharpening the marginals), `max_columns`, `sample_batch`. None shapes a persisted cache.
+- **`scripts/local/bootstrap_macos.sh --great_weights`** fetches the base model once into `models/distilgpt2/v1`, pinned to one revision and checked against its sha256, and installs the `embedding` extra; `config/generator.local.great.example.yaml` is the local config that uses it.
+- **An opt-in `torch` test marker** (`uv run pytest -m torch -q`) for the tests that fine-tune and sample: they use a small randomly initialised model written for the test's own rows, read no weights and download nothing.
 
 ### 🔧 Changed
 
@@ -16,6 +20,7 @@ Measured numbers behind these releases live in [`docs/releases/`](docs/releases/
 
 ### 🐛 Fixed
 
+- **Two tests no longer assume the checkout is this repository.** `test_ci_gates.py` skips its two checks of the real CI workflow when `.github/workflows/ci.yml` is absent, and the local stack's store check compares the stores only with the tables provisioned in their own datasets of `config/bq_schema/`, so a copy synced from here that keeps its own CI or its own landing-table schemas stays green. Tests only: nothing a launch runs changes.
 ### 🗑️ Removed
 
 ### 📗 Docs

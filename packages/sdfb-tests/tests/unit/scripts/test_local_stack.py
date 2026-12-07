@@ -574,7 +574,8 @@ def test_compose_pins_its_images_and_binds_loopback_only():
     "config/generator.local.example.yaml",
     "config/generator.local.fixtures.example.yaml",
     "config/generator.local.coupled.example.yaml",
-    "config/generator.local.independent.example.yaml"
+    "config/generator.local.independent.example.yaml",
+    "config/generator.local.great.example.yaml"
 ])
 def test_local_example_configs_pin_the_environment_not_the_run(name):
   """A key in the file wins over its flag, so a file must not pin what a
@@ -587,16 +588,20 @@ def test_local_example_configs_pin_the_environment_not_the_run(name):
   assert config.io.dlq_table.startswith("sdfb-local.")
   assert config.io.create_if_not_exists == "true"
   # Every store the file names is a table the seed step creates, and every
-  # table the seed step creates is a store the file names.
+  # table the seed step creates in a store dataset is a store the file names.
+  # Landing-table schemas kept beside them (a deployment's own target
+  # tables) live in other datasets and are not stores.
   seed = _load("seed_emulators")
-  provisioned = {
-      f"sdfb-local.{dataset}.{table}"
-      for dataset, table, _ in seed.provisioned_tables()
-  }
   named = {
       config.io.dlq_table, config.io.validation_runs_table,
       config.io.freetext_pools_table, config.io.source_stats_table,
       config.io.fk_fanout_stats_table, config.io.rag_chunks_table
+  }
+  store_datasets = {fqn.split(".")[1] for fqn in named}
+  provisioned = {
+      f"sdfb-local.{dataset}.{table}"
+      for dataset, table, _ in seed.provisioned_tables()
+      if dataset in store_datasets
   }
   assert named == provisioned
 
@@ -629,6 +634,44 @@ def test_the_coupled_config_is_the_local_one_plus_the_row_structure_keys():
       "min_value_count": 10
   }
   assert coupled["free_text"] == {"closed_vocabulary_unseen_mass": 0.01}
+
+
+def test_the_great_config_is_the_local_one_plus_the_base_model():
+  """ADR 0053: the one key b4_great cannot run without, a local directory
+    under models/ (gitignored), and the path the bootstrap fetches into."""
+
+  def values(name: str) -> dict:
+    return parse_config_text((_REPO / name).read_text(), source=name)
+
+  plain = values("config/generator.local.example.yaml")
+  great = values("config/generator.local.great.example.yaml")
+  assert great == {**plain, "great": {"base_model_uri": "models/distilgpt2/v1"}}
+  bootstrap = (_REPO / "scripts/local/bootstrap_macos.sh").read_text()
+  assert 'GREAT_DIR="${repo}/models/distilgpt2/v1"' in bootstrap
+  assert "--great_weights) great_weights=true ;;" in bootstrap
+  # Safetensors only, at one revision: never the pickled checkpoint.
+  assert "pytorch_model.bin" not in bootstrap.split("GREAT_FILES=(")[1].split(
+      ")")[0]
+  assert '--revision "${GREAT_REVISION}"' in bootstrap
+
+
+def test_the_local_launcher_offers_b4_great():
+  run_local = _load("run_local")
+  args, passthrough = run_local.parse_args(
+      ["--table", "customers", "--engine", "b4_great", "--run_id", "r1"])
+  assert "--engine=b4_great" in run_local.build_argv(args, passthrough)
+
+
+def test_b4_great_is_offered_on_the_local_loop_only():
+  """ADR 0053: no Dataflow launch can name it. Neither the Composer DAG nor
+    the Flex template accepts the name, and the image is unchanged."""
+  for path in ("composer/synthetic_beam_bigquery.py",
+               "composer/sdfb_batches.py", "docker/flex_template_metadata.json",
+               "docker/Dockerfile"):
+    assert "b4_great" not in (_REPO / path).read_text(encoding="utf-8"), path
+  for script in ("run_local.py", "loop.py"):
+    text = (_REPO / "scripts" / "local" / script).read_text(encoding="utf-8")
+    assert '"b4_great"' in text, script
 
 
 def test_the_independent_config_sets_the_three_keys_as_they_were():
