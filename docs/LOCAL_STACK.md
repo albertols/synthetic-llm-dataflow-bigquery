@@ -495,10 +495,10 @@ and an entry in the ledger, `runs/local_history/<RUN>/` (below).
 | Dependence between columns | of the column pairs that depend on each other in the source, how many the landed rows lost, and how many it invented | lost and invented near 0 |
 | the readings of a table | `table.corr_max_delta`, `table.detection_auc`, `row.null_pattern_tvd`, the copying tests, each with the evaluator's baseline | `pass`, close to the baseline |
 | Partitions | how the rows spread over the days of the partition column, both sides | share distance near 0, the largest partition as large as the source's |
-| Rules | within-row rules the source obeys (an ordered pair, columns NULL together, a value that fixes another, a calendar part of a timestamp), and the share of landed rows that break each | 0, or the source's own exception rate |
+| Rules | within-row rules the source obeys (an ordered pair, columns NULL together, a value that fixes another, a calendar part of a timestamp), and the share of landed rows that break each: the evaluator's `pair.rule_violation_rate` rows | 0, or the source's own exception rate (the row's baseline) |
 | Column metrics | the `column.*` and `field.*` metrics that fail, with their columns | none |
 
-The partition and rule blocks are the loop's own (`scripts/local/row_checks.py`): counts the evaluator's catalogue does not hold. A rule is listed only when columns paired at random would not obey it too.
+The partition block is the loop's own (`scripts/local/row_checks.py`): a count the evaluator's catalogue does not hold. The rules are the evaluator's ([ADR 0051](adr/0051-column-routes-on-record.md) D3), so a Dataflow run's evaluation has them too: discovered on a simple random sample of at most `--detection_sample_rows` source rows (50,000 by default; every row of a smaller table), counted on as many landed rows, over the content columns (no key column). A rule is listed only when columns paired at random would not obey it too; the scoreboard's lines and reading names are the ones the loop's own count had, so sweeps kept from before compare line by line. `table.rule_violation_max` is the worst rule, graded (warn at 0.02, fail at 0.05).
 
 **Long series of runs.** The emulator keeps every query result (§10). The loop reads the source side of an export once per table content and keeps it in `runs/local_loop/_sources/`; `--fresh` resets the stack and reseeds the source before the launch, which costs a few seconds and is the way to run a dozen in a row. A run prints the emulator's own note when results have piled up.
 

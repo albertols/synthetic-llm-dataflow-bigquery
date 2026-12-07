@@ -1,6 +1,6 @@
 # ADR 0051 — A generation records how it produced each column, and the evaluation reads it
 
-**Status:** ACCEPTED on the local loop (2026-12-05) for D1 and D2. Unit tests cover the engine's plan against what a worker then does, the record, and the evaluator's reading of it. **Not yet run on Dataflow.** D3 (rules within a row as evaluator metrics) and D4 (the GUI) are decided here and follow in the same change.
+**Status:** ACCEPTED on the local loop (2026-12-05) for D1 and D2. Unit tests cover the engine's plan against what a worker then does, the record, and the evaluator's reading of it. D3 (rules within a row as evaluator metrics) is built (2026-12-07): unit tests and an offline-fixture evaluation through the real pipeline; it reads only what every evaluation already holds. **Not yet run on Dataflow.** D4 (the GUI) is decided here and follows in the same change.
 **Extends:** [ADR 0044](0044-generation-record.md) (one more entry in the record's `derived` block; no column is added) · [ADR 0041](0041-evaluation-standalone-package.md) (the evaluator still imports nothing of the generator: it reads a label from the record).
 **Keeps:** [ADR 0024](0024-structured-prompt-constraint-templates.md) / [ADR 0028](0028-constraint-router-relational-plan.md) (which column goes where is decided as before; this ADR only writes the decision down) · [ADR 0043](0043-generator-config.md) (no configuration key).
 
@@ -58,7 +58,28 @@ It then receives the text metrics and leaves category adherence. Every other rou
 
 ### D3 — rules within a row are evaluator metrics
 
-The local loop measures rules the source obeys within a row (an order between two columns, columns empty on the same rows, a value that fixes another, a calendar part of a timestamp) in `scripts/local/row_checks.py`, so a Dataflow run has none. The discovery and the count move into the evaluator (`sdfb_evaluation/stats/rules.py`, NumPy only) as two catalogue metrics, `pair.rule_violation_rate` (per rule, with the source's own rate as its baseline) and `table.rule_violation_max`. The loop's scoreboard reads them.
+The local loop measured rules the source obeys within a row (an order between two columns, columns empty on the same rows, a value that fixes another, a calendar part of a timestamp) in `scripts/local/row_checks.py`, so a Dataflow run had none. The discovery and the count moved into the evaluator (`sdfb_evaluation/stats/rules.py`, NumPy only, the loop's constants and decisions) as two catalogue metrics (catalogue 1.1.0), and the loop's scoreboard reads them; `row_checks.py` keeps only the partition spread.
+
+```mermaid
+flowchart LR
+  classDef beam  fill:#eb6834,color:#fff,stroke:#b44f26
+  classDef cpu   fill:#1baf7a,color:#fff,stroke:#127a55
+  classDef data  fill:#6b7280,color:#fff,stroke:#4b5563
+  S["⚪ source rows read"]:::data --> B["🔀 bottom-k sample<br/>per side"]:::beam
+  Y["⚪ landed rows read"]:::data --> B
+  B --> V["⚪ detection views<br/>≤ detection_sample_rows a side"]:::data
+  V --> D["⚙️ DetectionFn<br/>detection AUC, pMSE"]:::cpu
+  V --> R["⚙️ RulesFn<br/>discover on source,<br/>count on landed"]:::cpu
+  R --> M["⚪ pair.rule_violation_rate<br/>table.rule_violation_max"]:::data
+```
+
+- **Where.** In the Privacy transform, on the two detection views it already holds (`beam/privacy.py`, `RulesFn`): one element per table on one worker, the same code on BigQuery and on an offline fixture (`--fixture_dir`). No extra read, no full-table shuffle.
+- **On how many rows.** A sample. Rules are discovered on the source view, a simple random sample of min(source rows read, `--detection_sample_rows`) rows (50,000 by default: every row of a smaller table), and counted on the landed view, drawn the same way; the baseline is the rule's rate on the source view itself. In sampled mode both views are drawn from the rows read.
+- **Which columns.** The content columns of a scalar type: every column but the primary-key, identity and foreign-key columns (the membership pass's "content"; FK columns are not in the sample at all). A rule between a key and a value is about how keys are made, not about a row.
+- **What is written.** One `pair.rule_violation_rate` row per rule: `value` the share of landed rows, among those the rule applies to, that break it; `baseline_value` (and `source_value`) the source view's own rate; a Wilson interval; the rule's first two columns in `column_name` / `column_name_2`; in `detail` the kind (`rule`), the calendar part (`rule_detail`), every column (`columns`), `support`, `chance`, `broken` and `rule_id` (`kind (part): a, b`), which is unique within a table where the column pair is not (a code can both determine its label and be NULL with it). Then `table.rule_violation_max`, the worst counted rule with its `rule_id` and how many rules were found, counted and broken. A table whose source obeys no rule writes neither, and that is not a failure; an empty source view or a sampling failure writes only `table.rule_violation_max`, not evaluated with the reason.
+- **Thresholds.** Lower is better, target 0; warn at 0.02 and fail at 0.05, heuristic: twice and five times the largest exception rate (1 %) a kept rule may have in the source. Rule rows count in the table's fidelity score (the pair group) but not in `table.pair_trend_score`, whose pairs stay the planned ones.
+- **One reading differs from the loop's.** Every temporal value is in UNIX microseconds, so a DATE and a TIMESTAMP column are ordered on one axis (the loop read a DATE on a scale of its own and found no order between the two), and a key column takes part in no rule.
+- **Against the loop's own count.** The loop counted over every row of the fixture (up to 100,000 a side); the evaluator counts over its detection sample, so below 50,000 rows a side the two read the same rows. On the kept public claims run (`inpatient_claims`, `b1_rag`, 2026-12-05: 4,000 / 2,296 / 27,203 source rows and 5,000 / 2,820 / 34,165 landed rows in its three tables), the offline evaluation finds the loop's seven rules, none more, with the same support and the same violation rates to six decimals (the worst, an order between two amounts of the beneficiaries table, broken on 0.0432 of the landed rows against 0.006 in the source: WARN), and leaves the one `determines` rule not evaluated where the loop printed no rate (no landed value of its first column is a source value). Above 50,000 rows a side the evaluator's numbers are those of a 50,000-row sample.
 
 ### D4 — the GUI shows the engine's route beside the evaluator's kind
 
@@ -92,4 +113,4 @@ Open:
 
 5. On the local loop, a launch of a table with model-written columns records them, and its evaluation emits the text metrics for each and no `field.category_adherence`. *(Done on `housing_es.certificates`: five columns, `categorical` and failing adherence before, `text` after. `field.pool_memorization_lift` needs the launch's pools in the fixture, which the loop now writes; its first local reading is open.)*
 6. On Dataflow, the same for one job; the launcher's added time on the deployment's widest table.
-7. D3 and D4.
+7. D3: the four kinds are discovered on invented rows, a rule independent columns keep anyway is rejected, rows that keep the links break none and columns drawn apart break each (`packages/sdfb-evaluation/tests/unit/test_rules.py`); an offline-fixture evaluation through the real pipeline writes one failing `pair.rule_violation_rate` row per rule with a baseline of 0 and the worst as `table.rule_violation_max`, passing rows when the links are kept, and no rule row for a table without rules (`tests/cli/test_rules.py`); the loop's scoreboard reads them under its former reading names (`packages/sdfb-tests/tests/unit/scripts/test_local_loop.py`). Open: the first evaluation of a Dataflow run with these rows. D4.
