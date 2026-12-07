@@ -1,6 +1,6 @@
 # `b2_library` with an `sdgx` backend: what each model keeps, measured
 
-**Status:** ACCEPTED on the local stack (Apple M6 / 32 GB, 2026-12-03). **Not run on Dataflow.** The default backend is unchanged.
+**Status:** ACCEPTED on the local stack (Apple M6 / 32 GB, 2026-12-03). **Not run on Dataflow.** **Revised by [ADR 0049](../adr/0049-b2-sdgx-joint-model.md) on 2026-12-06:** `copula`, this repository's own Gaussian copula with the rules of a row, replaces `sdgx_copula` and is the default, and b2's marginals are no longer 11 deciles (§3's last paragraph is done). The `sdgx_copula` readings below are `sdgx`'s model as measured on 2026-12-03.
 **Decision:** [ADR 0049](../adr/0049-b2-sdgx-joint-model.md) · **Before it:** [the engines' baseline on the local loop](2026-12-03-local-inner-loop-baseline.md), [the B.2 backend assessment](2026-11-16-b2-library-backend-assessment.md) · **How to run it:** [`docs/LOCAL_STACK.md`](../LOCAL_STACK.md) §8.
 
 `b2_library` drew every column on its own. `generation.b2_backend` now lets it fit one of `sdgx`'s models on the reference rows, and use that model for one thing: how the columns of a row go together. This document shows what that buys on the local loop, what it does not, and how it works.

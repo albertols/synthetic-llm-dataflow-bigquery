@@ -91,7 +91,7 @@ Give at least one of `EVALUATION_IDS`, `SINCE_DAYS`, `FROM`/`TO`.
 | `ENGINES` | `b1_rag` | registry engine filter, repeatable |
 | `RELATIONSHIP_MODELS`, `TABLES` | model or table names | optional filters |
 | `LATEST_PER` | `table` (default) \| `none` | `table`: status is read from the latest evaluation of each table and engine, older ones feed the history; `none`: every evaluation counts |
-| `ENGINE_BACKEND` | `b2_library=empirical` | what the operator knows about a backend BigQuery does not record. **Default: `b2_library=empirical`**, which is `generation.b2_backend`'s own default; a run configured with `sdgx_copula` or `sdgx_ctgan` is labelled with that value once its worker log confirms the fit (see Step 2, premise P9) |
+| `ENGINE_BACKEND` | `b2_library=copula` | what the operator knows about a backend BigQuery does not record. **Default: `b2_library=copula`**, which is `generation.b2_backend`'s own default since 2026-12-06 (`b2_library=empirical` for a run of an earlier release); a run configured with another backend is labelled with that value, and a backend that fits a model only once its worker log confirms the fit (see Step 2, premise P9) |
 | `VALIDATION_RUNS_TABLE` | `<project>.synthetic_data_quality.validation_runs` | adds the generator's own verdict to each table card |
 | `PROBES` | `no` (default) \| `yes` | Step 5, DEV only, bills BigQuery |
 | `ROW_REVIEW` | `no` (default) \| `yes` | Step 6, DEV only: the agent reads a few landed synthetic rows |
@@ -278,8 +278,8 @@ OSS side to settle, and the report lists the premise as stale.
 | P5 | A prompt constraint acts only on a column that takes a free-text route; `route: "llm"` forces that route for STRING-like types only. It cannot change a numeric, temporal or categorical distribution, a NULL rate, or anything across columns | `def parse_prompt_constraint` in `$C/contracts/prompt_constraint.py`; `route` in `$C/engines/b1_rag/profile.py` |
 | P6 | NULLs are drawn per column, independently | `def _apply_nulls_numpy` in `$C/engines/b1_rag/_fidelity.py` |
 | P7 | A categorical column replays the reference sample's values at their sample frequencies, rare values included, unless the run set `generation.min_value_count` (P10); the other k-anonymity floors are constants, not knobs | `_NUMERIC_KANON_MIN_COUNT =` in `$C/engines/b1_rag/engine.py`; `_FREE_TEXT_HEAD_MIN_SHARE =` in `$C/engines/b1_rag/profile.py` |
-| P8 | `b2_library`'s empirical backend interpolates numerics through 11 deciles and, for small pools, blends verbatim reference values at the `similarity` share | `def _decile_points` in `$C/engines/b2_library/fidelity.py`; `_REFERENCE_BLEND_MAX_DISTINCT =` in `$C/engines/b2_library/freetext.py` |
-| P9 | `b2_library` has three backends (`generation.b2_backend`). `empirical`, the default, draws every column on its own. `sdgx_copula` and `sdgx_ctgan` fit an sdgx model that decides how the columns of a row go together; the values still come from the column profiles, so P8 holds under every backend. A fit that cannot run falls back to `empirical`, and only the worker log says so (`b2_backend_fallback`, `generation_plan … backend=sdgx_fallback_empirical`); a fit that ran logs `b2_backend_fitted` — BigQuery records the engine, not the backend | `b2_backend: Literal[` in `$C/config/model.py`; `sdgx_fallback_empirical` in `$C/engines/b2_library/sdgx_backend.py` |
+| P8 | `b2_library` draws numbers and instants through their whole sorted sample, as `b1_rag` does (since 2026-12-06; through 11 deciles before), and, for small pools, blends verbatim reference values at the `similarity` share | `def inverse_cdf` in `$C/engines/empirical_cdf.py`; `_REFERENCE_BLEND_MAX_DISTINCT =` in `$C/engines/b2_library/freetext.py` |
+| P9 | `b2_library` has three backends (`generation.b2_backend`). `copula`, the default since 2026-12-06, pairs the columns of a row through a Gaussian copula and computes the columns that are a function of others; `empirical`, the default before, draws every column on its own; `sdgx_ctgan` fits sdgx's GAN (`sdgx_copula` is a deprecated name of `copula`). The values still come from the column profiles, so P8 holds under every backend. A fit that cannot run falls back to `empirical` (a table under 30 reference rows always does under `copula`), and only the worker log says so (`b2_backend_fallback`, `generation_plan … backend=copula_fallback_empirical` or `sdgx_fallback_empirical`); a fit that ran logs `b2_backend_fitted` — BigQuery records the engine, not the backend | `b2_backend: B2Backend` in `$C/config/model.py`; `_fallback_empirical` in `$C/engines/b2_library/copula_backend.py` |
 
 | P10 | `b1_rag` has four file keys (ADR 0048). Three are on by default since 2026-12-04 and were off in every release before (`row_structure: coupled`, `min_value_count: 10`, `closed_vocabulary_unseen_mass: 0.01`); `row_structure_llm` is off. `generation.row_structure: coupled` draws the columns of a row through one Gaussian copula, computes the columns that are a function of others, decides together the NULLs of columns NULL on the same rows, and draws temporals by inverse transform; `generation.row_structure_llm` adds model-proposed relations, verified on the sample; `free_text.closed_vocabulary_unseen_mass` keeps a saturated code list categorical; `generation.min_value_count` floors what is emitted exactly. `b2_library` has none of them | `def _fit_row_plan` in `$C/engines/b1_rag/engine.py`; `row_structure: coupled` in `config/generator.yaml` |
 
@@ -293,15 +293,15 @@ every derived column with its rule). A lever below that names one of them is a
 quick win only for a run that had it off; a run at today's defaults has
 already spent the three.
 
-**P9 and the engine label.** With `ENGINE_BACKEND=b2_library=empirical` the
-digest labels those runs `b2_library[empirical]`; without it,
+**P9 and the engine label.** With `ENGINE_BACKEND=b2_library=copula` the
+digest labels those runs `b2_library[copula]`; without it,
 `b2_library[backend unverified]`. Never write "b2_library" alone. The
-digest's knobs carry `b2_backend` when the run's configuration set it: a run
-that asked for an sdgx backend is labelled with it (`b2_library[sdgx_copula]`)
-only when a validation bundle of the same job shows `b2_backend_fitted` for
-the table; with `b2_backend_fallback` it ran `empirical`, whatever was asked,
-and without the bundle it is `backend unverified`. Never credit or blame an
-sdgx model for a run whose fit you have not seen. Under every backend the
+digest's knobs carry `b2_backend` when the run's configuration set it. A run
+whose backend fits a model (`copula`, `sdgx_ctgan`) is labelled with it only
+when a validation bundle of the same job shows `b2_backend_fitted` for the
+table; with `b2_backend_fallback` it ran `empirical`, whatever was asked, and
+without the bundle it is `backend unverified`. Never credit or blame a model
+for a run whose fit you have not seen. Under every backend the
 marginals are the profiles' (P8): a column signature is never the model's.
 
 Then read `RULINGS` when given: each ruling a person confirmed overrides the
@@ -484,9 +484,9 @@ the engine, not the sample, moves the metric.
 
 | Signature | Reading | Lever and action | Accept when |
 | :-- | :-- | :-- | :-- |
-| `pair.*` fail with `dependent_fail_share` high, `lost` far above `invented`, `independent_fail_share` near 0; usually with `table.corr_*`, `table.detection_auc`, `table.pmse_ratio`, `row.null_pattern_tvd` while the column cells grade 3 or 4 | independent per-column draws lose every dependence the source has and invent none (P1, P6). No constraint reaches across columns (P5); one key does (P10) | `knob` (b1 only), when the run had it off: `generation.row_structure: coupled`. Engine `b2_library[empirical]`: `knob` `generation.b2_backend: sdgx_copula` (P9; rank dependence and shared NULLs, not rules between columns). A run that already had its key on: `engine_code` (the copula's limits are tails, an order whose gap is as wide as its columns, and pairs of unordered categories). Themes T1, T3, T6 | `dependent_fail_share` falls on the same tables; `scores.pair_trend` ≥ 0.85; column cells unchanged |
+| `pair.*` fail with `dependent_fail_share` high, `lost` far above `invented`, `independent_fail_share` near 0; usually with `table.corr_*`, `table.detection_auc`, `table.pmse_ratio`, `row.null_pattern_tvd` while the column cells grade 3 or 4 | independent per-column draws lose every dependence the source has and invent none (P1, P6). No constraint reaches across columns (P5); one key does (P10) | `knob` (b1 only), when the run had it off: `generation.row_structure: coupled`. Engine `b2_library[empirical]`: `knob` `generation.b2_backend: copula` (P9; the default since 2026-12-06: rank dependence, shared NULLs and the rules of a row). A run that already had its key on: `engine_code` (the copula's limits are tails, an order whose gap is as wide as its columns, and pairs of unordered categories). Themes T1, T3, T6 | `dependent_fail_share` falls on the same tables; `scores.pair_trend` ≥ 0.85; column cells unchanged |
 | `pair.*` fail with `invented` above 0 | independent draws cannot invent a link: a shared artefact does (a temporal floor, a sentinel, a constant, a key-derived column) | `engine_code` or `evaluator`, after naming the artefact; until then an open question | the invented pairs return to pass |
-| numeric `column.ks`, `pit_w1`, `psi`, `jsd`, `std_ratio`, `zero_rate_delta`, not baseline-limited, engine `b2_library[empirical]` | 11-decile interpolation flattens shape inside a decile and loses a zero spike (P8) | `knob`: `generation.engine: b1_rag` for that table; else `engine_code` | the signature's fail share on those tables |
+| numeric `column.ks`, `pit_w1`, `psi`, `jsd`, `std_ratio`, `zero_rate_delta`, not baseline-limited, engine `b2_library` of a release before 2026-12-06 | 11-decile interpolation flattens shape inside a decile and loses a zero spike (P8) | `knob`: a release since 2026-12-06, which draws through the whole sorted sample, or `generation.engine: b1_rag` for that table; else `engine_code` | the signature's fail share on those tables |
 | numeric, not baseline-limited, engine `b1_rag` | not expected: b1 draws through the whole sorted sample | open question for the OSS side (integer copy scrub, kind disagreement); check `build_info` across runs first | — |
 | `column.range_coverage` low or `field.range_adherence` fails, baseline-limited | the sample never saw the tails | `knob`: `sampling.reference_rows_limit` ↑ | range coverage ≥ 0.9 |
 | temporal `column.ks`, `pit_w1`, `psi`, not baseline-limited, engine `b1_rag` | the blend pulls the marginal toward uniform (P2) | `knob`: `generation.row_structure: coupled` draws temporals by inverse transform (P10). Without it, partial: `generation.similarity` ↑ moves draws toward observed instants **and toward copying them** — watch `field.value_memorization_lift` | KS passes with the value lift still passing |

@@ -1,6 +1,7 @@
 # ADR 0049 — `b2_library` fits an `sdgx` model for how the columns of a row go together; the column profiles keep the values
 
 **Status:** ACCEPTED on the local stack (Apple M6 / 32 GB, 2026-12-03) — both models fit and sample on Python 3.14 beside numpy 2 and pandas 3, and the local loop scores them on four skew scenarios and one relational model. **Not run on Dataflow**: the image has not been built with `sdgx` 0.2.4, and the fit has not been timed on a worker or on a wide table. The default (`empirical`) is unchanged for that reason.
+**Revised 2026-12-06** ([below](#revision-2026-12-06-b2s-own-copula-its-rules-finer-marginals-and-the-default)): the copula is this repository's own and the default, the rules of a row are computed under it, and every b2 marginal is the whole sorted sample. Not run on Dataflow either.
 **Evidence:** [`docs/designs/2026-12-03-b2-sdgx-backend.md`](../designs/2026-12-03-b2-sdgx-backend.md) (the loop's readings per backend, named runs under `runs/local_loop/`).
 **Amends:** [ADR 0013](0013-distribution-estimator-spine.md) — its B.2 fit can now run; what the fitted model is used for is narrower than ADR 0013 assumed (D2).
 **Follows:** [the B.2 backend assessment](../designs/2026-11-16-b2-library-backend-assessment.md) — this is its option C, with each of the five defects it listed designed out rather than patched.
@@ -106,3 +107,97 @@ Dataflow, open:
 4. The image builds from this lock, and a b2 job with `b2_backend: sdgx_copula` logs `b2_backend_fitted` for every table and no `b2_backend_fallback`.
 5. `SdgxBackend.fit` on the deployment's widest b2 table finishes inside the worker's start-up budget; if it does not, the table list for this backend is narrowed, not the budget widened.
 6. On landed tables the evaluator's `pair.spearman_delta` fail share falls against the same tables under `empirical`, and no `column.*` or `row.*` privacy metric regresses.
+
+## Revision 2026-12-06: b2's own copula, its rules, finer marginals, and the default
+
+**Claim:** a launch with no config file draws the columns of a `b2_library` row together through the Gaussian copula `b1_rag` already uses, computes the columns that are a function of others, and draws every number and instant through its whole sorted sample.
+
+| | Was (D1–D6) | Is |
+|---|---|---|
+| `generation.b2_backend` values | `empirical` (default), `sdgx_copula`, `sdgx_ctgan` | `copula` (default), `empirical`, `sdgx_ctgan`; `sdgx_copula` is a deprecated name of `copula` |
+| What pairs the columns under the copula | `sdgx`'s `GaussianCopulaSynthesizerModel` | `sdfb_core/engines/joint` ([ADR 0048](0048-row-coherent-sampling.md) D2), NumPy only |
+| A column that is a function of others | drawn, its rule broken at close to chance | computed, under `copula` |
+| The marginal of a number or an instant | 11 deciles | every observed value, shared with `b1_rag` |
+| How a launch sets the key | a config file | a flag, a DAG parameter, a Flex Template parameter, or a file |
+
+```mermaid
+flowchart LR
+  classDef cpu   fill:#1baf7a,color:#fff,stroke:#127a55
+  classDef data  fill:#6b7280,color:#fff,stroke:#4b5563
+  R["⚪ reference rows"]:::data
+  P["⚙️ column profiles<br/>whole sorted sample"]:::cpu
+  C["⚙️ Gaussian copula<br/>joint.coupling"]:::cpu
+  L["⚙️ rules of a row<br/>joint.relations"]:::cpu
+  U["🎲 coupled uniforms<br/>per batch"]:::cpu
+  V["⚙️ inverse CDF<br/>empirical_cdf"]:::cpu
+  D["⚙️ derived columns<br/>joint.derive"]:::cpu
+  O["⚪ rows"]:::data
+  R --> P --> V
+  R --> C --> U --> V --> D --> O
+  R --> L --> D
+```
+
+### R1 — The copula is this repository's own
+
+`copula` (`b2_library/copula_backend.py`) fits the copula of `sdfb_core/engines/joint` over b2's own profiles: one latent per column, scored through the column's own CDF with a tie-aware score (a value that fills a share of the column gets one score, the mean of a normal over that share), pairs measured on the rows that hold both, a discrete column's correlation corrected for its coarseness ([Olsson, Drasgow & Dorans 1982](https://doi.org/10.1007/BF02294164)), one latent for each row's NULL pattern, and a category with no order of its own cut in the order of the latent it explains best (`joint.nominal_order`). The construction is the one `sdgx` wraps ([Patki, Wedge & Veeramachaneni 2016](https://doi.org/10.1109/DSAA.2016.49)); D2 is unchanged, the copula decides where in its distribution each row's value falls and the profile decides the value.
+
+Why not `sdgx`'s: on the four skew scenarios every pair it still lost had a column with few values on at least one side (§1 of the design document). Its uniforms come from a rank randomised inside a run of equal values, which the correlation cannot see through; a tie-aware score keeps the run as one value. The own copula also needs no extra, is the same model from the same rows on every worker, pickles, and samples without the process-wide lock D4 needed. `SdgxBackend` now fits CTGAN only.
+
+### R2 — The rules of a row
+
+Under `copula` the four kinds of rule of ADR 0048 D3 are read off the reference rows (`joint.relations`) and applied after each draw (`joint.derive`): an instant that follows another by a tight gap, a total that is the sum of its parts and an amount no column carries, a calendar part of an instant, a code that fixes its label. What a derived column still draws (the gap, the rest) has a latent of its own; a total is added up from its parts as they land, quantized, so it holds to the cent; a derived column keeps its own NULLs and its observed range; an identity column is coupled and never computed (`rules.py` is b2's side: its columns on a number line, and a computed number back as a cell). The Consequences' "it cannot keep a rule between columns" holds for `empirical` and `sdgx_ctgan` only.
+
+### R3 — The marginals: the whole sorted sample
+
+D2 said "no marginal moves with the backend", and with it "what b2's 11-decile interpolation loses inside a decile, it loses under every backend". The first still holds; the second is gone. Every backend now maps a number's or an instant's uniform through every observed value (`sdfb_core/engines/empirical_cdf.py`, inverse transform sampling, [Devroye 1986, ch. II](https://luc.devroye.org/rnbookindex.html)): a spike at zero, a run of round amounts and the top of a long tail survive. `b1_rag` draws its numbers, and its instants when coupled, through the same two functions, so the engines no longer differ there. An instant that two to nine sample rows share is moved between its neighbours (`RareTies`): inverse transform is flat between equal values, and a rare real instant would otherwise come back; one many rows share (a load time) lands at its share. `similarity` still reshapes categories only, and `temporal_max_age_years_b2` still collapses the older instants onto the floor.
+
+This changes every b2 row with a number or an instant, `empirical` included. The parity goldens' b2 scenario was captured again at the change (`sdfb_tests/config_parity.py::RECAPTURED`, laid over master's file, which stays unedited, [ADR 0043](0043-generator-config.md) R6).
+
+### R4 — The default, and the key on every surface
+
+`copula` is the default. Unlike ADR 0048's keys, `b2_backend` is a launcher flag (`--b2_backend`), a Composer DAG parameter and a Flex Template parameter, so an environment carries it without a file. It shapes no stored cache: no `salt.BUILT_UNDER` entry, nothing is built again. Its old value is in `config_parity.MASTERS_VALUES`, under which the pipeline goldens run; at today's defaults the parity fixture's ten reference rows are too few for the copula (under 30 it draws as `empirical` and `b2_backend_fallback reason=nothing_to_couple` says so), so b2 lands its golden rows there too.
+
+The way back is `empirical` on any surface or in a file ([`config/generator.local.empirical.example.yaml`](../../config/generator.local.empirical.example.yaml); [`generator.local.independent.example.yaml`](../../config/generator.local.independent.example.yaml) holds it beside ADR 0048's three keys). `sdgx_copula` selects `copula` and logs `b2_backend_renamed` (a WARNING, once per process); the DAG's trigger form leaves it out.
+
+**Why now, ahead of the Dataflow acceptance.** The maintainer's decision, on the local loop's open datasets (below). The evidence is a laptop's, and the readings were taken before R3; they are to be taken again at the branch head.
+
+<!-- b2-open-table:begin -->
+| table | engine and backend | rank-dependent pairs lost | category pairs lost | rules broken | failing column cells |
+|---|---|---:|---:|---:|---:|
+| `mortgages` | `b2_library[empirical]` | 35.8 of 42 | 23 of 25 | 93 of 120 | 99.4 |
+| `mortgages` | `b2_library[copula]` | 2.6 of 42 | 5.2 of 25 | 67.2 of 120 | 70.2 |
+| `payments` | `b2_library[empirical]` | 2.6 of 3 | 0.6 of 18 | MEASURED_BY_LEAD | MEASURED_BY_LEAD |
+| `payments` | `b2_library[copula]` | 0 of 3 | 0.6 of 18 | MEASURED_BY_LEAD | MEASURED_BY_LEAD |
+| `claims` | `b2_library[empirical]` | MEASURED_BY_LEAD | MEASURED_BY_LEAD | MEASURED_BY_LEAD | MEASURED_BY_LEAD |
+| `claims` | `b2_library[copula]` | MEASURED_BY_LEAD | MEASURED_BY_LEAD | MEASURED_BY_LEAD | MEASURED_BY_LEAD |
+| `accidents` | `b2_library[empirical]` | MEASURED_BY_LEAD | MEASURED_BY_LEAD | MEASURED_BY_LEAD | MEASURED_BY_LEAD |
+| `accidents` | `b2_library[copula]` | MEASURED_BY_LEAD | MEASURED_BY_LEAD | MEASURED_BY_LEAD | MEASURED_BY_LEAD |
+| `housing` | `b2_library[empirical]` | MEASURED_BY_LEAD | MEASURED_BY_LEAD | MEASURED_BY_LEAD | MEASURED_BY_LEAD |
+| `housing` | `b2_library[copula]` | MEASURED_BY_LEAD | MEASURED_BY_LEAD | MEASURED_BY_LEAD | MEASURED_BY_LEAD |
+| `mortgages` | `b1_rag`, master's defaults | 6.6 of 42 | 2.6 of 25 | | |
+| `claims` | `b1_rag`, master's defaults | 4 of 41 | 22.2 of 121 | | |
+| `certificates` | `b1_rag`, master's defaults | 1.4 of 75 | 18.8 of 74 | | |
+| `payments` | `b1_rag`, master's defaults | MEASURED_BY_LEAD | 14 of 18 | | |
+<!-- b2-open-table:end -->
+
+The table is printed by `uv run --no-sync python3 scripts/doc/make_b2_library_figures.py --open-table`, from its `OPEN` and `B1_DEFAULTS` blocks (the only place those readings are typed); `MEASURED_BY_LEAD` marks a reading still to be taken.
+
+### R5 — What a deployment sees on its next launch
+
+- **Every b2 row changes**: its columns are paired, its derived columns computed, its numbers and instants drawn finer. One `b2_backend_fitted backend=copula columns=… relations=… derived=… seconds=…` milestone per table and process says what was fitted; `generation_plan backend=copula` (or `copula_fallback_empirical`).
+- **A nullable column that is one value on the rows that hold one** keeps its NULLs (a clamp copied the value over them, on master too).
+- **The image needs nothing new for the default**: the copula is NumPy only. `sdgx_ctgan` still needs the `library` extra.
+
+### Acceptance of the revision
+
+Local, met on invented rows (`uv run python scripts/ci/run_gates.py`): `test_b2_copula_backend.py` (a planted dependence reaches the rows, every marginal is the empirical backend's, the four rules hold, one seed one batch, the backend pickles), `test_empirical_cdf.py` (one marginal for both engines, the same uniforms giving the same numbers), `test_b2_inverse_cdf.py` (a spike, round amounts and the top of a tail survive; a rare instant never lands), `test_b2_backend_key.py` (the default, the flag, the way back, no cache).
+
+Open, on the local loop: the table above at the branch head, all five open datasets.
+
+Open, on Dataflow, replacing items 4 to 6:
+
+4. A b2 job at the defaults logs `b2_backend_fitted backend=copula` for every table with 30 reference rows or more, and no `b2_backend_fallback` for them.
+5. The copula's fit on the deployment's widest b2 table (the relation search grows faster than the column count) finishes inside the worker's start-up budget; if it does not, the search is narrowed, not the budget widened.
+6. On landed tables `pair.spearman_delta`'s fail share falls against the same tables under `empirical`, the rules the source obeys hold, and no `column.*` or `row.*` privacy metric regresses.
+
+If item 4 or 6 fails, the default goes back to `empirical` in one commit: the value line and the `MASTERS_VALUES` entry.

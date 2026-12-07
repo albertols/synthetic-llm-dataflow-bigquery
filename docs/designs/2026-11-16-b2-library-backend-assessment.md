@@ -10,6 +10,11 @@
 > which is one reason ADR 0049 fits the models directly. The text below is
 > the assessment as written; `SdgxBackend._fit_sdgx` and
 > `_reference_frame`, which it reads, no longer exist.
+>
+> **And on 2026-12-06,** option B as well: the default backend is the
+> Gaussian copula of `sdfb_core/engines/joint` (ADR 0048), with the columns
+> that are functions of others computed, and `sdgx`'s CTGAN stays as
+> `sdgx_ctgan` (ADR 0049's revision).
 
 **Status:** ASSESSMENT. No decision is taken and no engine code changes
 with this document. It records why `engine=b2_library` has never fitted

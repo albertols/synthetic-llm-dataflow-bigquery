@@ -15,6 +15,7 @@
 
     uv run --no-sync python3 scripts/doc/make_b2_library_figures.py
     uv run --no-sync python3 scripts/doc/make_b2_library_figures.py --table
+    uv run --no-sync python3 scripts/doc/make_b2_library_figures.py --open-table
 
 Two MEASURED figures for docs/designs/2026-12-03-b2-sdgx-backend.md, from
 the `SDGX` block below (the only place those numbers are typed; the runs
@@ -28,6 +29,9 @@ before any change are `make_local_loop_figures.MEASURED`, read from there):
       broken, and a classifier still tells the sides apart.
 
 `--table` prints the markdown table of that design document instead.
+`--open-table` prints the table of ADR 0049's revision of 2026-12-06, from
+the `OPEN` and `B1_DEFAULTS` blocks: b2's own copula against `empirical` on
+the open datasets, where `MEASURED_BY_LEAD` marks a reading still to take.
 
 One CONCEPT figure for docs/designs/2026-11-16-b2-library-backend-assessment.md,
 docs/designs/assets/b2-library-dependence.png. Claim (CONCEPT —
@@ -64,6 +68,7 @@ import math
 import sys
 from pathlib import Path
 from statistics import NormalDist
+from typing import Any
 
 import matplotlib
 
@@ -343,6 +348,52 @@ RELATIONAL = {
 # Run 20261203T031000Z-order_items-b2_library-sdgx_copula-holdout.
 ORDERS_NEAR_ROWS = (65, 65)  # (near reference rows, near held-out rows)
 
+# --- MEASURED: b2's own copula on the open datasets (ADR 0049, revised ------
+# 2026-12-06). The lead's sweeps on the local loop, five seeds at 5,000 rows
+# each, the evaluator's readings, the mean of the five seeds:
+#   loop.py sweep --table <table> --source_dataset <dataset> \
+#       --engine b2_library --num_rows 5000 --seeds 5 --fresh \
+#       --config config/generator.local.{copula,empirical}.example.yaml
+# MEASURED AT wip/38 0f6af81: the copula with its rules, BEFORE b2 drew
+# numbers and instants through the whole sorted sample (b84b6b9) and before
+# a nullable constant column kept its NULLs (6828dee). Both move single
+# columns, so every cell below is to be measured again at the branch head;
+# a reading not given yet is MEASURED_BY_LEAD and prints as such.
+# Per table and backend: ((rank-dependent pairs lost, of), (category-
+# dependent pairs lost, of), (rules broken, of), failing column cells).
+MEASURED_BY_LEAD = None
+OPEN: dict[str, dict[str, Any]] = {
+    "mortgages": {
+        "empirical": ((35.8, 42), (23.0, 25), (93.0, 120), 99.4),
+        "copula": ((2.6, 42), (5.2, 25), (67.2, 120), 70.2),
+    },
+    "payments": {
+        "empirical": ((2.6, 3), (0.6, 18), MEASURED_BY_LEAD, MEASURED_BY_LEAD),
+        "copula": ((0.0, 3), (0.6, 18), MEASURED_BY_LEAD, MEASURED_BY_LEAD),
+    },
+    "claims": {
+        "empirical": MEASURED_BY_LEAD,
+        "copula": MEASURED_BY_LEAD
+    },
+    "accidents": {
+        "empirical": MEASURED_BY_LEAD,
+        "copula": MEASURED_BY_LEAD
+    },
+    "housing": {
+        "empirical": MEASURED_BY_LEAD,
+        "copula": MEASURED_BY_LEAD
+    },
+}
+# b1_rag at master's defaults (its own copula, ADR 0048) on the tables the
+# lead gave, the same sweeps' shape: (rank-dependent pairs lost, of) and
+# (category-dependent pairs lost, of).
+B1_DEFAULTS: dict[str, tuple[Any, Any]] = {
+    "mortgages": ((6.6, 42), (2.6, 25)),
+    "claims": ((4.0, 41), (22.2, 121)),
+    "certificates": ((1.4, 75), (18.8, 74)),
+    "payments": (MEASURED_BY_LEAD, (14, 18)),
+}
+
 BACKENDS = ("empirical", "sdgx_copula", "sdgx_ctgan")
 COLOR = {"empirical": ORANGE, "sdgx_copula": AQUA, "sdgx_ctgan": PURPLE}
 
@@ -546,6 +597,36 @@ def sdgx_table() -> str:
   return "\n".join(lines)
 
 
+def _of(reading: Any) -> str:
+  if reading is MEASURED_BY_LEAD:
+    return "MEASURED_BY_LEAD"
+  lost, of = reading
+  return f"{lost:g} of {of}"
+
+
+def open_table() -> str:
+  """The markdown table of ADR 0049's revision of 2026-12-06."""
+  lines = [
+      "| table | engine and backend | rank-dependent pairs lost | "
+      "category pairs lost | rules broken | failing column cells |",
+      "|---|---|---:|---:|---:|---:|",
+  ]
+  for table, cells in OPEN.items():
+    for backend in ("empirical", "copula"):
+      cell = cells[backend]
+      if cell is MEASURED_BY_LEAD:
+        cell = (MEASURED_BY_LEAD,) * 4
+      rank, category, rules, failing = cell
+      shown = "MEASURED_BY_LEAD" if failing is MEASURED_BY_LEAD else (
+          f"{failing:g}")
+      lines.append(f"| `{table}` | `b2_library[{backend}]` | {_of(rank)} | "
+                   f"{_of(category)} | {_of(rules)} | {shown} |")
+  for table, (rank, category) in B1_DEFAULTS.items():
+    lines.append(f"| `{table}` | `b1_rag`, master's defaults | {_of(rank)} | "
+                 f"{_of(category)} | | |")
+  return "\n".join(lines)
+
+
 def _srgb_to_oklab(hexstr):
   r, g, b = (int(hexstr[i:i + 2], 16) / 255 for i in (1, 3, 5))
 
@@ -582,6 +663,9 @@ def _check_palette():
 def main() -> None:
   if "--table" in sys.argv[1:]:
     print(sdgx_table())
+    return
+  if "--open-table" in sys.argv[1:]:
+    print(open_table())
     return
   ASSETS.mkdir(parents=True, exist_ok=True)
   _check_palette()
