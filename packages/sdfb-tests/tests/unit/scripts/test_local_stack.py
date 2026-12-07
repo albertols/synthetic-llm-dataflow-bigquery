@@ -588,16 +588,20 @@ def test_local_example_configs_pin_the_environment_not_the_run(name):
   assert config.io.dlq_table.startswith("sdfb-local.")
   assert config.io.create_if_not_exists == "true"
   # Every store the file names is a table the seed step creates, and every
-  # table the seed step creates is a store the file names.
+  # table the seed step creates in a store dataset is a store the file names.
+  # Landing-table schemas kept beside them (a deployment's own target
+  # tables) live in other datasets and are not stores.
   seed = _load("seed_emulators")
-  provisioned = {
-      f"sdfb-local.{dataset}.{table}"
-      for dataset, table, _ in seed.provisioned_tables()
-  }
   named = {
       config.io.dlq_table, config.io.validation_runs_table,
       config.io.freetext_pools_table, config.io.source_stats_table,
       config.io.fk_fanout_stats_table, config.io.rag_chunks_table
+  }
+  store_datasets = {fqn.split(".")[1] for fqn in named}
+  provisioned = {
+      f"sdfb-local.{dataset}.{table}"
+      for dataset, table, _ in seed.provisioned_tables()
+      if dataset in store_datasets
   }
   assert named == provisioned
 
