@@ -28,6 +28,7 @@ Measured numbers behind these releases live in [`docs/releases/`](docs/releases/
 
 ### 🐛 Fixed
 
+- **Two tests no longer assume the checkout is this repository.** `test_ci_gates.py` skips its two checks of the real CI workflow when `.github/workflows/ci.yml` is absent, and the local stack's store check compares the stores only with the tables provisioned in their own datasets of `config/bq_schema/`, so a copy synced from here that keeps its own CI or its own landing-table schemas stays green. Tests only: nothing a launch runs changes.
 - `scripts/local/loop.py --fresh --source_rows 0` seeds every row of an open dataset. It seeded the default subset: 0 was read as "not given".
 
 ### 🗑️ Removed

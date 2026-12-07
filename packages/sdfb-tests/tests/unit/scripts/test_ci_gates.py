@@ -48,6 +48,15 @@ def gates():
   return module
 
 
+@pytest.fixture
+def workflow(gates) -> Path:
+  """The real CI workflow. A checkout without it (a downstream copy that
+    keeps its own CI and ignores `ci.yml`) has no gates to compare against."""
+  if not gates.WORKFLOW.is_file():
+    pytest.skip(f"no {gates.WORKFLOW.relative_to(_REPO)} in this checkout")
+  return gates.WORKFLOW
+
+
 def _workflow(tmp_path: Path, steps: list[dict]) -> Path:
   path = tmp_path / "ci.yml"
   path.write_text(
@@ -74,8 +83,8 @@ def _run(gates, tmp_path, steps: list[dict]) -> list:
   ]
 
 
-def test_the_gates_are_the_workflow_s_own_run_steps(gates):
-  document = yaml.safe_load(gates.WORKFLOW.read_text())
+def test_the_gates_are_the_workflow_s_own_run_steps(gates, workflow):
+  document = yaml.safe_load(workflow.read_text())
   steps = [(job, step.get("name", ""), step["run"])
            for job, body in document["jobs"].items()
            for step in body["steps"]
@@ -89,9 +98,9 @@ def test_the_gates_are_the_workflow_s_own_run_steps(gates):
     assert gate in commands
 
 
-def test_a_step_left_out_is_a_step_the_workflow_still_has(gates):
+def test_a_step_left_out_is_a_step_the_workflow_still_has(gates, workflow):
   """A renamed step would otherwise start running, or stop, unnoticed."""
-  document = yaml.safe_load(gates.WORKFLOW.read_text())
+  document = yaml.safe_load(workflow.read_text())
   steps = {(job, step.get("name", ""))
            for job, body in document["jobs"].items()
            for step in body["steps"]}
