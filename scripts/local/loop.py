@@ -66,12 +66,14 @@ the stack (`stack.sh reset`) and reseeds the source before the run, which
 is the way to a long series of runs without the emulator running out of
 memory.
 
-The scoreboard reads the evaluator's metrics as they are and adds two things
-the catalogue does not hold: how rows spread over the day partitions, and
-the within-row rules of `row_checks.py`. It grades nothing: a pass or a
-fail is the evaluator's.
+The scoreboard reads the evaluator's metrics as they are, the rules the
+source obeys within a row among them (`pair.rule_violation_rate`, ADR 0051
+D3), and adds one thing the catalogue does not hold: how rows spread over
+the day partitions (`row_checks.py`). It grades nothing: a pass or a fail
+is the evaluator's.
 
-Design: docs/DESIGN.md §1 Architecture (ADR 0047).
+Design: docs/DESIGN.md §1 Architecture; §11 Evaluation (sdfb-evaluation)
+(ADR 0047, 0051).
 """
 
 # f-string fields keep single quotes: yapf 0.43 cannot parse PEP 701 quote
@@ -149,6 +151,8 @@ PRIVACY = (
 PAIR_METRICS = ("pair.spearman_delta", "pair.pearson_delta",
                 "pair.cramers_v_delta", "pair.nmi_delta",
                 "pair.contingency_tvd")
+# The evaluator's row for each rule the source obeys within a row.
+RULE_METRIC = "pair.rule_violation_rate"
 
 
 class StepFailedError(SystemExit):
@@ -675,7 +679,7 @@ def export(
 
 def typed_rows(path: Path, fields: Sequence[Mapping[str, str]]) -> list[dict]:
   """A fixture rows file with temporal cells back as Python values (what
-    `row_checks` compares)."""
+    `row_checks` spreads over days)."""
   temporal = {
       field["name"]: field["type"]
       for field in fields
@@ -892,6 +896,46 @@ def _reading(row: Mapping[str, Any]) -> dict[str, Any]:
   }
 
 
+def _detail(row: Mapping[str, Any]) -> dict[str, Any]:
+  detail = row.get("detail") or {}
+  return json.loads(detail) if isinstance(detail, str) else dict(detail)
+
+
+def _rounded(value: Any) -> Any:
+  return round(value, 6) if isinstance(value, float) else value
+
+
+def rules_of(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+  """The evaluator's `pair.rule_violation_rate` rows of a table as the
+    scoreboard's rules (kind, every column, the calendar part, the share
+    of the source rows that obey it, its chance and the share of landed
+    rows that break it), worst first; a rule no landed row could be
+    counted against has no violations (None)."""
+  out = []
+  for row in rows:
+    detail = _detail(row)
+    out.append({
+        "kind":
+            detail.get("rule"),
+        "columns":
+            list(
+                detail.get("columns") or
+                [row.get("column_name"),
+                 row.get("column_name_2")]),
+        "detail":
+            detail.get("rule_detail") or "",
+        "source_support":
+            _rounded(detail.get("support")),
+        "chance":
+            _rounded(detail.get("chance")),
+        "violations":
+            _rounded(row.get("value")),
+    })
+  out.sort(key=lambda item:
+           (item["violations"] is None, -(item["violations"] or 0.0)))
+  return out
+
+
 def _table_board(name: str, metrics: Sequence[Mapping[str, Any]],
                  meta: Mapping[str, Any], fixture: Path) -> dict[str, Any]:
   mine = [row for row in metrics if row.get("table_name") == name]
@@ -919,9 +963,6 @@ def _table_board(name: str, metrics: Sequence[Mapping[str, Any]],
         "graded": sum(r["status"] in ("pass", "warn", "fail") for r in rows),
         "fail": sum(r["status"] == "fail" for r in rows),
     }
-  fields = meta["fields"]
-  source = typed_rows(fixture / f"{name}.source.json", fields)
-  landed = typed_rows(fixture / f"{name}.synthetic.json", fields)
   board: dict[str, Any] = {
       "rows_source": meta["rows_source"],
       "rows_synthetic": meta["rows_synthetic"],
@@ -943,11 +984,14 @@ def _table_board(name: str, metrics: Sequence[Mapping[str, Any]],
       },
       "pairs": pairs,
       "columns": columns,
-      "rules": row_checks.check(source, landed, fields),
+      "rules": rules_of(by_id.get(RULE_METRIC, [])),
   }
   if meta.get("partition_column"):
-    board["partition"] = row_checks.partition_skew(source, landed,
-                                                   meta["partition_column"])
+    fields = meta["fields"]
+    board["partition"] = row_checks.partition_skew(
+        typed_rows(fixture / f"{name}.source.json", fields),
+        typed_rows(fixture / f"{name}.synthetic.json", fields),
+        meta["partition_column"])
   return board
 
 
