@@ -104,7 +104,7 @@ describe("the BFF in mock mode", { timeout: 60_000 }, () => {
 
   it("/api/facets lists every filter option", () => {
     // The storyline's 40, the two evaluations of the adjusted-keys launch, the isolated-forest launch's one and
-    // the sweeps launches' sixteen.
+    // the sweeps launches' seventeen.
     expect(facets.counts.evaluations).toBe(EVALUATIONS);
     expect(facets.relationship_models).toEqual(["adjusted_keys_demo", "isolated_forest_demo", "thelook_demo"]);
     expect(facets.engines).toEqual(["b1_rag", "b2_library", "b3_diffusion", "b4_great"]);

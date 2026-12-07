@@ -48,6 +48,7 @@ import { columnSummaries, countStatuses, familyCards, heatmapModel, tableNames }
 import { poolLookup } from "./lib/pools";
 import { generationRegion, projectOf, toleranceOf } from "./lib/record";
 import { evaluationRoutes } from "./lib/routes";
+import { RULE_IDS } from "./lib/rules";
 import {
   declaresNoEdges,
   FILTER_MIN_TABLES,
@@ -67,6 +68,7 @@ import { ModelSummaryCard } from "./panels/ModelSummary";
 import { PairsPanel } from "./panels/PairsPanel";
 import { ParamsPanel } from "./panels/ParamsPanel";
 import { PrivacyPanel } from "./panels/PrivacyPanel";
+import { RulesPanel } from "./panels/RulesPanel";
 import { RelationalPanel } from "./panels/RelationalPanel";
 import { RunHeader } from "./panels/RunHeader";
 import { Scorecards, type OpenTarget } from "./panels/Scorecards";
@@ -580,7 +582,15 @@ function RunPageContent() {
         </TabsContent>
         <TabsContent value="pairs">
           {tab === "pairs" ? (
-            <PairsPanel evaluationId={evaluationId} metrics={scopedMetrics} table={table} noMetrics={noMetrics} />
+            <div className="grid gap-6">
+              <RulesPanel metrics={scopedMetrics} table={table} catalogueVersion={evaluation.catalogue_version} />
+              <PairsPanel
+                evaluationId={evaluationId}
+                metrics={scopedMetrics.filter((m) => !RULE_IDS.has(m.metric_id))}
+                table={table}
+                noMetrics={noMetrics}
+              />
+            </div>
           ) : null}
         </TabsContent>
         <TabsContent value="privacy">

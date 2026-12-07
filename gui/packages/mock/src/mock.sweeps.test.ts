@@ -11,7 +11,7 @@ import {
 } from "@synthetic-platform/contracts";
 import { beforeAll, describe, expect, it } from "vitest";
 
-import { getMockDataset, ROUTES_EVALUATION, SWEEP_SPECS, type MockDataset } from "./index";
+import { getMockDataset, ROUTES_EVALUATION, RULES_EVALUATION, SWEEP_SPECS, type MockDataset } from "./index";
 
 let data: MockDataset;
 let latest: Map<string, EvaluationDataHistoryRow>;
@@ -57,7 +57,7 @@ describe("the engine's routes in the mock (ADR 0051)", { timeout: 60_000 }, () =
   });
 
   it("the sweeps launches carry the snapshot, plan included, in their registry rows", () => {
-    for (const spec of SWEEP_SPECS) {
+    for (const spec of SWEEP_SPECS.filter((s) => s.tables.includes("users"))) {
       const row = latest.get(spec.id)!;
       expect(row.params_source, spec.id).toBe("validation_runs");
       const plan = parseGenerationPlan(row.generation_params);
@@ -87,5 +87,33 @@ describe("the engine's routes in the mock (ADR 0051)", { timeout: 60_000 }, () =
     );
     expect(pool?.values.length).toBeGreaterThan(0);
     expect(pool!.target).toBeGreaterThanOrEqual(pool!.values.length);
+  });
+});
+
+describe("rules within a row in the mock (ADR 0051 D3)", { timeout: 60_000 }, () => {
+  it(`${RULES_EVALUATION}: orders' three order rules, broken by b1's independent marginals, kept by the source`, () => {
+    const rows = data.metrics.filter((m) => m.evaluation_id === RULES_EVALUATION);
+    expect(latest.get(RULES_EVALUATION)!.catalogue_version).toBe("1.1.0");
+    const rules = rows.filter((m) => m.metric_id === "pair.rule_violation_rate");
+    expect(rules.map((m) => (m.detail as { rule_id: string }).rule_id).sort()).toEqual([
+      "ordered: created_at, delivered_at",
+      "ordered: created_at, shipped_at",
+      "ordered: shipped_at, delivered_at",
+    ]);
+    for (const m of rules) {
+      expect(m.baseline_value, m.column_name!).toBe(0);
+      expect(m.value!, m.column_name!).toBeGreaterThan(0.05);
+      expect(m.status).toBe("fail");
+      expect(m.level).toBe("pair");
+    }
+    const max = rows.find((m) => m.metric_id === "table.rule_violation_max")!;
+    expect(max.value).toBe(Math.max(...rules.map((m) => m.value!)));
+    expect(max.detail).toMatchObject({ rules: 3, rules_counted: 3, rules_broken: 3 });
+    // No other evaluation is under catalogue 1.1.0: no rule rows anywhere else.
+    expect(
+      data.metrics
+        .filter((m) => m.metric_id.includes("rule_violation"))
+        .every((m) => m.evaluation_id === RULES_EVALUATION),
+    ).toBe(true);
   });
 });

@@ -521,6 +521,16 @@ export const concepts = defineConcepts([
     links: [catalogueLink],
   },
   {
+    id: "eval:row-rules",
+    title: "Rules within a row",
+    purpose:
+      "Rules the source obeys inside each row — an order between two columns, columns NULL on the same rows, a value that fixes another, a calendar part of a timestamp — discovered on a source sample and counted on the landed rows. A correlation near the source's can hide many rows that break such a rule, which the share broken shows next to the source's own share.",
+    pitfalls:
+      "Catalogue 1.1.0 and later only; a table whose source obeys no rule writes no row, which is not a failure.",
+    links: [{ label: "ADR 0051 — rules within a row as metrics (D3)", url: ADR_0051, kind: "adr" }],
+    level: "pair",
+  },
+  {
     id: "eval:heatmap",
     title: "Column × metric heatmap",
     purpose:

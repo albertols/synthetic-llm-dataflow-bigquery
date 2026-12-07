@@ -42,6 +42,7 @@ import {
 
 import {
   ADJUSTED_EVALUATIONS,
+  RULE_ENTRIES,
   SWEEP_SPECS,
   ADJUSTED_LAUNCH,
   ADJUSTED_MODEL,
@@ -87,6 +88,12 @@ function profile(
   expect(found, `${m.evaluation_id} ${m.table_name} ${kind} ${side} ${scope.column ?? scope.edge ?? ""}`).toBeDefined();
   return found!.payload as Record<string, unknown>;
 }
+
+/** A sweeps-launch evaluation's own catalogue, when it names one. */
+const specCatalogue = (index: number) => {
+  const version = SWEEP_SPECS.find((s) => s.index === index)?.catalogueVersion;
+  return version ? { catalogueVersion: version } : {};
+};
 
 describe("the storyline", { timeout: 60_000 }, () => {
   it("has 40 evaluations over 8 weeks, RUNNING then FINAL (plus the two of the adjusted-keys launch, the isolated-forest one and the sweeps launches')", () => {
@@ -276,7 +283,7 @@ describe("metrics recompute from the profiles with packages/stats", { timeout: 6
 
   it("status, score and detail are what the evaluator's to_metric_row writes; scores roll up the rows", () => {
     for (const m of data.metrics) {
-      const metric = catalogueById[m.metric_id as MetricId];
+      const metric = catalogueById[m.metric_id as MetricId] ?? RULE_ENTRIES[m.metric_id]!;
       const detail = (m.detail ?? {}) as Record<string, unknown>;
       // What the producer handed the scorer: the stored numbers, its own detail (the scorer's
       // notes are re-derived) and, for an edge, whether the launch enforced it.
@@ -284,7 +291,7 @@ describe("metrics recompute from the profiles with packages/stats", { timeout: 6
       // A stored NULL that detail.nonfinite marks was ±∞ when the scorer read it (json_safe).
       const inf = detail.nonfinite === "+inf" ? Infinity : detail.nonfinite === "-inf" ? -Infinity : null;
       const reading = {
-        value: m.value ?? (catalogueById[m.metric_id as MetricId].uses_ci_bound ? null : inf),
+        value: m.value ?? (metric.uses_ci_bound ? null : inf),
         ciLow: m.ci_low,
         ciHigh: m.ci_high,
         noiseFloor: m.noise_floor,
@@ -354,7 +361,8 @@ describe("the mock mirrors what the pipeline writes", { timeout: 60_000 }, () =>
         !(m.detail && typeof m.detail === "object" && typeof (m.detail as { reason?: unknown }).reason === "string"),
     );
     expect(missing.map((m) => `${m.evaluation_id} ${m.metric_id}`).slice(0, 5)).toEqual([]);
-    expect(data.metrics.filter((m) => m.metric_id.startsWith("pair.") && m.status === "not_evaluated").length).toBe(72);
+    // The storyline's and the forest's; eval-0060's standalone orders adds two (num_of_item has one level).
+    expect(data.metrics.filter((m) => m.metric_id.startsWith("pair.") && m.status === "not_evaluated").length).toBe(74);
   });
 
   it("interval-method rows carry their CI, never a scalar floor, as the producers do (Ruling R41)", () => {
@@ -524,8 +532,9 @@ describe("the mock mirrors what the pipeline writes", { timeout: 60_000 }, () =>
 
   it("the catalogue version changes once across the storyline", () => {
     const versions = [...latest.values()].map((r) => [idx(r.evaluation_id), r.catalogue_version] as const);
-    expect(new Set(versions.map(([, v]) => v))).toEqual(new Set(["0.9.0", "1.0.0"]));
-    for (const [i, v] of versions) expect(v).toBe(catalogueVersionOf({ index: i }));
+    // The sweeps launches add one evaluation under catalogue 1.1.0, with the rule metrics (eval-0060, rules.ts).
+    expect(new Set(versions.filter(([i]) => i <= 43).map(([, v]) => v))).toEqual(new Set(["0.9.0", "1.0.0"]));
+    for (const [i, v] of versions) expect(v).toBe(catalogueVersionOf({ index: i, ...specCatalogue(i) }));
   });
 
   it("one reference digest is profiled on both tiers; a legacy snapshot has a NULL tier", () => {

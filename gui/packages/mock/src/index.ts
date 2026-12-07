@@ -30,7 +30,8 @@ export { baseRunId, launchDigest, referenceDigest, rowsFor, snapshotEra, tableRu
 export { chunkRow, EMBEDDING_DIM, MAX_ROW_DOC_ROWS, type ChunkMetaRow, type RagSet } from "./rag";
 export { MODEL_URIS, EMBEDDER_URIS, STORYLINE, type EvalSpec } from "./storyline";
 export { FREE_TEXT_POOL_MAX } from "./synth";
-export { ROUTES_EVALUATION, SWEEP_SPECS, SWEEPS_FIRST_INDEX } from "./sweeps";
+export { ROUTES_EVALUATION, RULES_EVALUATION, SWEEP_SPECS, SWEEPS_FIRST_INDEX } from "./sweeps";
+export { RULE_ENTRIES, RULE_MAX, RULE_RATE, RULES_CATALOGUE } from "./rules";
 export {
   EDGES,
   edgeLabel,

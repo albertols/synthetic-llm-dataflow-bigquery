@@ -45,6 +45,7 @@ import {
 } from "./ids";
 import { buildRagSets, type RagSet } from "./rag";
 import { mockConfigDigest, mockGenerationJobName, mockValues, mockVersions, RELATIONSHIPS_URI } from "./record";
+import { hasRuleMetrics, ruleMetrics } from "./rules";
 import { buildRuns } from "./runs";
 import { buildSourceStats } from "./sourceStats";
 import { EMBEDDER_URIS, MODEL_URIS, STORYLINE, type EvalSpec } from "./storyline";
@@ -70,7 +71,8 @@ export const SAMPLE_ROWS = 1500;
 export const WIDE_SAMPLE_ROWS = 400;
 const EVALUATOR_VERSIONS = ["0.1.0", "0.2.0"];
 /** The catalogue moved 0.9.0 → 1.0.0 after the first ten evaluations (not_comparable across it). */
-export const catalogueVersionOf = (spec: Pick<EvalSpec, "index">) => (spec.index <= 10 ? "0.9.0" : "1.0.0");
+export const catalogueVersionOf = (spec: Pick<EvalSpec, "index" | "catalogueVersion">) =>
+  spec.catalogueVersion ?? (spec.index <= 10 ? "0.9.0" : "1.0.0");
 
 /** The evaluator of an evaluation: the spec's own, else 0.1.0 up to eval-0020 and 0.2.0 after (it changes the plan digest). */
 const evaluatorVersionOf = (spec: Pick<EvalSpec, "index" | "evaluatorVersion">) =>
@@ -487,6 +489,8 @@ function evaluateSpec(
     }
     const numericPairs = (NUMERIC_PAIRS[table.name] ?? []).map((n) => table.columns.find((c) => c.name === n)!);
     ev.pairs(numericPairs, CATEGORICAL_PAIRS[table.name] ?? []);
+    // Catalogue 1.1.0 (ADR 0051 D3): the rules the source obeys within a row, counted on the landed rows (rules.ts).
+    if (hasRuleMetrics(catalogueVersionOf(spec))) ruleMetrics(ev);
     ev.rows();
     const distances = ev.result.columnDistances;
     const meanDistance = distances.reduce((a, b) => a + b, 0) / Math.max(distances.length, 1);

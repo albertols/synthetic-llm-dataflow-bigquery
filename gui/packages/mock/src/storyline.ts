@@ -97,6 +97,8 @@ export interface EvalSpec {
   scoredAs?: Record<string, ColumnKind>;
   /** The evaluator's version, when not the storyline's (0.1.0 up to eval-0020, then 0.2.0). */
   evaluatorVersion?: string;
+  /** The catalogue the evaluation applied, when not the storyline's (0.9.0 up to eval-0010, then 1.0.0). */
+  catalogueVersion?: string;
   /** The generator's version (`<base>-<branch>-<sha7>`), when every seed of a sweep shares one (sweeps.ts). */
   generatorVersion?: string;
 }
