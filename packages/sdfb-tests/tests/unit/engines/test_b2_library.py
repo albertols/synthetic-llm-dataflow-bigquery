@@ -19,8 +19,8 @@ spine (fit-once profiling), post-hoc fidelity enforcement, the free-text
 LLM hook honoring ``cfg.similarity``, pickling across the Beam worker
 boundary, and the empirical-vs-sdgx backend seam.
 
-All pure-laptop: the engine's default backend is the deterministic NumPy
-one, so no GPU/GCP/torch/sdgx is required. The sdgx backend has its own file
+All pure-laptop: the engine's default backend, the copula, is NumPy only
+and deterministic, so no GPU/GCP/torch/sdgx is required. The sdgx backend has its own file
 (``test_b2_sdgx_backend.py``).
 """
 

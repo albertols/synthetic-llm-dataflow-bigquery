@@ -17,13 +17,12 @@ Three backends sit behind one interface:
 
 * :class:`EmpiricalBackend` — pure NumPy. Fits per-column empirical
   distributions and samples vectorized on CPU. Deterministic given a seed.
-  This is the default (``generation.b2_backend: empirical``), the offline
-  fallback, and what the 5 ``GenerationEngine`` ABC contract tests pin.
-  It draws every column on its own.
+  It draws every column on its own: ``generation.b2_backend: empirical``,
+  every release before 2026-12-06, and the fallback of the two below.
 
 * ``CopulaBackend`` (``copula_backend.py``, ADR 0049) — a Gaussian copula
   over the columns' own profiles, the one of ``sdfb_core.engines.joint``
-  (ADR 0048). NumPy only, deterministic given a seed.
+  (ADR 0048). NumPy only, deterministic given a seed. The default.
 
 * ``SdgxBackend`` (``sdgx_backend.py``, ADR 0049) — fits ``sdgx``'s CTGAN
   on the reference rows. Needs the ``library`` extra.

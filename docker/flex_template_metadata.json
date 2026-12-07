@@ -125,7 +125,7 @@
     {
       "name": "engine",
       "label": "Generation engine",
-      "helpText": "b1_rag (RAG over reference rows) or b2_library (column profiles; an sdgx model over them when the config file's generation.b2_backend names one). Generation defaults to b1_rag when it is omitted.",
+      "helpText": "b1_rag (RAG over reference rows) or b2_library (column profiles, whose columns b2_backend pairs). Generation defaults to b1_rag when it is omitted.",
       "isOptional": true,
       "regexes": [
         "^(b1_rag|b2_library)$"
@@ -294,6 +294,15 @@
       "isOptional": true,
       "regexes": [
         "^(centroid|kcenter|kcenter_rotate)?$"
+      ]
+    },
+    {
+      "name": "b2_backend",
+      "label": "b2_library backend",
+      "helpText": "b2_library only (ADR 0049): what decides how the columns of a row go together. copula (default) = a Gaussian copula fitted on the reference sample, the columns that are functions of others computed | empirical = every column on its own, as before 2026-12-06 | sdgx_ctgan = sdgx's GAN (the image's library extra) | sdgx_copula = the deprecated name of copula.",
+      "isOptional": true,
+      "regexes": [
+        "^(empirical|copula|sdgx_ctgan|sdgx_copula)?$"
       ]
     },
     {

@@ -52,6 +52,7 @@ from sdfb_core.engines.b2_library import B2LibraryEngine
 from sdfb_core.engines.b2_library import backends as b2_backends
 from sdfb_core.engines.b2_library import sdgx_backend
 from sdfb_core.engines.b2_library.backends import EmpiricalBackend
+from sdfb_core.engines.b2_library.copula_backend import CopulaBackend
 from sdfb_core.engines.b2_library.fidelity import ColumnKind, profile_table
 from sdfb_core.engines.b2_library.frame import null_patterns, reference_axes
 from sdfb_core.engines.b2_library.sdgx_backend import SdgxBackend, joint_frame
@@ -473,12 +474,19 @@ def _ctx(rows, digest: str = "rides-digest") -> GenerationContext:
   )
 
 
-def test_the_default_backend_is_empirical(caplog):
-  assert DEFAULT_CONFIG.generation.b2_backend == "empirical"
+def test_the_default_backend_fits_nothing_of_sdgx(caplog, monkeypatch):
+  """The default is this repository's copula (ADR 0049, revised
+    2026-12-06): no sdgx model is fitted and no fallback is said."""
+  assert DEFAULT_CONFIG.generation.b2_backend == "copula"
+
+  def _never(*_args):
+    raise AssertionError("the default backend must not fit an sdgx model")
+
+  monkeypatch.setattr(sdgx_backend, "_fit_model", _never)
   engine = B2LibraryEngine()
   with caplog.at_level(logging.INFO, logger="sdfb.milestone"):
     engine.setup(FakeModelClient(responses=[]), _ctx(_rides(300)))
-  assert isinstance(engine._backend, EmpiricalBackend)
+  assert isinstance(engine._backend, CopulaBackend)
   assert not _fallbacks(caplog)
 
 

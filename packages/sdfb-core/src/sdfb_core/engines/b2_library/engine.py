@@ -121,12 +121,12 @@ class B2LibraryEngine(GenerationEngine):
   """Library-wrapper engine: fit-once statistical model + free-text LLM hook.
 
     The backend is chosen at ``setup`` time, by ``generation.b2_backend``
-    (ADR 0049): ``empirical`` (the default, every column drawn on its own
-    from its profile), ``copula`` (a Gaussian copula over those profiles,
-    :class:`CopulaBackend`) or ``sdgx_ctgan`` (sdgx's GAN,
-    :class:`SdgxBackend`). The last two decide how the columns of a row go
-    together while the profiles still decide the values. ``backend``
-    overrides the configuration, for a test or a script.
+    (ADR 0049): ``copula`` (the default, a Gaussian copula over the column
+    profiles, :class:`CopulaBackend`), ``empirical`` (every column drawn on
+    its own from its profile) or ``sdgx_ctgan`` (sdgx's GAN,
+    :class:`SdgxBackend`). The copula and the GAN decide how the columns of
+    a row go together while the profiles still decide the values.
+    ``backend`` overrides the configuration, for a test or a script.
     """
 
   name = "b2_library"

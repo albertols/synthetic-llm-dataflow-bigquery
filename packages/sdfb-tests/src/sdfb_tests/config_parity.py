@@ -67,8 +67,13 @@ MODEL_LAUNCH_ATTRS = frozenset({
     "max_parallel_jobs", "prep_workers", "batch_index", "batch_count",
     "generator_defaults_digest"
 })
+# A flag master's CLI did not have and that is no launch key: ADR 0049's b2
+# backend, a file key until 2026-12-06. The namespace golden does not compare
+# it; tests/unit/config/test_b2_backend_key.py pins its value on every master
+# argv instead.
+NEW_FLAG_ATTRS = frozenset({"b2_backend"})
 EXCLUDED_ATTRS = frozenset({"config_uri", "config_resolution"
-                           }) | MODEL_LAUNCH_ATTRS
+                           }) | MODEL_LAUNCH_ATTRS | NEW_FLAG_ATTRS
 
 # A key master's CLI did not have: a Composer-only DAG parameter then.
 ABSENT = "<absent on master>"
@@ -608,6 +613,8 @@ MASTERS_VALUES: dict[str, object] = {
     "generation.row_structure": "independent",
     "generation.min_value_count": 0,
     "free_text.closed_vocabulary_unseen_mass": None,
+    # A key since 2026-12-03 (ADR 0049); every release drew b2 this way.
+    "generation.b2_backend": "empirical",
 }
 
 

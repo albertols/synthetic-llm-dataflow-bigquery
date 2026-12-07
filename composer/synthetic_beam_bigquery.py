@@ -965,6 +965,19 @@ default_dag_params = {
             "Change ONE arm per run, with the pool digest cleared "
             "first (RUN_PLAYBOOK §6c), or the arm measures nothing.",
         ),
+    "b2_backend":
+        Param(
+            default=DEFAULTS["b2_backend"],
+            type="string",
+            enum=["copula", "empirical", "sdgx_ctgan"],
+            description="b2_library only (ADR 0049): what decides how the "
+            "columns of a row go together. copula (default) = a Gaussian "
+            "copula fitted on the reference sample, the columns that are "
+            "functions of others computed. empirical = every column on its "
+            "own, as before 2026-12-06. sdgx_ctgan = sdgx's GAN, about a "
+            "minute of CPU per table (the image's library extra). The values "
+            "come from the column profiles under each.",
+        ),
     "config_uri":
         Param(
             default=DEFAULTS["config_uri"],

@@ -399,6 +399,15 @@ def test_a_files_hardware_values_are_the_params_allowed_ones():
                                       "enum"))) == set(allowed), key
 
 
+def test_the_b2_backend_param_offers_each_backend_but_the_old_name():
+  """ADR 0049, revised 2026-12-06: a trigger sets the b2 backend, and the
+  form leaves out `sdgx_copula`, the deprecated name of `copula` that the
+  flag and a config file still accept."""
+  enum = ast.literal_eval(_kw(_params()["b2_backend"], "enum"))
+  assert set(enum) == {"copula", "empirical", "sdgx_ctgan"}
+  assert "b2_backend" in M.GENERATOR_PARAMS
+
+
 class _NotFoundError(Exception):
   """Stands in for google.api_core.exceptions.NotFound."""
 

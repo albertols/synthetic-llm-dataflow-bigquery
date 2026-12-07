@@ -18,8 +18,8 @@ generation strategy. B.2 differences: the bulk sampler is the fitted
 statistical backend (reported via `backend=`), and free-text pools build
 lazily per batch, so there is no `pool_sources` field at setup time.
 
-Design: docs/DESIGN.md §4 Relational generation
-(ADR 0031, 0036, 0037).
+Design: docs/DESIGN.md §2 Engines; §4 Relational generation
+(ADR 0031, 0036, 0037, 0049).
 """
 
 # Test module: pytest fixtures and white-box access are intentional.
@@ -148,7 +148,8 @@ def test_b2_setup_logs_one_generation_plan(monkeypatch):
   kwargs = plans[0]
   assert kwargs["engine"] == "b2_library"
   assert kwargs["table"] == _SCHEMA.fqn
-  assert kwargs["backend"] == "empirical"
+  # The default backend (ADR 0049, revised 2026-12-06).
+  assert kwargs["backend"] == "copula"
   plan = json.loads(kwargs["plan"])
   assert plan == {
       "categorical": ["code"],

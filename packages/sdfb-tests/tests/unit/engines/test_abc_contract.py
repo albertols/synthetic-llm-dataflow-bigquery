@@ -45,9 +45,9 @@ from sdfb_tests.fakes import FakeModelClient, MinimalEngine
 
 # Each param is a zero-arg factory that builds a fresh engine. Classes are
 # valid factories (``MinimalEngine()``); engines needing constructor args use
-# a lambda. B.2 runs its default backend (`generation.b2_backend: empirical`),
-# the deterministic NumPy one the reproducibility contract is written for: an
-# sdgx model is not the same model twice across machines (ADR 0049).
+# a lambda. B.2 runs its default backend (`generation.b2_backend: copula`),
+# NumPy only and deterministic, as the reproducibility contract asks: an sdgx
+# model is not the same model twice across machines (ADR 0049).
 @pytest.fixture(
     params=[
         pytest.param(MinimalEngine, id="MinimalEngine"),

@@ -160,7 +160,9 @@ def test_the_moved_defaults_move_b1_rows_and_no_others(tmp_path):
   """Today's defaults against master's rows, master's batch seeds kept:
     `b1_rag` now draws the columns of a row together, so its rows and the
     relational launch's (two b1 tables) are other rows of the same shape;
-    `b2_library` reads none of the moved keys and lands its golden rows.
+    `b2_library` now defaults to the copula, which the customers fixture's
+    ten reference rows are too few to fit (it draws as `empirical` and says
+    so), so it lands its golden rows.
 
     As many rows are generated. One that repeats an earlier row whole is
     rejected, as ever, and a three-column table whose columns are functions

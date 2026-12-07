@@ -225,16 +225,17 @@ settings:
   generation.b2_backend:
     label: Backend, b2
     group: Row structure
-    purpose: 'What decides how the columns of a b2_library row go together: empirical draws each column
-      on its own; copula fits a Gaussian copula on the reference sample; sdgx_ctgan fits sdgx''s GAN.'
-    up: 'copula: columns that rise and fall together in the source do so in what lands, and columns
-      NULL on the same rows stay NULL together. sdgx_ctgan: a GAN in its place, a minute of CPU per
-      table and less predictable.'
-    down: 'empirical (default): every marginal kept, no dependence between columns.'
-    tip: Set it in a config file (--config_uri). The values come from the column profiles under every
-      backend, so marginals, NULL rates and ranges do not move. copula is NumPy only and the same on
-      every worker. sdgx_ctgan needs the image's library extra; when sdgx cannot fit, the table is
-      generated as empirical and b2_backend_fallback says why. sdgx_copula is the deprecated name of
+    purpose: 'What decides how the columns of a b2_library row go together: copula fits a Gaussian copula
+      on the reference sample; empirical draws each column on its own; sdgx_ctgan fits sdgx''s GAN.'
+    up: 'copula (default): columns that move together in the source do so in what lands, columns NULL
+      together stay so, and a column computed from others keeps its rule. sdgx_ctgan: a GAN, a minute
+      of CPU per table.'
+    down: 'empirical: every marginal kept, no dependence between columns.'
+    tip: The values come from the column profiles under every backend, so marginals, NULL rates and ranges
+      do not move; a column computed from others is the one exception. copula is NumPy only and the same
+      on every worker, and below 30 reference rows it draws as empirical and b2_backend_fallback says so.
+      empirical is how every release before 2026-12-06 drew; set it back with the flag, the DAG parameter
+      or a config file. sdgx_ctgan needs the image's library extra. sdgx_copula is the deprecated name of
       copula.
     formula: C(u_1,\dots,u_k) = \Phi_{\Sigma}\left(\Phi^{-1}(u_1),\dots,\Phi^{-1}(u_k)\right)
     refs:
