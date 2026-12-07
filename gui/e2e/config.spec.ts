@@ -114,9 +114,9 @@ test("amp: a deep link opens a sheet with its Docs differ note", async ({ page }
   const sheet = page.getByRole("dialog", { name: "Similarity" });
   await expect(sheet).toBeVisible();
   await expect(sheet.getByText(/Docs differ: similarity means different things in b1 and b2/)).toBeVisible();
-  await expect(sheet.getByRole("link", { name: /_fidelity\.py:244/ })).toHaveAttribute(
+  await expect(sheet.getByRole("link", { name: /_fidelity\.py:242/ })).toHaveAttribute(
     "href",
-    /github\.com\/albertols\/synthetic-llm-dataflow-bigquery\/blob\/[0-9a-f]{40}\/.+#L244$/,
+    /github\.com\/albertols\/synthetic-llm-dataflow-bigquery\/blob\/[0-9a-f]{40}\/.+#L242$/,
   );
 });
 
