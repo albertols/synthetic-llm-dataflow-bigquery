@@ -47,6 +47,7 @@ from sdfb_evaluation.cli.fixture import load_fixture
 from sdfb_evaluation.cli.main import main
 from sdfb_evaluation.context.plan import Knobs
 from sdfb_evaluation.report import store
+from sdfb_evaluation.report.render import compare
 
 from .helpers import NOW, write_fixture
 
@@ -298,3 +299,42 @@ def test_no_source_row_or_a_failure_leaves_the_tables_row_unevaluated(
     (row,) = rules_block(spec, views, failure).metrics
     assert (row.metric_id, row.value) == (WORST, None)
     assert reason in row.detail["reason"]
+
+
+def test_compare_tells_two_rules_on_one_pair_apart():
+  """A code can both fix its label and be NULL on the label's rows: two
+  rule rows under one column pair, which `compare` pairs by rule id."""
+
+  def row(rule_id: str, value: float) -> dict[str, Any]:
+    return {
+        "table_name": "visits",
+        "metric_id": RATE,
+        "level": "pair",
+        "family": "fidelity",
+        "column_name": "code",
+        "column_name_2": "label",
+        "value": value,
+        "status": "fail" if value >= 0.05 else "pass",
+        "detail": {
+            "rule_id": rule_id
+        },
+    }
+
+  def evaluation(name: str, together: float, fixed: float) -> store.Evaluation:
+    return store.Evaluation(name, [{
+        "event": "FINAL",
+        "status": "SUCCEEDED"
+    }], [
+        row("null_together: code, label", together),
+        row("determines: code, label", fixed),
+    ])
+
+  entries = compare(evaluation("a", 0.0, 0.9), evaluation("b", 0.0,
+                                                          0.1))["metrics"]
+  by_scope = {entry["scope"]: entry for entry in entries}
+  assert set(by_scope) == {
+      "null_together: code, label", "determines: code, label"
+  }
+  assert by_scope["determines: code, label"]["a"] == 0.9
+  assert by_scope["determines: code, label"]["b"] == 0.1
+  assert by_scope["null_together: code, label"]["verdict"] == "="
