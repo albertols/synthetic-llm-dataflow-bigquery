@@ -38,7 +38,7 @@ Design: docs/DESIGN.md §2 Engines; §3 Serving; §4 Relational generation;
 §5 Fidelity; §6 Throughput; §7 Validation and the dead-letter queue;
 §8 Configuration
 (ADR 0019, 0022, 0023, 0024, 0027, 0028, 0029, 0030, 0031, 0032, 0034, 0035,
-0036, 0037, 0038, 0039, 0043, 0044, 0045, 0046, 0047).
+0036, 0037, 0038, 0039, 0043, 0044, 0045, 0046, 0047, 0049).
 """
 
 # Heavy or optional dependencies are imported lazily, where they are used.
@@ -62,7 +62,7 @@ from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, get_args
 
 import apache_beam as beam
 # Side-effect import: populates ENGINE_REGISTRY at import time.
@@ -81,7 +81,8 @@ from apache_beam.options.pipeline_options import (
 from google.cloud import bigquery
 from sdfb_core.codegen import derive_bq_load_schema
 from sdfb_core.config.defaults import defaults_digest
-from sdfb_core.config.model import DEFAULT_CONFIG, GeneratorConfig, value_of
+from sdfb_core.config.model import (DEFAULT_CONFIG, B2Backend, GeneratorConfig,
+                                    value_of)
 from sdfb_core.config.resolve import (
     PROVENANCE_FILE,
     PROVENANCE_FLAG,
@@ -476,6 +477,16 @@ def parse_args(  # noqa: PLR0915 — one flat list of flags; splitting it hides 
       "duplicate PK tuples divert to the DLQ "
       "(rule_id=pk.duplicate, BLOCKER). Empty disables.")
   p.add_argument("--engine", help="Engine name registered in ENGINE_REGISTRY")
+  p.add_argument(
+      "--b2_backend",
+      choices=list(get_args(B2Backend)),
+      help="b2_library only (ADR 0049): what decides how the columns of a "
+      "row go together. copula (default) = a Gaussian copula fitted on the "
+      "reference rows, the columns that are functions of others computed. "
+      "empirical = every column on its own, as every release before "
+      "2026-12-06 drew them. sdgx_ctgan = sdgx's GAN (the library extra). "
+      "sdgx_copula = the deprecated name of copula. The values come from "
+      "the column profiles under each.")
   p.add_argument(
       "--model_uri",
       help="gs://<bucket>/synthetic/models/<family>/<model>/<version>/")

@@ -28,9 +28,9 @@ downstream may notice. YAML-native values (`true`, `4096`, `[a, b]`) are
 coerced to those encodings on the way in. This module imports nothing from
 sdfb_core but `config.defaults`: everything else may import it.
 
-Design: docs/DESIGN.md §3 Serving; §4 Relational generation; §5 Fidelity;
-§8 Configuration
-(ADR 0014, 0028, 0030, 0031, 0033, 0037, 0038, 0043, 0045, 0047, 0048).
+Design: docs/DESIGN.md §2 Engines; §3 Serving; §4 Relational generation;
+§5 Fidelity; §8 Configuration
+(ADR 0014, 0028, 0030, 0031, 0033, 0037, 0038, 0043, 0045, 0047, 0048, 0049).
 """
 from __future__ import annotations
 
@@ -118,6 +118,8 @@ CliBoolEmpty = Annotated[str, _true_or("")]
 NumericText = Annotated[str, BeforeValidator(_numeric_text)]
 CsvText = Annotated[str, BeforeValidator(_csv_text)]
 UniquenessMode = Literal["exact", "exact_chained", "streaming"]
+# ADR 0049: the values of generation.b2_backend (the launcher's choices too).
+B2Backend = Literal["empirical", "copula", "sdgx_ctgan", "sdgx_copula"]
 _OFF = _yaml_switch(on=False)
 _ON_OFF = _yaml_switch(on=True)
 
@@ -245,6 +247,14 @@ class GenerationSettings(_Section):
   # blanket constant — keep the policy a single constant + clamp, not a
   # config surface, until that metadata exists.
   temporal_max_age_years_b2: int = _const(ge=1)
+  # ADR 0049: what decides how the columns of a b2_library row go together.
+  # `copula`, the default since 2026-12-06, fits a Gaussian copula on the
+  # reference rows and computes the columns that are functions of others.
+  # `empirical` is every release before it: nothing does, each column is
+  # drawn on its own. `sdgx_ctgan` fits sdgx's GAN. The values still come
+  # from the column profiles. `sdgx_copula` is the name `copula` had while
+  # sdgx fitted it: deprecated, and it selects `copula`.
+  b2_backend: B2Backend = _flag()
   # ADR 0048: whether the draws of one row are made together. `independent`
   # is every release before it: each column from its own marginal.
   row_structure: Literal["independent", "coupled"] = _const()

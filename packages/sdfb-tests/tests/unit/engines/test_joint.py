@@ -23,10 +23,14 @@ What is pinned:
     scoring whole intervals understates a correlation, and the fit puts
     back what it loses
   - two copies of one column do not break the factorisation
+  - a column with no order of its own is ordered along the latent it
+    explains best
   - relations: a gap is derived only for a pair that is ordered AND tight; a
     total finds its parts, a flat fee among them, and the amount it has no
     column for; a looked-up column must be a function, not a tendency; two
     columns that fix each other keep one direction
+  - derive: a drawn batch obeys its rules through any engine's cells, and a
+    row keeps its own NULLs
 """
 
 from __future__ import annotations
@@ -38,11 +42,12 @@ import pytest
 from sdfb_core.engines.joint import (
     correlation,
     fit,
+    nominal_order,
     normal,
     rank_scores,
     state_scores,
 )
-from sdfb_core.engines.joint import propose
+from sdfb_core.engines.joint import derive, propose
 from sdfb_core.engines.joint import relations as rules
 
 N = 6_000
@@ -161,6 +166,30 @@ def test_a_pair_seen_together_on_too_few_rows_is_left_independent():
   assert matrix[0, 1] == 0.0
   assert matrix[0, 2] == matrix[1, 2] == 0.0
   assert np.linalg.eigvalsh(matrix).min() > 0
+
+
+def test_a_nominal_column_is_ordered_along_the_latent_it_explains_best():
+  """Three states that are thirds of `a`, numbered in no order of `a`'s:
+    the order comes back as `a`'s, whichever latent is listed first, and a
+    column no latent tells apart keeps the order it has."""
+  rng = np.random.default_rng(6)
+  a = rng.normal(size=N)
+  low, high = np.quantile(a, [1 / 3, 2 / 3])
+  codes = np.where(a > high, 0, np.where(a < low, 1, 2))  # high, low, middle
+  scores = {
+      "noise": rank_scores(rng.normal(size=N)),
+      "own": state_scores(codes, np.full(3, 1 / 3)),
+      "a": rank_scores(a),
+  }
+  assert nominal_order(codes, scores, own="own").tolist() == [1, 2, 0]
+  # Its own latent would explain it perfectly, and says nothing.
+  assert nominal_order(codes, {"own": scores["own"]}, own="own") is None
+  # Rows with no state are left out; two states need no order.
+  codes[:100] = -1
+  assert nominal_order(codes, scores, own="own").tolist() == [1, 2, 0]
+  assert nominal_order(np.minimum(codes, 1), scores, own="own") is None
+  flat = {"flat": np.zeros(N)}
+  assert nominal_order(codes, flat) is None
 
 
 # ---------------------------------------------------------------------------
@@ -318,6 +347,64 @@ def test_relations_come_out_sources_first():
   if month_rule.base == "closed":
     assert by_target.index("closed") < by_target.index("month")
   assert rules.summary(found)["relations_lag"] == 1
+
+
+# ---------------------------------------------------------------------------
+# derive: a drawn batch made to obey the rules, whatever the engine
+# ---------------------------------------------------------------------------
+class _PlainCells:
+  """The simplest engine there is: every cell is a float or None."""
+
+  def axis(self, name, cells):
+    del name
+    return np.asarray([np.nan if c is None else float(c) for c in cells])
+
+  def cell(self, name, number):
+    return round(number) if name == "month" else number
+
+
+def test_a_batch_is_made_to_obey_its_rules_and_keeps_its_own_nulls():
+  rng = np.random.default_rng(13)
+  opened, closed = _instants(rng)
+  views = [
+      rules.Column("opened", rules.INSTANT, axis=opened),
+      rules.Column("closed", rules.INSTANT, axis=closed),
+      rules.Column(
+          "month",
+          rules.NUMBER,
+          axis=rules.calendar_part(opened, "month"),
+          integral=True),
+  ]
+  found = rules.discover(views)
+  assert sorted(derive.named(r) for r in found) == [
+      "closed<-lag(opened)", "month<-calendar_part(opened)"
+  ]
+  # What a lag still draws has a latent, named for its target; a calendar
+  # part draws nothing.
+  parts = derive.part_scores(found, views)
+  assert list(parts) == ["closed"]
+  latent, scores = parts["closed"]
+  assert latent == "lag:closed" and scores.shape == opened.shape
+  assert _rank_correlation(scores, closed - opened) > 0.999
+  # A batch drawn column by column: every rule broken somewhere.
+  n = 500
+  columns = {
+      "opened": rng.choice(opened, size=n).tolist(),
+      "closed": rng.choice(closed, size=n).tolist(),
+      "month": [0.0] * n,
+  }
+  columns["closed"][0] = None  # the column's own NULL
+  columns["opened"][1] = None  # a source that is NULL
+  kept = columns["closed"][1]
+  derive.apply(found, columns, {"closed": rng.random(n)}, _PlainCells(), rng)
+  assert columns["closed"][0] is None and columns["closed"][1] == kept
+  rows = range(2, n)
+  assert all(columns["closed"][i] >= columns["opened"][i] for i in rows)
+  months = rules.calendar_part(np.asarray(columns["opened"][2:]), "month")
+  assert [columns["month"][i] for i in rows] == months.tolist()
+  assert columns["month"][1] == 0.0
+  # A relation whose columns the batch does not hold is left alone.
+  derive.apply(found, {"closed": [1.0]}, {}, _PlainCells(), rng)
 
 
 # ---------------------------------------------------------------------------

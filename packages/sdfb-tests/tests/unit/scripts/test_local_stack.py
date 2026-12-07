@@ -573,6 +573,9 @@ def test_compose_pins_its_images_and_binds_loopback_only():
 @pytest.mark.parametrize("name", [
     "config/generator.local.example.yaml",
     "config/generator.local.fixtures.example.yaml",
+    "config/generator.local.sdgx.example.yaml",
+    "config/generator.local.copula.example.yaml",
+    "config/generator.local.empirical.example.yaml",
     "config/generator.local.coupled.example.yaml",
     "config/generator.local.independent.example.yaml"
 ])
@@ -587,16 +590,20 @@ def test_local_example_configs_pin_the_environment_not_the_run(name):
   assert config.io.dlq_table.startswith("sdfb-local.")
   assert config.io.create_if_not_exists == "true"
   # Every store the file names is a table the seed step creates, and every
-  # table the seed step creates is a store the file names.
+  # table the seed step creates in a store dataset is a store the file names.
+  # Landing-table schemas kept beside them (a deployment's own target
+  # tables) live in other datasets and are not stores.
   seed = _load("seed_emulators")
-  provisioned = {
-      f"sdfb-local.{dataset}.{table}"
-      for dataset, table, _ in seed.provisioned_tables()
-  }
   named = {
       config.io.dlq_table, config.io.validation_runs_table,
       config.io.freetext_pools_table, config.io.source_stats_table,
       config.io.fk_fanout_stats_table, config.io.rag_chunks_table
+  }
+  store_datasets = {fqn.split(".")[1] for fqn in named}
+  provisioned = {
+      f"sdfb-local.{dataset}.{table}"
+      for dataset, table, _ in seed.provisioned_tables()
+      if dataset in store_datasets
   }
   assert named == provisioned
 
@@ -616,6 +623,23 @@ def test_only_the_fixture_config_changes_free_text():
   }
 
 
+@pytest.mark.parametrize("name,backend", [("sdgx", "sdgx_ctgan"),
+                                          ("copula", "copula"),
+                                          ("empirical", "empirical")])
+def test_a_backend_config_is_the_local_one_with_the_backend_on(name, backend):
+  """One key apart from generator.local.example.yaml: the b2 backend
+    (ADR 0049), pinned in a file so a measured command means what it meant
+    whatever the default is; `empirical` is the way back from the copula."""
+
+  def values(path: str) -> dict:
+    return parse_config_text((_REPO / path).read_text(), source=path)
+
+  plain = values("config/generator.local.example.yaml")
+  backed = values(f"config/generator.local.{name}.example.yaml")
+  assert backed.pop("generation") == {"b2_backend": backend}
+  assert backed == plain
+
+
 def test_the_coupled_config_is_the_local_one_plus_the_row_structure_keys():
 
   def values(name: str) -> dict:
@@ -631,7 +655,7 @@ def test_the_coupled_config_is_the_local_one_plus_the_row_structure_keys():
   assert coupled["free_text"] == {"closed_vocabulary_unseen_mass": 0.01}
 
 
-def test_the_independent_config_sets_the_three_keys_as_they_were():
+def test_the_independent_config_sets_the_moved_defaults_as_they_were():
   """The "before" of every comparison with the defaults: master's value for
     each default that moved, so the caches stored before the move are found
     again (no cache key takes a suffix)."""

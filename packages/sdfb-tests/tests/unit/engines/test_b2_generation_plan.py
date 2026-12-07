@@ -18,8 +18,8 @@ generation strategy. B.2 differences: the bulk sampler is the fitted
 statistical backend (reported via `backend=`), and free-text pools build
 lazily per batch, so there is no `pool_sources` field at setup time.
 
-Design: docs/DESIGN.md §4 Relational generation
-(ADR 0031, 0036, 0037).
+Design: docs/DESIGN.md §2 Engines; §4 Relational generation
+(ADR 0031, 0036, 0037, 0049).
 """
 
 # Test module: pytest fixtures and white-box access are intentional.
@@ -141,14 +141,15 @@ def _capture_plans(monkeypatch):
 
 def test_b2_setup_logs_one_generation_plan(monkeypatch):
   plans = _capture_plans(monkeypatch)
-  engine = get_engine("b2_library")(use_sdgx=False)
+  engine = get_engine("b2_library")()
   engine.setup(_StubClient(), _ctx())
 
   assert len(plans) == 1
   kwargs = plans[0]
   assert kwargs["engine"] == "b2_library"
   assert kwargs["table"] == _SCHEMA.fqn
-  assert kwargs["backend"] == "empirical"
+  # The default backend (ADR 0049, revised 2026-12-06).
+  assert kwargs["backend"] == "copula"
   plan = json.loads(kwargs["plan"])
   assert plan == {
       "categorical": ["code"],
@@ -162,8 +163,8 @@ def test_b2_setup_logs_one_generation_plan(monkeypatch):
 
 def test_b2_plan_logged_once_per_digest(monkeypatch):
   plans = _capture_plans(monkeypatch)
-  get_engine("b2_library")(use_sdgx=False).setup(_StubClient(), _ctx())
-  get_engine("b2_library")(use_sdgx=False).setup(_StubClient(), _ctx())
+  get_engine("b2_library")().setup(_StubClient(), _ctx())
+  get_engine("b2_library")().setup(_StubClient(), _ctx())
   assert len(plans) == 1
 
 
@@ -185,7 +186,7 @@ def test_b1_and_b2_plans_do_not_dedupe_each_other(monkeypatch):
 
   monkeypatch.setattr(b1_engine_mod, "log_milestone", _b1_spy)
 
-  get_engine("b2_library")(use_sdgx=False).setup(_StubClient(), _ctx())
+  get_engine("b2_library")().setup(_StubClient(), _ctx())
   get_engine("b1_rag")().setup(_StubClient(), _ctx())
   clear_free_text_pool_cache()
   assert len(b2_plans) == 1
@@ -250,7 +251,7 @@ def test_b2_generate_for_keys_matches_the_b1_contract():
     def generate_json(self, *, prompt, n=1, **kw):
       return [{"values": []}]
 
-  engine = get_engine("b2_library")(use_sdgx=False)
+  engine = get_engine("b2_library")()
   engine.setup(_Client(), ctx)
   keys = [(f"K{i}",) for i in range(30)]
   out = [
@@ -328,7 +329,7 @@ def test_b2_fanout_bound_logs_zero_conditional_and_omits_candidate_cap(caplog):
     def generate_json(self, *, prompt, n=1, **kw):
       return [{"values": []}]
 
-  engine = get_engine("b2_library")(use_sdgx=False)
+  engine = get_engine("b2_library")()
   with caplog.at_level(logging.INFO, logger="sdfb.milestone"):
     engine.setup(_Client(), ctx)
   assert "name=fanout_bound" in caplog.text
@@ -398,7 +399,7 @@ def test_b2_rest_columns_do_not_repeat_across_chunks():
     def generate_json(self, *, prompt, n=1, **kw):
       return [{"values": []}]
 
-  engine = get_engine("b2_library")(use_sdgx=False)
+  engine = get_engine("b2_library")()
   engine.setup(_Client(), ctx)
   keys = [(f"K{i}",) for i in range(20)]
   out = [
@@ -490,7 +491,7 @@ def test_b2_generate_for_keys_keeps_external_key_pool_tuples():
     def generate_json(self, *, prompt, n=1, **kw):
       return [{"values": []}]
 
-  engine = get_engine("b2_library")(use_sdgx=False)
+  engine = get_engine("b2_library")()
   engine.setup(_Client(), ctx)
   keys = [(f"K{i}",) for i in range(20)]
   out = [
@@ -573,7 +574,7 @@ class TestGenerateForKeysConditional:
   _MATCHES: ClassVar[dict] = {"(T,R)->right": [[("r1",), ("r2",)], []]}
 
   def test_matched_key_gets_each_candidate_once_unmatched_key_dropped(self):
-    engine = get_engine("b2_library")(use_sdgx=False)
+    engine = get_engine("b2_library")()
     engine.setup(self._Client(), self._ctx(nullable=False))
     cfg = GenerationConfig(seed=1, batch_size=1_000)
     rows = [
@@ -587,7 +588,7 @@ class TestGenerateForKeysConditional:
     assert not t2_rows
 
   def test_unmatched_key_on_a_nullable_edge_gets_null(self):
-    engine = get_engine("b2_library")(use_sdgx=False)
+    engine = get_engine("b2_library")()
     engine.setup(self._Client(), self._ctx(nullable=True))
     cfg = GenerationConfig(seed=1, batch_size=1_000)
     rows = [
@@ -644,7 +645,7 @@ class TestGenerateForKeysConditional:
     cfg = GenerationConfig(seed=1, batch_size=1_000)
     with caplog.at_level(logging.WARNING, logger="sdfb.milestone"):
       for table in ("p.land.child_a", "p.land.child_b"):
-        engine = get_engine("b2_library")(use_sdgx=False)
+        engine = get_engine("b2_library")()
         engine.setup(self._Client(), self._capping_ctx(table))
         rows = list(engine.generate_for_keys(self._KEYS, cfg, matches=matches))
         assert len(rows) == 8  # 2 keys x min(5, 2 cells x 2 cands)
@@ -654,7 +655,7 @@ class TestGenerateForKeysConditional:
     assert len(capped) == 2  # one per driven table, not one per process
 
   def test_fanout_bound_logs_conditional_count(self, caplog) -> None:
-    engine = get_engine("b2_library")(use_sdgx=False)
+    engine = get_engine("b2_library")()
     with caplog.at_level(logging.INFO, logger="sdfb.milestone"):
       engine.setup(self._Client(), self._ctx(nullable=False))
     assert "name=fanout_bound" in caplog.text
@@ -663,7 +664,7 @@ class TestGenerateForKeysConditional:
   def test_fanout_bound_logs_candidate_cap_when_present(self, caplog) -> None:
     # `candidate_cap` rides next to `conditional` in the plan payload
     # (Task 6, absent until the launcher writes it).
-    engine = get_engine("b2_library")(use_sdgx=False)
+    engine = get_engine("b2_library")()
     ctx = self._ctx(nullable=False)
     assert ctx.fanout is not None
     ctx = ctx.model_copy(update={"fanout": {**ctx.fanout, "candidate_cap": 64}})

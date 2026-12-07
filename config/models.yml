@@ -121,18 +121,31 @@ embedders:
     license: mit
     hf_repo: BAAI/bge-small-en-v1.5       # same id on ModelScope
 
-# B.2 library-wrapper engine (M1 §6). Statistical synthesizer fitted on
-# reference rows; the LLM patches free-text columns only. See ADR 0013.
+# B.2 library-wrapper engine (M1 §6). The column profiles give the values;
+# a joint model fitted once per worker on the reference rows decides how the
+# columns of a row go together (generation.b2_backend, ADR 0049); the LLM
+# patches free-text columns only. See ADR 0013.
 b2_library:
+  copula:
+    description: >-
+      The default backend since 2026-12-06 (ADR 0049, revised): the Gaussian
+      copula of sdfb_core/engines/joint (ADR 0048) over b2's own column
+      profiles, with the columns that are functions of others computed.
+      NumPy only: no package to pin, no weights to pull.
+    package: null                # this repository's own code
+    license: apache-2.0
+    fallback_backend: empirical_numpy
   sdgx:
     description: >-
-      hitsz-ids/synthetic-data-generator. CTGAN-family tabular synthesizer
-      fitted once per worker on reference_rows; vectorized sampling at
-      generate_batch. CPU-fittable, in-memory DataFrameConnector (no disk).
+      hitsz-ids/synthetic-data-generator, for generation.b2_backend:
+      sdgx_ctgan. Its CTGAN is fitted once per worker process on the
+      reference rows, directly over an in-memory DataFrameConnector (no
+      disk), on the CPU, seeded; its sample is reduced to ranks. Its Gaussian
+      copula is no longer used: the copula above replaced it.
     package: sdgx
-    version_spec: ">=0.2.0"      # mirror of sdfb-beam [library] extra pin
+    version_spec: "==0.2.4"      # mirror of sdfb-beam [library] extra pin
     model: CTGANSynthesizerModel
-    default_epochs: 100
+    default_epochs: 300          # sdgx_backend.CTGAN_EPOCHS
     license: apache-2.0
     source: pypi
     fallback_backend: empirical_numpy

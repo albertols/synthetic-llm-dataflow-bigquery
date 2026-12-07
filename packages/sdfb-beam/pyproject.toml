@@ -63,9 +63,12 @@ embedding = [
     "torch>=2.4.0",
     "safetensors>=0.4.0",
 ]
-# B.2 library-wrapper engine — candidate pinned for M1 §6 spike.
+# B.2 library engine (ADR 0049): the models `generation.b2_backend` fits.
+# Pinned exactly: 0.2.4 is the release the backend was written against and
+# the last one published. It declares `numpy<2`; the workspace's
+# `override-dependencies` (root pyproject) lifts that one pin.
 library = [
-    "sdgx>=0.2.0",  # hitsz-ids/synthetic-data-generator; revisit vs DataDreamer
+    "sdgx==0.2.4",  # hitsz-ids/synthetic-data-generator, Apache-2.0
 ]
 # Apple Silicon local stack (ADR 0047): `VLLMLocalModelClient` talks to a
 # local OpenAI-compatible server through the same `openai` client as

@@ -629,6 +629,18 @@ hashed seeds to the same row counts, columns, DLQ and `validation_runs` rows,
 and to children on landed parents. Launches without a seed, the default, are
 as on master.
 
+**Note of 2026-12-06: a scenario captured again.** A change to how an engine
+draws, with no key to put the old draws back, moves a scenario's rows under
+every value: `b2_library` now draws numbers and instants through the whole
+sorted sample ([ADR 0049](0049-b2-sdgx-joint-model.md), revised 2026-12-06).
+Master's file is still not edited. The scenario is listed in
+`config_parity.RECAPTURED` with the change, its rows captured at that change
+under master's values and batch seeds live in
+`fixtures/config_parity/pipelines_recaptured.json`, and `master_golden` lays
+them over master's. A test holds a recaptured scenario to master's row
+counts, columns, DLQ and `validation_runs` rows, and names the one column
+that moved.
+
 ### Acceptance criteria of the revision
 
 7. **AC-A1-7** An explicit DAG launch without `config_uri` resolves like

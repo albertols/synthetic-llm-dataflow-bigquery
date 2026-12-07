@@ -154,7 +154,8 @@ GENERATOR_PARAMS = ("num_rows", "engine", "batch_size", "similarity",
                     "source_stats", "fk_parent_landing", "multi_table_mode",
                     "generate_fk_relationships", "pool_seed_strategy",
                     "relationships_uri", "source_dataset", "landing_dataset",
-                    "tables", "max_tables_per_job", "prep_workers")
+                    "tables", "max_tables_per_job", "prep_workers",
+                    "b2_backend")
 # The DAG param named otherwise than its generator.yaml key.
 _TABLE_PARAM = "table_fqn"
 _PARAM_KEYS = {_TABLE_PARAM: "reference_table"}

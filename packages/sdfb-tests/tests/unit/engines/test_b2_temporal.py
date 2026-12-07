@@ -17,6 +17,9 @@ The 2026-07-20 E2E run landed 8 high-cardinality temporal columns at
 copy_ratio=1.0 because b2 resampled the observed value table verbatim.
 These tests pin the replacement: epoch round-trips per value type and a
 seeded uniform sampler that stays inside the observed [min, max].
+
+Design: docs/DESIGN.md §2 Engines
+(ADR 0049).
 """
 
 # Test module: pytest fixtures and white-box access are intentional.
@@ -24,6 +27,8 @@ seeded uniform sampler that stays inside the observed [min, max].
 
 from __future__ import annotations
 
+import contextlib
+import importlib.util
 import logging
 from datetime import UTC, date, datetime, time, timedelta
 from importlib.machinery import ModuleSpec
@@ -36,18 +41,15 @@ from sdfb_core.contracts import TableSchema
 from sdfb_core.engines import GenerationConfig, GenerationContext
 from sdfb_core.engines.b2_library import B2LibraryEngine
 from sdfb_core.engines.b2_library import backends as b2_backends
-from sdfb_core.engines.b2_library.backends import (
-    EmpiricalBackend,
-    SdgxBackend,
-    _samplable_profiles,
-)
+from sdfb_core.engines.b2_library import sdgx_backend
+from sdfb_core.engines.b2_library.backends import EmpiricalBackend
 from sdfb_core.engines.b2_library.fidelity import (
     ColumnKind,
-    ColumnProfile,
     _representative,
     enforce_value,
     profile_table,
 )
+from sdfb_core.engines.b2_library.sdgx_backend import SdgxBackend
 from sdfb_core.engines.b2_library.temporal import (
     VT_DATE,
     VT_DATETIME,
@@ -259,52 +261,6 @@ def test_empirical_backend_samples_novel_in_range_temporal():
   assert set(v for v in out["ts_low"] if v is not None) <= observed_low
 
 
-def test_sdgx_reference_frame_excludes_temporal_columns():
-  schema = TableSchema.model_validate(_SCHEMA)
-  rows = _reference_rows()
-  profiles = profile_table(schema, rows)
-  backend = SdgxBackend()
-  backend._profiles = _samplable_profiles(profiles)
-  frame = backend._reference_frame(rows, pd)
-  assert "ts" not in frame.columns and "d_str" not in frame.columns
-  assert "enum_col" in frame.columns and "event_id" in frame.columns
-  assert "code" in frame.columns  # mid-band enum: backend-sampled
-  assert "code_hc" not in frame.columns  # free-text: LLM hook owns it
-
-
-def test_sdgx_backend_temporal_branch_injects_nulls():
-  schema = TableSchema.model_validate(_SCHEMA)
-  rows = _reference_rows()
-  profiles = profile_table(schema, rows)
-  # Nullable temporal with a 30% observed null rate, hand-tuned.
-  profiles = dict(profiles)
-  p = profiles["ts"]
-  profiles["ts"] = ColumnProfile(
-      name=p.name,
-      bq_type=p.bq_type,
-      kind=p.kind,
-      nullable=True,
-      null_fraction=0.3,
-      minimum=p.minimum,
-      maximum=p.maximum,
-      temporal_value_type=p.temporal_value_type,
-      temporal_format=p.temporal_format,
-  )
-  backend = SdgxBackend()
-  backend._profiles = _samplable_profiles(profiles)
-
-  class _StubSynth:
-
-    def sample(self, n):
-      return pd.DataFrame({"event_id": [1] * n})
-
-  backend._synthesizer = _StubSynth()
-  out = backend.sample_columns(400, np.random.default_rng(5))
-  null_rate = sum(v is None for v in out["ts"]) / 400
-  assert 0.2 < null_rate < 0.4  # nulls reinjected, not dropped
-  assert any(v is not None for v in out["ts"])  # and real values sampled
-
-
 # --- sdgx compatibility probe (option 1, 2026-11-13) -----------------------
 # Every b2 table of the corp campaign logged `b2_backend_fallback
 # detail='No module named sdgx.data_connectors.dataframe_connector'`: the
@@ -337,6 +293,27 @@ _COMPATIBLE = {
 }
 
 
+@contextlib.contextmanager
+def _unseeded(seed):
+  """The seeding block without torch, which a laptop does not install."""
+  yield
+
+
+def _resampling_model(kind, frame, parts, epochs):
+  """A stand-in for a fitted sdgx model: it resamples its own frame."""
+
+  class _Model:
+
+    def sample(self, n):
+      rows = np.random.default_rng(0).integers(
+          0, len(next(iter(frame.values()))), size=n)
+      return pd.DataFrame({
+          token: values[rows] for token, values in frame.items()
+      })
+
+  return _Model()
+
+
 def _fallback_lines(caplog) -> list[str]:
   return [
       r.getMessage()
@@ -350,11 +327,12 @@ def test_sdgx_probe_reports_a_missing_install(sdgx_probe):
 
 
 def test_sdgx_probe_runs_against_the_real_environment(monkeypatch):
-  """No seam: the real `find_spec` on this machine. The laptop has no
-  `[library]` extra; the GPU image has sdgx 0.2.0. Neither can fit."""
+  """No seam: the real `find_spec` on this machine. With the `library`
+  extra (sdgx 0.2.4, ADR 0049) the fit can run; without it, it cannot."""
   monkeypatch.setattr(b2_backends, "_SDGX_PROBE", {})
-  assert b2_backends.sdgx_incompatibility() in ("sdgx_not_installed",
-                                                "sdgx_incompatible")
+  installed = importlib.util.find_spec("sdgx") is not None
+  assert b2_backends.sdgx_incompatibility() == (None if installed else
+                                                "sdgx_not_installed")
 
 
 def test_sdgx_probe_reports_the_locked_release_as_incompatible(sdgx_probe):
@@ -388,10 +366,10 @@ def test_sdgx_incompatible_falls_back_once_per_process_without_importing(
   rows = _reference_rows()
   profiles = profile_table(schema, rows)
 
-  def _never(self, reference_rows):
+  def _never(*_args):
     raise AssertionError("the doomed sdgx import must not be attempted")
 
-  monkeypatch.setattr(SdgxBackend, "_fit_sdgx", _never)
+  monkeypatch.setattr(sdgx_backend, "_fit_model", _never)
   backends = [SdgxBackend(), SdgxBackend(), SdgxBackend()]
   with caplog.at_level(logging.INFO, logger="sdfb.milestone"):
     for backend in backends:
@@ -436,10 +414,11 @@ def test_sdgx_fit_failure_falls_back_with_milestone(sdgx_probe, caplog,
   rows = _reference_rows()
   profiles = profile_table(schema, rows)
 
-  def _boom(self, reference_rows):
+  def _boom(*_args):
     raise ModuleNotFoundError("No module named 'dask'")
 
-  monkeypatch.setattr(SdgxBackend, "_fit_sdgx", _boom)
+  monkeypatch.setattr(sdgx_backend, "_fit_model", _boom)
+  monkeypatch.setattr(sdgx_backend, "_seeded", _unseeded)
   with caplog.at_level(logging.WARNING, logger="sdfb.milestone"):
     for backend in (SdgxBackend(), SdgxBackend()):
       backend.fit(rows, profiles)
@@ -461,15 +440,15 @@ def test_sdgx_fit_success_emits_backend_milestone(sdgx_probe, caplog,
   schema = TableSchema.model_validate(_SCHEMA)
   rows = _reference_rows()
   profiles = profile_table(schema, rows)
-  monkeypatch.setattr(SdgxBackend, "_fit_sdgx",
-                      lambda self, reference_rows: None)
+  monkeypatch.setattr(sdgx_backend, "_fit_model", _resampling_model)
+  monkeypatch.setattr(sdgx_backend, "_seeded", _unseeded)
   backend = SdgxBackend()
   with caplog.at_level(logging.INFO, logger="sdfb.milestone"):
     backend.fit(rows, profiles)
   assert not backend.used_fallback
   text = "\n".join(r.getMessage() for r in caplog.records)
   assert "SDFB_MILESTONE name=b2_backend_fitted" in text
-  assert "backend=sdgx" in text
+  assert "backend=sdgx_ctgan" in text
   assert "b2_backend_fallback" not in text
 
 
@@ -495,7 +474,7 @@ def test_engine_end_to_end_yields_novel_temporal_rows():
       reference_digest="temporal-digest",
       pipeline_run_id="ws1-temporal-run",
   )
-  engine = B2LibraryEngine(use_sdgx=False)
+  engine = B2LibraryEngine()
   engine.setup(FakeModelClient(responses=rows), ctx)
   records = list(
       engine.generate_batch(50, GenerationConfig(seed=3, batch_size=50)))

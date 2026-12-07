@@ -16,15 +16,17 @@
 High-cardinality DATE/TIME/TIMESTAMP columns (and date-shaped STRING
 columns) must never be resampled verbatim from the observed value table —
 the 2026-07-20 E2E run landed 8 such columns at copy_ratio=1.0. Instead
-the profile records the observed [min, max] as epoch floats and the
-backend samples uniformly within it, rendering back to the column's
-native value type / observed string format. Mirrors B.1's temporal
-novel-range behavior (b1_rag/profile.py `_profile_temporal`).
+the profile records the observed instants as sorted epoch floats and the
+backend draws through them by inverse transform, moving a draw off an
+instant a few rows share (``sdfb_core.engines.empirical_cdf``, b1's coupled
+temporal draw too), and renders back to the column's native value type /
+observed string format.
 
-Pure stdlib + the shared text_shapes detector. No Beam, no GCP, no torch.
+Pure stdlib + the shared text_shapes detector; NumPy only where a batch is
+drawn. No Beam, no GCP, no torch.
 
-Design: docs/DESIGN.md §5 Fidelity
-(ADR 0022).
+Design: docs/DESIGN.md §2 Engines; §5 Fidelity
+(ADR 0022, 0048, 0049).
 """
 
 # Heavy or optional dependencies are imported lazily, where they are used.
@@ -43,6 +45,8 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 
   import numpy as np
 
+  from sdfb_core.engines.empirical_cdf import RareTies
+
 # ColumnProfile.temporal_value_type values. Epoch units per type:
 # seconds since 1970 (datetimes and rendered strings), proleptic ordinal
 # days (dates), seconds-of-day (times). from_epoch mirrors to_epoch, so
@@ -54,6 +58,8 @@ VT_TIME = "time"  # datetime.time objects
 VT_STR = "str"  # strings in one strftime format
 
 _EPOCH_NAIVE = datetime(1970, 1, 1)
+_EPOCH_ORDINAL = _EPOCH_NAIVE.toordinal()
+_SECONDS_PER_DAY = 86_400.0
 # An inverse-CDF needs at least two quantile points to interpolate between.
 _MIN_QUANTILE_POINTS = 2
 _MAX_SECONDS_OF_DAY = 86_399.999_999
@@ -126,6 +132,24 @@ def from_epoch(x: float, value_type: str, fmt: str | None) -> object:
   return (_EPOCH_NAIVE + timedelta(seconds=x)).strftime(cast("str", fmt))
 
 
+def epoch_seconds(x: np.ndarray, value_type: str) -> np.ndarray:
+  """Epochs on ``value_type``'s own axis as seconds since 1970: the one axis
+    instants of different types share, where a rule between a date and a
+    timestamp can be read (ADR 0048). ``VT_TIME`` has no date and no place
+    on it."""
+  if value_type == VT_DATE:
+    return (x - _EPOCH_ORDINAL) * _SECONDS_PER_DAY
+  return x
+
+
+def from_epoch_seconds(seconds: float, value_type: str) -> float:
+  """Seconds since 1970 back on ``value_type``'s own axis. A date is the
+    day the instant falls in, not the nearest one."""
+  if value_type == VT_DATE:
+    return float(seconds // _SECONDS_PER_DAY) + _EPOCH_ORDINAL
+  return seconds
+
+
 def value_year(value: object, value_type: str, fmt: str | None) -> int | None:
   """The calendar year of a temporal value, or None where years don't
     apply (VT_TIME). Used by the profiler's sentinel-year split."""
@@ -165,24 +189,35 @@ def sample_temporal(
     fmt: str | None,
     n: int,
     rng: np.random.Generator,
-    quantiles: tuple[float, ...] = (),
+    ordered: np.ndarray | None = None,
+    ties: RareTies | None = None,
+    u: np.ndarray | None = None,
 ) -> list:
   """``n`` novel values within the observed epoch bounds.
 
-    With a quantile vector: inverse transform sampling over the empirical
-    CDF, so the density of instants follows the source (burst months stay
-    bursty) while every draw is still a novel in-range value. Without one:
-    uniform (pre-ADR-0022 behavior).
+    With ``ordered``, the observed instants sorted: inverse transform
+    sampling through them, so the density of instants follows the source
+    (burst months stay bursty, a busy day stays busy), and ``ties`` moves a
+    draw off an instant a few rows share, so no rare real instant comes
+    back. Without them: uniform (pre-ADR-0022 behavior).
+
+    ``u`` replaces the generator's uniforms with the caller's, one per row
+    (ADR 0049: a joint model decides where in its distribution each row's
+    value falls; this function still decides what the value is).
     """
   if minimum is None or maximum is None:
     return [None] * n
   if maximum <= minimum:
     return [from_epoch(minimum, value_type, fmt)] * n
-  if len(quantiles) >= _MIN_QUANTILE_POINTS:
-    import numpy as np  # deferred: sdfb-core stays numpy-free at import
+  if ordered is not None and ordered.size >= _MIN_QUANTILE_POINTS:
+    # deferred: this module imports without NumPy
+    from sdfb_core.engines.empirical_cdf import inverse_cdf
 
-    grid = np.linspace(0.0, 1.0, len(quantiles))
-    draws = np.interp(rng.random(n), grid, np.asarray(quantiles))
-  else:
+    draws = inverse_cdf(rng.random(n) if u is None else u, ordered)
+    if ties is not None:
+      draws = ties.spread(rng, draws)
+  elif u is None:
     draws = rng.uniform(minimum, maximum, size=n)
+  else:
+    draws = minimum + u * (maximum - minimum)
   return [from_epoch(float(x), value_type, fmt) for x in draws]

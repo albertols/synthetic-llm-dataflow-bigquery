@@ -153,10 +153,10 @@ settings:
     label: Engine
     group: Engine
     purpose: 'Which GenerationEngine runs, by its ENGINE_REGISTRY name: b1_rag (retrieval plus bounded
-      LLM pools) or b2_library (the sdgx wrapper).'
-    up: b2_library fits a library model once per worker and keeps more joint structure; numerics interpolate
-      through 11 deciles.
-    down: b1_rag samples marginals from the whole sorted sample and seeds LLM pools by retrieval.
+      LLM pools) or b2_library (column profiles).'
+    up: b2_library draws each column from its profile, numbers and instants through their whole sorted
+      sample; b2_backend can pair them.
+    down: b1_rag draws from the same marginals and seeds its LLM pools by retrieval.
     tip: Both engines sit behind one interface, so the pipeline, validation and audit are identical; swap
       with the flag.
     adrs:
@@ -219,9 +219,41 @@ settings:
     purpose: 'b2''s floor for generated dates and timestamps: max(observed min, now minus this many years).
       A column whose whole range is older keeps it.'
     up: Older dates are allowed again.
-    down: A tighter window; the decile vector's sub-floor points collapse onto the floor.
+    down: A tighter window; the sample's instants below the floor collapse onto it.
     unit: years
     tip: 'Interim policy: per-column DDL-JSON descriptions will override the constant later.'
+  generation.b2_backend:
+    label: Backend, b2
+    group: Row structure
+    purpose: 'What decides how the columns of a b2_library row go together: copula fits a Gaussian copula
+      on the reference sample; empirical draws each column on its own; sdgx_ctgan fits sdgx''s GAN.'
+    up: 'copula (default): columns that move together in the source do so in what lands, columns NULL
+      together stay so, and a column computed from others keeps its rule. sdgx_ctgan: a GAN, a minute
+      of CPU per table.'
+    down: 'empirical: every marginal kept, no dependence between columns.'
+    tip: The values come from the column profiles under every backend, so marginals, NULL rates and ranges
+      do not move; a column computed from others is the one exception. copula is NumPy only and the same
+      on every worker, and below 30 reference rows it draws as empirical and b2_backend_fallback says so.
+      empirical is how every release before 2026-12-06 drew; set it back with the flag, the DAG parameter
+      or a config file. sdgx_ctgan needs the image's library extra. sdgx_copula is the deprecated name of
+      copula.
+    formula: C(u_1,\dots,u_k) = \Phi_{\Sigma}\left(\Phi^{-1}(u_1),\dots,\Phi^{-1}(u_k)\right)
+    refs:
+    - kind: paper
+      label: Patki, Wedge & Veeramachaneni 2016 — The Synthetic Data Vault
+      url: https://doi.org/10.1109/DSAA.2016.49
+    - kind: doc
+      label: sdgx 0.2.4 (hitsz-ids, Apache-2.0)
+      url: https://github.com/hitsz-ids/synthetic-data-generator
+    - kind: paper
+      label: Xu, Skoularidou, Cuesta-Infante & Veeramachaneni 2019 — Modeling Tabular Data using Conditional
+        GAN
+      url: https://arxiv.org/abs/1907.00503
+    adrs:
+    - '0049'
+    - '0048'
+    docs:
+    - docs/designs/2026-12-03-b2-sdgx-backend.md
   generation.row_structure:
     label: Row structure
     group: Row structure

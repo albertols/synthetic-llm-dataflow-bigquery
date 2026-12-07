@@ -259,11 +259,11 @@ sampling:
 # =========================================================================
 generation:
   # Engine — Which GenerationEngine runs, by its ENGINE_REGISTRY name: b1_rag
-  # (retrieval plus bounded LLM pools) or b2_library (the sdgx wrapper).
+  # (retrieval plus bounded LLM pools) or b2_library (column profiles).
   # [--engine · ADR 0006]
-  # ↑ b2_library fits a library model once per worker and keeps more joint
-  # structure; numerics interpolate through 11 deciles. · ↓ b1_rag samples
-  # marginals from the whole sorted sample and seeds LLM pools by retrieval.
+  # ↑ b2_library draws each column from its profile, numbers and instants
+  # through their whole sorted sample; b2_backend can pair them. · ↓ b1_rag
+  # draws from the same marginals and seeds its LLM pools by retrieval.
   engine: b1_rag
 
   # Rows to generate (M) — Rows to generate (M) for a root table. A driven
@@ -307,9 +307,19 @@ generation:
   # Temporal floor, b2 (now minus years) — b2's floor for generated dates and
   # timestamps: max(observed min, now minus this many years). A column whose
   # whole range is older keeps it.
-  # ↑ Older dates are allowed again. · ↓ A tighter window; the decile
-  # vector's sub-floor points collapse onto the floor.
+  # ↑ Older dates are allowed again. · ↓ A tighter window; the sample's
+  # instants below the floor collapse onto it.
   temporal_max_age_years_b2: 10
+
+  # Backend, b2 — What decides how the columns of a b2_library row go
+  # together: copula fits a Gaussian copula on the reference sample;
+  # empirical draws each column on its own; sdgx_ctgan fits sdgx's GAN.
+  # [--b2_backend · ADR 0049, 0048]
+  # ↑ copula (default): columns that move together in the source do so in
+  # what lands, columns NULL together stay so, and a column computed from
+  # others keeps its rule. sdgx_ctgan: a GAN, a minute of CPU per table. · ↓
+  # empirical: every marginal kept, no dependence between columns.
+  b2_backend: copula
 
   # Row structure — Whether b1_rag draws the columns of a row together:
   # independent draws each from its own marginal, coupled through one

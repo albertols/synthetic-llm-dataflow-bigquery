@@ -13,10 +13,25 @@ type ProseField = "purpose" | "up" | "down";
 /**
  * Prose rewritten since master. Two keys promised effects the code does not have: they change
  * only the source_table_stats rows (A1 final review F4). client_type named a value that no
- * longer exists: the in-process MLX client is retired and vllm_local added (ADR 0047). Exactly
- * these ids and fields; each reads as master's in the snapshot only while it equals the text here.
+ * longer exists: the in-process MLX client is retired and vllm_local added (ADR 0047). engine
+ * promised an sdgx fit on every b2_library launch: the engine draws from column profiles, and a
+ * model is fitted only when b2_backend asks for one (ADR 0049). Exactly these ids and fields;
+ * each reads as master's in the snapshot only while it equals the text here.
  */
 const REWRITTEN_PROSE: Record<string, Partial<Record<ProseField, string>>> = {
+  engine: {
+    purpose:
+      "Which GenerationEngine runs, by its ENGINE_REGISTRY name: b1_rag (retrieval plus bounded LLM pools) or " +
+      "b2_library (column profiles).",
+    up:
+      "b2_library draws each column from its profile, numbers and instants through their whole sorted sample; " +
+      "b2_backend can pair them.",
+    down: "b1_rag draws from the same marginals and seeds its LLM pools by retrieval.",
+  },
+  // ADR 0049, revised 2026-12-06: b2 draws through the whole sorted sample, not a decile vector.
+  temporal_max_age_years_b2: {
+    down: "A tighter window; the sample's instants below the floor collapse onto it.",
+  },
   client_type: {
     purpose:
       "Which ModelClient generates: vllm (a server the worker owns), vllm_local (the same client over a local " +

@@ -9,15 +9,21 @@
 > **2026-11-13: the selection never shipped.** The locked `sdgx` 0.2.0 has
 > no `DataFrameConnector`, and 0.2.1–0.2.4 pin `numpy<2`; every b2 run has
 > been sampled by the NumPy `EmpiricalBackend`. See the package
-> [`README.md`](README.md#what-actually-samples-the-rows-today-the-empirical-backend).
+> [`README.md`](README.md#what-samples-the-rows-generationb2_backend).
 > **2026-11-16:** what a working `sdgx` fit would take, the alternatives
 > as published today, and three ways forward:
 > [backend assessment](../../../../../../docs/designs/2026-11-16-b2-library-backend-assessment.md).
+> **2026-12-03:** `sdgx` 0.2.4 fits, held beside numpy 2 by one override
+> ([ADR 0049](../../../../../../docs/adr/0049-b2-sdgx-joint-model.md)).
+> **2026-12-06:** the default backend is this repository's own Gaussian
+> copula, not an `sdgx` model; `sdgx`'s CTGAN stays as `sdgx_ctgan`
+> (ADR 0049's revision).
 
 ## Decision
 
 **Use `sdgx` (hitsz-ids/synthetic-data-generator), CTGAN family, pinned in
-the `[library]` extra (`sdgx>=0.2.0`).**
+the `[library]` extra (`sdgx==0.2.4` since 2026-12-03; `sdgx>=0.2.0` when
+decided).**
 
 | Candidate | License | Verdict |
 |---|---|---|
@@ -40,20 +46,39 @@ statistical bulk.
 
 ## How `sdgx` is wired (this package)
 
-- `backends.py::SdgxBackend` — deferred `import sdgx` inside `fit()` (heavy:
-  pulls torch). Fits `Synthesizer(model=CTGANSynthesizerModel(epochs=...))`
-  on an in-memory `DataFrameConnector` over `reference_rows`. The fitted
-  `Synthesizer` pickles across the Beam worker boundary.
-- Free-text / JSON / very-high-cardinality string columns are **dropped**
-  before the CTGAN fit (CTGAN models them poorly) and patched by the
-  `ModelClient` free-text hook instead (`freetext.py`).
+*Rewritten 2026-12-06: the `Synthesizer` path this section described never
+fitted (it needed a connector 0.2.0 lacks and pandas 3 broke it), and the
+Gaussian copula is no longer `sdgx`'s
+([ADR 0049](../../../../../../docs/adr/0049-b2-sdgx-joint-model.md) and its
+revision of 2026-12-06).*
+
+- `sdgx_backend.py::SdgxBackend` (`generation.b2_backend: sdgx_ctgan`) —
+  `sdgx` is imported inside `fit()` only (it pulls torch). It fits
+  `CTGANSynthesizerModel` itself, over an in-memory `DataFrameConnector`
+  with `cacher="NoCache"`, on the CPU, from a seed derived from the reference
+  digest, with numpy's and torch's process-wide generators seeded and
+  restored around each call; never through `Synthesizer`, which flips a
+  process-wide pandas option and caches rows on disk. A fitted model does
+  not pickle (its metadata holds a lambda): the pipeline builds the engine
+  on the worker.
+- The model never sees a raw value and its rows are never emitted: it is
+  fitted on normal scores, category tokens and one column naming each row's
+  NULL pattern, and its sample is reduced to each cell's position in its own
+  marginal, which the column profiles turn into values.
+- The default backend is not `sdgx`'s: `copula_backend.py::CopulaBackend`
+  fits the Gaussian copula of `sdfb_core/engines/joint` (ADR 0048), NumPy
+  only, and computes the columns that are a function of others.
+- Free-text / JSON / very-high-cardinality string columns are left out of
+  every model and patched by the `ModelClient` free-text hook instead
+  (`freetext.py`).
 - `sdgx`'s metadata/constraint API is thinner than SDV's, so range / enum /
   constant fidelity is enforced **post-hoc** locally in `fidelity.py`
   (defense-in-depth on top of the Mode-A Pandera contract).
-- `EmpiricalBackend` (pure NumPy) is the deterministic CPU baseline + the
-  laptop/offline fallback when the `[library]` extra is not installed. The
-  ABC reproducibility contract pins this backend (CTGAN RNG is not
-  bit-for-bit reproducible across machines).
+- `EmpiricalBackend` (pure NumPy) draws every column on its own: the
+  `empirical` backend, and the fallback of the other two when a fit cannot
+  run. The ABC reproducibility contract runs the default backend, the
+  copula, which is NumPy only and deterministic (CTGAN is not the same model
+  twice, across machines or runs).
 
 ## Measurements (charter AC #2 / #3)
 

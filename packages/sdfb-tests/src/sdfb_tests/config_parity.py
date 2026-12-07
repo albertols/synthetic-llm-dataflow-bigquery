@@ -33,8 +33,16 @@ now hashes. `observe_pipelines` puts master's sum back while it runs
 (`masters_batch_seed`), so the pipeline goldens still prove that nothing else
 moved.
 
-Design: docs/DESIGN.md §3 Serving; §4 Relational generation; §8 Configuration
-(ADR 0043, 0045, 0047).
+A change to how an engine draws, with no key to put the old draws back, moves
+a scenario's rows under every value. Such a scenario is listed in
+`RECAPTURED`, with the change that moved it; its rows were captured again at
+that change, under master's values and batch seeds, into
+`pipelines_recaptured.json`, which `master_golden` lays over master's file.
+Master's file is still never edited.
+
+Design: docs/DESIGN.md §2 Engines; §3 Serving; §4 Relational generation;
+§8 Configuration
+(ADR 0043, 0045, 0047, 0049).
 """
 from __future__ import annotations
 
@@ -59,8 +67,13 @@ MODEL_LAUNCH_ATTRS = frozenset({
     "max_parallel_jobs", "prep_workers", "batch_index", "batch_count",
     "generator_defaults_digest"
 })
+# A flag master's CLI did not have and that is no launch key: ADR 0049's b2
+# backend, a file key until 2026-12-06. The namespace golden does not compare
+# it; tests/unit/config/test_b2_backend_key.py pins its value on every master
+# argv instead.
+NEW_FLAG_ATTRS = frozenset({"b2_backend"})
 EXCLUDED_ATTRS = frozenset({"config_uri", "config_resolution"
-                           }) | MODEL_LAUNCH_ATTRS
+                           }) | MODEL_LAUNCH_ATTRS | NEW_FLAG_ATTRS
 
 # A key master's CLI did not have: a Composer-only DAG parameter then.
 ABSENT = "<absent on master>"
@@ -327,7 +340,30 @@ def _apply_to_parser(golden: dict[str, Any]) -> dict[str, Any]:
   return golden
 
 
-_APPLY = {"namespaces": _apply_to_namespaces, "parser": _apply_to_parser}
+# Pipeline scenarios whose rows moved on purpose with no key to put the old
+# rows back: scenario -> the change. Each one's rows at that change are in
+# `pipelines_recaptured.json`, captured with `observe_pipelines` (master's
+# values and batch seeds), and replace master's in the comparison.
+RECAPTURED: dict[str, str] = {
+    "b2_library":
+        "2026-12-06: b2_library draws numbers and instants through the whole "
+        "sorted sample, not 11 deciles (ADR 0049, revised)",
+}
+
+
+def _apply_to_pipelines(golden: dict[str, Any]) -> dict[str, Any]:
+  """Each recaptured scenario's rows are the ones captured at its change."""
+  recaptured = json.loads(
+      (GOLDENS_DIR / "pipelines_recaptured.json").read_text())
+  assert set(recaptured) == set(RECAPTURED), set(recaptured) ^ set(RECAPTURED)
+  return {**golden, **recaptured}
+
+
+_APPLY = {
+    "namespaces": _apply_to_namespaces,
+    "parser": _apply_to_parser,
+    "pipelines": _apply_to_pipelines,
+}
 
 
 def raw_golden(name: str) -> dict[str, Any]:
@@ -336,9 +372,10 @@ def raw_golden(name: str) -> dict[str, Any]:
 
 
 def master_golden(name: str) -> dict[str, Any]:
-  """A master golden with `DELIBERATE_CHANGES` applied: what the branch must
-    observe. The constants and pipeline goldens hold none of the seven keys
-    and come back unchanged."""
+  """A master golden with `DELIBERATE_CHANGES` applied, and the pipeline
+    golden with its `RECAPTURED` scenarios: what the branch must observe.
+    The constants golden holds none of the seven keys and comes back
+    unchanged."""
   golden = raw_golden(name)
   apply = _APPLY.get(name)
   return apply(copy.deepcopy(golden)) if apply else golden
@@ -576,6 +613,8 @@ MASTERS_VALUES: dict[str, object] = {
     "generation.row_structure": "independent",
     "generation.min_value_count": 0,
     "free_text.closed_vocabulary_unseen_mass": None,
+    # A key since 2026-12-03 (ADR 0049); every release drew b2 this way.
+    "generation.b2_backend": "empirical",
 }
 
 

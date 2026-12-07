@@ -264,7 +264,7 @@ class TestWorkerRelationshipCard:
 
 
 def test_b2_engine_emits_the_same_compact_entries(caplog) -> None:
-  engine = get_engine("b2_library")(use_sdgx=False)
+  engine = get_engine("b2_library")()
   with caplog.at_level(logging.INFO, logger="sdfb.milestone"):
     engine.setup(_StubClient(), _ctx())
   assert "name=generation_plan_pretty" not in caplog.text

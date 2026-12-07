@@ -17,7 +17,7 @@ Implements the shared FASTGEN spine (ADR 0013, design §2/§4):
 
   setup(model_client, ctx):       # once per Beam worker, idempotent
       profile reference_rows → per-column ColumnProfile
-      fit the statistical backend ONCE (NumPy-empirical; sdgx never fits today)
+      fit the backend ONCE (empirical, the copula, or sdgx's CTGAN: ADR 0049)
   generate_batch(n, cfg):         # many times; cheap
       vectorized-sample n rows from the fitted backend (seeded)
       enforce fidelity (constant/range/enum clamps, LOCAL to b2_library)
@@ -25,22 +25,27 @@ Implements the shared FASTGEN spine (ADR 0013, design §2/§4):
       yield GeneratedRecord
   teardown():                     # release the fitted model
 
-The engine is built in ``DoFn.setup()`` and must pickle across the worker
-boundary: all state is either plain data (profiles), a NumPy-only object
-(EmpiricalBackend), or an sdgx ``Synthesizer`` (picklable). The bulk
-sampling is CPU/NumPy — only the bounded free-text pool touches the GPU.
+The engine is built in ``DoFn.setup()``. With the empirical or the copula
+backend all its state is plain data (profiles, a correlation matrix) and it
+pickles across the worker boundary; a fitted sdgx model does not, and says
+so. The bulk sampling is CPU/NumPy — only the bounded free-text pool touches
+the GPU.
 
 PURE sdfb-core: no ``apache_beam``, no ``vllm``, no GCP. ``sdgx`` (and
-torch) are imported lazily inside the backend's ``fit()`` so importing this
-module works on a laptop with only base deps installed.
+torch) are imported lazily inside the sdgx backend's ``fit()``, so importing
+this module, and every backend but that one, works on a laptop with only
+base deps installed.
 
 Design: docs/DESIGN.md §2 Engines; §4 Relational generation; §5 Fidelity
-(ADR 0013, 0023, 0030, 0031, 0036, 0037, 0046).
+(ADR 0013, 0023, 0030, 0031, 0036, 0037, 0046, 0049).
 """
 
 from __future__ import annotations
 
 import json
+import logging
+import threading
+import zlib
 from collections.abc import Iterator, Mapping, Sequence
 from typing import Any
 
@@ -48,7 +53,9 @@ import numpy as np
 
 from sdfb_core.codegen import derive_record_model
 from sdfb_core.contracts import GeneratedRecord
-from sdfb_core.engines.b2_library.backends import EmpiricalBackend, SdgxBackend
+from sdfb_core.engines.b2_library import copula_backend
+from sdfb_core.engines.b2_library.backends import EmpiricalBackend
+from sdfb_core.engines.b2_library.copula_backend import CopulaBackend
 from sdfb_core.engines.b2_library.fidelity import (
     ColumnKind,
     ColumnProfile,
@@ -56,6 +63,7 @@ from sdfb_core.engines.b2_library.fidelity import (
     profile_table,
 )
 from sdfb_core.engines.b2_library.freetext import FreeTextHook
+from sdfb_core.engines.b2_library.sdgx_backend import SdgxBackend
 from sdfb_core.engines.base import (
     GenerationConfig,
     GenerationContext,
@@ -79,23 +87,52 @@ from sdfb_core.engines.generation_plan import (
 )
 from sdfb_core.observability import log_milestone
 
+_SDGX_PREFIX = "sdgx_"
+# `sdgx_copula` named sdgx's Gaussian copula until 2026-12-05. The copula is
+# now this repository's own (ADR 0049, revised), and a configuration that
+# still says the old name gets it: old name -> the backend it selects.
+_RENAMED_BACKENDS = {"sdgx_copula": copula_backend.NAME}
+# The old names already warned about in this process.
+_RENAMED_SAID: set[str] = set()
+_RENAMED_LOCK = threading.Lock()
+
+
+def _backend_named(choice: str) -> str:
+  """The backend `choice` selects; a renamed one is said once per process."""
+  current = _RENAMED_BACKENDS.get(choice)
+  if current is None:
+    return choice
+  with _RENAMED_LOCK:
+    said = choice in _RENAMED_SAID
+    _RENAMED_SAID.add(choice)
+  if not said:
+    log_milestone(
+        "b2_backend_renamed",
+        level=logging.WARNING,
+        asked=choice,
+        backend=current,
+        note=f"generation.b2_backend: {choice} is deprecated; "
+        f"set {current}",
+    )
+  return current
+
 
 class B2LibraryEngine(GenerationEngine):
   """Library-wrapper engine: fit-once statistical model + free-text LLM hook.
 
-    The backend is chosen at ``setup`` time. ``use_sdgx`` (default ``True``)
-    picks :class:`SdgxBackend`, which fits ``sdgx`` CTGAN only when its
-    compatibility probe passes and otherwise samples with the pure-NumPy
-    :class:`EmpiricalBackend` — every run so far: the locked sdgx 0.2.0
-    has no ``DataFrameConnector`` (b2 README). Set ``use_sdgx=False`` to
-    force the deterministic NumPy backend — this is what the ABC contract
-    tests use so reproducibility is bit-for-bit.
+    The backend is chosen at ``setup`` time, by ``generation.b2_backend``
+    (ADR 0049): ``copula`` (the default, a Gaussian copula over the column
+    profiles, :class:`CopulaBackend`), ``empirical`` (every column drawn on
+    its own from its profile) or ``sdgx_ctgan`` (sdgx's GAN,
+    :class:`SdgxBackend`). The copula and the GAN decide how the columns of
+    a row go together while the profiles still decide the values.
+    ``backend`` overrides the configuration, for a test or a script.
     """
 
   name = "b2_library"
 
-  def __init__(self, *, use_sdgx: bool = True) -> None:
-    self._use_sdgx = use_sdgx
+  def __init__(self, *, backend: str | None = None) -> None:
+    self._backend_choice = backend
     self._ctx: GenerationContext | None = None
     self._record_model: type[GeneratedRecord] | None = None
     self._profiles: dict = {}
@@ -188,25 +225,55 @@ class B2LibraryEngine(GenerationEngine):
         source_value_store=getattr(ctx, "source_value_store", None),
     )
 
-    backend = self._make_backend()
+    # The pool branch builds free-text pools and never samples a row: a
+    # joint model fitted there is a fit for nothing (a minute of CPU, for
+    # CTGAN). It also leaves the plan line to the engine that does sample,
+    # which is the one that knows whether its fit ran.
+    choice = _backend_named(self._backend_choice or
+                            ctx.generator_config.generation.b2_backend)
+    idle = choice != "empirical" and bool(getattr(ctx, "pool_branch", False))
+    backend = self._make_backend("empirical" if idle else choice, ctx)
     if ctx.reference_rows:
       backend.fit(ctx.reference_rows, self._profiles)
     self._backend = backend
-    self._log_generation_plan(ctx)
+    if not idle:
+      self._log_generation_plan(ctx)
     self._fitted = True
 
-  def _make_backend(self):
-    if self._use_sdgx:
-      return SdgxBackend()
-    return EmpiricalBackend()
+  def _make_backend(self, choice: str, ctx: GenerationContext):
+    if choice == "empirical":
+      return EmpiricalBackend()
+    # The columns this engine overwrites after sampling (parent keys, a
+    # driven child's cells, adopted candidate keys) stay out of the model:
+    # what it learned about them would be thrown away, and a key column
+    # one-hot encoded is thousands of inputs.
+    overwritten: set[str] = set()
+    for pool in self._fk_key_pools:
+      overwritten.update(pool.cols)
+    if self._fanout is not None:
+      overwritten.update(self._fanout.columns)
+    for encoder in self._candidate_keys:
+      overwritten.update(encoder.cols)
+    if choice == copula_backend.NAME:
+      # An identity column is coupled like any other and never computed
+      # from one: a row is told apart by it.
+      return CopulaBackend(skip=overwritten, drawn_only=ctx.identity_columns)
+    if not choice.startswith(_SDGX_PREFIX):
+      raise ValueError(f"unknown b2 backend {choice!r}")
+    return SdgxBackend(
+        choice.removeprefix(_SDGX_PREFIX),
+        skip=overwritten,
+        # The same reference rows give every worker the same seed.
+        seed=zlib.crc32(ctx.reference_digest.encode("utf-8")),
+    )
 
   def _backend_descriptor(self) -> str:
-    """Which bulk sampler actually serves this run — sdgx's silent
-        empirical fallback (2026-07-22: CTGAN had never run in prod) must be
-        visible here, not just in the b2_backend_fallback milestone."""
-    if isinstance(self._backend, SdgxBackend):
-      fell_back = getattr(self._backend, "_fallback", None) is not None
-      return "sdgx_fallback_empirical" if fell_back else "sdgx_ctgan"
+    """Which bulk sampler actually serves this run — a fit that fell back
+        to independent columns (2026-07-22: CTGAN had never run in prod)
+        must be visible here, not just in the b2_backend_fallback
+        milestone."""
+    if isinstance(self._backend, (CopulaBackend, SdgxBackend)):
+      return self._backend.describe()
     return "empirical"
 
   def _log_generation_plan(self, ctx: GenerationContext) -> None:
@@ -248,8 +315,10 @@ class B2LibraryEngine(GenerationEngine):
   # The dynamically-created Pydantic record model (`create_model`) is the
   # one piece of state that may not pickle reliably, so we drop it on dump
   # and rebuild it from the (picklable) `TableSchema` in `ctx` on load. The
-  # fitted backend, profiles, and free-text hook are all plain data /
-  # NumPy / picklable sdgx `Synthesizer` objects.
+  # empirical and copula backends, the profiles, and the free-text hook are
+  # all plain data. A fitted sdgx model does not pickle
+  # (`SdgxBackend.__getstate__`); the pipeline builds the engine on the
+  # worker, so nothing asks it to.
 
   def __getstate__(self) -> dict:
     state = self.__dict__.copy()
