@@ -24,6 +24,8 @@ Measured numbers behind these releases live in [`docs/releases/`](docs/releases/
 
 ### 🐛 Fixed
 
+- **`b2_library` kept a constant column's NULLs off every row.** A column NULL on most rows and one value on the others is profiled as a constant, and the post-hoc clamp (`fidelity.py::enforce_value`) copied that value over the NULLs the draw had placed, so a column NULL on 99.7 % of the source landed NULL on none of the rows. A drawn NULL now stays NULL wherever the column is nullable; a column that is not keeps getting its value. Present on master and in every release with the clamp.
+
 ### 🗑️ Removed
 
 ### 📗 Docs

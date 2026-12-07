@@ -547,14 +547,18 @@ def enforce_value(profile: ColumnProfile, value: object) -> object:
     copied verbatim, numerics are clipped to ``[min, max]``, categoricals
     are snapped to a known category if a backend produced something unseen.
     Free-text and temporal values are passed through (their samplers own support).
+    A drawn NULL stays NULL wherever the column is nullable, a constant
+    included.
     """
-  if profile.kind is ColumnKind.CONSTANT:
-    return profile.constant_value
-
   if value is None:
     # Permit None only where the schema allows it; otherwise fall back to
-    # a representative in-support value so the row stays schema-valid.
+    # a representative in-support value so the row stays schema-valid. A
+    # column NULL on most rows and one value on the others is a constant:
+    # copying its value over the drawn NULLs landed it never NULL.
     return None if profile.nullable else _representative(profile)
+
+  if profile.kind is ColumnKind.CONSTANT:
+    return profile.constant_value
 
   if profile.kind is ColumnKind.NUMERIC:
     return _enforce_numeric(profile, value)

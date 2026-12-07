@@ -246,6 +246,75 @@ def test_enforce_constant_always_copies():
   assert enforce_value(p, None) == "zendesk"
 
 
+def test_enforce_constant_keeps_a_drawn_null_where_the_column_is_nullable():
+  """A column NULL on most rows and one value on the rest is profiled
+    CONSTANT; its drawn NULLs must survive the clamp. Copying the value over
+    them made a column NULL on 99.7 % of the source NULL on none of the
+    landed rows."""
+  p = ColumnProfile(
+      name="note",
+      bq_type="STRING",
+      kind=ColumnKind.CONSTANT,
+      nullable=True,
+      null_fraction=0.9,
+      constant_value="Y",
+  )
+  assert enforce_value(p, None) is None
+  assert enforce_value(p, "something else") == "Y"
+
+
+@pytest.mark.parametrize("backend", ["empirical", "copula"])
+def test_a_mostly_null_constant_column_lands_mostly_null(backend):
+  """Invented rows: `flag` holds "Y" on 3 % of them and NULL on the rest;
+    what lands is NULL on as many rows, under every backend."""
+  schema = TableSchema.model_validate({
+      "table_info": {
+          "table_id": "p.d.sparse"
+      },
+      "schema": [
+          {
+              "name": "amount",
+              "type": "FLOAT64",
+              "mode": "REQUIRED"
+          },
+          {
+              "name": "units",
+              "type": "INT64",
+              "mode": "REQUIRED"
+          },
+          {
+              "name": "flag",
+              "type": "STRING",
+              "mode": "NULLABLE"
+          },
+      ],
+  })
+  rng = np.random.default_rng(4)
+  rows = [{
+      "amount": float(a),
+      "units": int(u),
+      "flag": "Y" if rng.random() < 0.03 else None
+  } for a, u in zip(
+      rng.lognormal(3, 1, 2_000), rng.integers(1, 9, 2_000), strict=True)]
+  engine = B2LibraryEngine(backend=backend)
+  engine.setup(
+      FakeModelClient(responses=[]),
+      GenerationContext(
+          table_schema=schema,
+          reference_rows=rows,
+          reference_digest=f"sparse-{backend}",
+          pipeline_run_id="sparse-constant",
+      ))
+  assert engine._profiles["flag"].kind is ColumnKind.CONSTANT
+  landed = [
+      r.model_dump()
+      for r in engine.generate_batch(4_000, GenerationConfig(seed=5))
+  ]
+  null_share = sum(r["flag"] is None for r in landed) / len(landed)
+  assert null_share == pytest.approx(0.97, abs=0.02)
+  assert {r["flag"] for r in landed} == {None, "Y"}
+
+
 def test_enforce_numeric_clips_to_range():
   p = ColumnProfile(
       name="score",
