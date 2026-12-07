@@ -1614,7 +1614,7 @@ metrics:
       - {label: "config/thresholds.yml — identity.unique", url: "https://github.com/albertols/synthetic-llm-dataflow-bigquery/blob/master/config/thresholds.yml"}
 
   - id: table.detection_auc
-    version: "1"
+    version: "2"
     title: "Detection AUC (classifier two-sample test)"
     level: table
     family: fidelity

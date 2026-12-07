@@ -2677,7 +2677,7 @@ export const catalogue: readonly CatalogueMetric[] = [
   },
   {
     "id": "table.detection_auc",
-    "version": "1",
+    "version": "2",
     "title": "Detection AUC (classifier two-sample test)",
     "level": "table",
     "family": "fidelity",
