@@ -381,3 +381,20 @@ def test_the_local_client_is_announced_missing_before_the_launch():
   # The last flag wins, as the launcher reads it.
   assert run_local.client_note([*argv, "--client_type=fake"],
                                installed=False) == ""
+
+
+def test_a_flat_reading_says_how_many_pairs_were_graded(loop):
+  """Lost pairs compare two runs only beside the pairs each graded."""
+  board = {
+      "dependence": {
+          "pair.cramers_v_delta": {
+              "source_dependent": 18,
+              "lost": 14,
+              "invented": 0
+          }
+      },
+      "tables": {}
+  }
+  flat = loop._flat(board)
+  assert flat["dependence lost · pair.cramers_v_delta"] == 14
+  assert flat["dependence graded · pair.cramers_v_delta"] == 18

@@ -1161,6 +1161,11 @@ def _flat(board: Mapping[str, Any]) -> dict[str, Any]:
   flat: dict[str, Any] = {}
   for metric, cell in (board.get("dependence") or {}).items():
     flat[f"dependence lost · {metric}"] = cell["lost"]
+    # How many pairs the evaluation graded as dependent: two runs whose
+    # engines route other columns to the model grade other pair sets, and
+    # their counts of lost pairs are then not comparable (ADR 0051).
+    if cell.get("source_dependent") is not None:
+      flat[f"dependence graded · {metric}"] = cell["source_dependent"]
   for name, table in board["tables"].items():
     for group in ("structure", "privacy"):
       for metric, reading in table[group].items():
