@@ -61,6 +61,9 @@ counts line up bin for bin. Different digests (a re-planned grid) are
 the catalogue's own `column.psi` thresholds.
 
 Design: docs/designs/2026-07-07-evaluation-framework-design.md
+
+Design: docs/DESIGN.md §11 Evaluation (sdfb-evaluation)
+(ADR 0051).
 """
 
 from __future__ import annotations
@@ -139,10 +142,27 @@ def _code(text: Any) -> str:
   return f"`{text}`"
 
 
+def _rule_id(row: Mapping[str, Any]) -> str | None:
+  """A within-row rule's `detail.rule_id` (ADR 0051 D3): two rules can
+  share their first two columns, so it, not the columns, names the row."""
+  detail = row.get("detail")
+  if isinstance(detail, str):
+    try:
+      detail = json.loads(detail)
+    except ValueError:
+      return None
+  if not isinstance(detail, Mapping) or not detail.get("rule_id"):
+    return None
+  return str(detail["rule_id"])
+
+
 def _scope(row: Mapping[str, Any]) -> str:
   """What a metric row is about, inside its table."""
   if row.get("edge"):
     return str(row["edge"])
+  rule = _rule_id(row)
+  if rule and row.get("column_name"):
+    return rule
   first, second = row.get("column_name"), row.get("column_name_2")
   if first and second:
     return f"{first} & {second}"
@@ -150,8 +170,13 @@ def _scope(row: Mapping[str, Any]) -> str:
 
 
 def _row_key(row: Mapping[str, Any]) -> RowKey:
+  """A row's identity across evaluations: its table, metric, columns and
+  edge, or for a rule row its rule id in the edge's place."""
+  scope = row.get("edge")
+  if not scope and row.get("column_name"):
+    scope = _rule_id(row)
   return (str(row.get("table_name")), str(row.get("metric_id")),
-          row.get("column_name"), row.get("column_name_2"), row.get("edge"))
+          row.get("column_name"), row.get("column_name_2"), scope)
 
 
 def _sort_key(row: Mapping[str, Any]) -> tuple[str, ...]:

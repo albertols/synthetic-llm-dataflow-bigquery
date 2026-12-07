@@ -69,6 +69,7 @@ _REQUIRED_V1_IDS = (
     "pair.cramers_v_delta",
     "pair.nmi_delta",
     "pair.contingency_tvd",
+    "pair.rule_violation_rate",
     "row.exact_match_rate",
     "row.exact_match_rate_nonkey",
     "row.memorization_lift",
@@ -89,6 +90,7 @@ _REQUIRED_V1_IDS = (
     "table.pmse_ratio",
     "table.corr_rms_delta",
     "table.corr_max_delta",
+    "table.rule_violation_max",
     "table.column_shape_score",
     "table.pair_trend_score",
     "table.fidelity_score",
@@ -197,7 +199,7 @@ def _cat() -> catalogue.Catalogue:
 
 
 def test_catalogue_is_versioned_and_leveled(cat):
-  assert cat.version == "1.0.0"
+  assert cat.version == "1.1.0"
   assert cat.levels == _LEVELS
   assert set(cat.families) >= _MEASURED_FAMILIES
   # `overall` is the roll-up family: only the *.overall_score rows carry it.
@@ -434,7 +436,7 @@ def test_json_export_is_byte_stable(cat):
   parsed = json.loads(first)
   assert json.dumps(
       parsed, sort_keys=True, indent=2, ensure_ascii=False) + "\n" == first
-  assert parsed["catalogue_version"] == "1.0.0"
+  assert parsed["catalogue_version"] == "1.1.0"
   assert [m["id"] for m in parsed["metrics"]] == list(cat.ids())
   assert set(parsed["metrics"][0]) == {
       "id", "title", "version", "level", "family", "kinds", "value_kind",
