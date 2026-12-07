@@ -433,21 +433,23 @@ function SweepRows({
           />
         </TableCell>
         <th scope="row" className="sticky left-10 z-[1] bg-surface-2 px-3 py-2 text-left font-normal">
-          <button
-            type="button"
-            onClick={() => onToggle(sweep.sweep_id)}
-            aria-expanded={expanded}
-            aria-label={`Sweep of ${sweep.runs.length} seeds: ${label}. ${expanded ? "Hide" : "Show"} its runs`}
-            className="inline-flex cursor-pointer items-center gap-1 text-sm whitespace-nowrap text-link hover:underline"
-          >
-            {expanded ? (
-              <ChevronDown aria-hidden="true" className="size-4" />
-            ) : (
-              <ChevronRight aria-hidden="true" className="size-4" />
-            )}
-            Sweep · {sweep.runs.length} seeds
+          <span className="inline-flex items-center gap-0.5">
+            <button
+              type="button"
+              onClick={() => onToggle(sweep.sweep_id)}
+              aria-expanded={expanded}
+              aria-label={`Sweep of ${sweep.runs.length} seeds: ${label}. ${expanded ? "Hide" : "Show"} its runs`}
+              className="inline-flex cursor-pointer items-center gap-1 text-sm whitespace-nowrap text-link hover:underline"
+            >
+              {expanded ? (
+                <ChevronDown aria-hidden="true" className="size-4" />
+              ) : (
+                <ChevronRight aria-hidden="true" className="size-4" />
+              )}
+              Sweep · {sweep.runs.length} seeds
+            </button>
             <InfoHint concept="eval:sweep" />
-          </button>
+          </span>
           <span className="block text-[11px] text-text-3">
             {members.length} of {sweep.runs.length} runs on this page
           </span>
