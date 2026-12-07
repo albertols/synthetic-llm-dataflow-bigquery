@@ -83,6 +83,14 @@ def loop():
   return _load("loop")
 
 
+@pytest.fixture(autouse=True)
+def _no_machine_lock(monkeypatch):
+  """A test never waits for the machine's run lock (`runlock.py`): a loop
+    run of another checkout may hold it for an hour. The variable is what a
+    step started by the lock's holder sees."""
+  monkeypatch.setenv("SDFB_RUN_LOCK_HELD", "1")
+
+
 @pytest.fixture(scope="module")
 def base(scenarios):
   """Twelve full days of trips and three stray dates, every row numbered."""

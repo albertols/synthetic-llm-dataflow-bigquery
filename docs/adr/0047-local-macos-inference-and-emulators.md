@@ -163,15 +163,15 @@ flowchart LR
   F --> E["🔀 sdfb-eval<br/>offline"]:::beam
   E --> D["⚙️ evaluation_digest.py"]:::cpu
   D --> S[("📄 scoreboard<br/>runs/local_loop")]:::store
-  F --> R["⚙️ row_checks.py<br/>rules, partitions"]:::cpu
+  F --> R["⚙️ row_checks.py<br/>partitions"]:::cpu
   R --> S
 ```
 
 Three choices keep it honest:
 
 - **The reference panel is the generator's sample.** The source rows are exported in the launch's own order (`load_reference_rows`), so the evaluator's first `reference_rows` rows are the rows the generator saw and the next ones are rows it never saw. Without that the copying tests would compare against the wrong rows.
-- **The scoreboard grades nothing.** It prints the evaluator's readings and statuses as they are. It adds two measurements the catalogue does not hold, because they are counts, not statistics: how rows spread over the day partitions, and the share of landed rows that break a rule the source obeys within a row (`row_checks.py`: an ordered pair, columns NULL together, a value that fixes another, a calendar part of a timestamp). A rule is kept only if columns paired at random would not obey it too.
-- **The rules are not the engine's.** `row_checks.py` imports no engine code, for the reason ADR 0041 gives the evaluator its own package: a generator is not judged by its own idea of a rule.
+- **The scoreboard grades nothing.** It prints the evaluator's readings and statuses as they are. It adds one measurement the catalogue does not hold, because it is a count, not a statistic: how rows spread over the day partitions (`row_checks.py`). The rules a source obeys within a row (an ordered pair, columns NULL together, a value that fixes another, a calendar part of a timestamp) were counted here too until [ADR 0051](0051-column-routes-on-record.md) D3 made them evaluator metrics (`pair.rule_violation_rate`, `table.rule_violation_max`), so a Dataflow evaluation has them; the scoreboard now reads those rows under the reading names it always printed.
+- **The rules are not the engine's.** They are discovered by the evaluator, which imports no engine code (ADR 0041): a generator is not judged by its own idea of a rule.
 
 The emulator's two habits shaped the rest. Its row listing and its extract jobs answer with the rows of another dataset's table of the same name, so landed rows are read with a query. And it keeps every query result (D9), of which a whole source table is the largest: the source side of an export is read once per table content and kept under `runs/local_loop/_sources/`, keyed by row count and a checksum, and `loop.py run --fresh` resets and reseeds before a run.
 
