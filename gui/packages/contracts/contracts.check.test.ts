@@ -190,7 +190,7 @@ describe("generated contracts", () => {
   });
 
   it("the catalogue and its concepts line up one to one", () => {
-    expect(catalogue).toHaveLength(79);
+    expect(catalogue).toHaveLength(81);
     expect(concepts.map((c) => c.id)).toEqual(catalogue.map((m) => `metric:${m.id}`));
     for (const concept of concepts) expect(concept.links.every((l) => l.url.startsWith("https://"))).toBe(true);
   });

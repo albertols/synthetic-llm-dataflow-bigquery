@@ -42,7 +42,6 @@ import {
 
 import {
   ADJUSTED_EVALUATIONS,
-  RULE_ENTRIES,
   SWEEP_SPECS,
   ADJUSTED_LAUNCH,
   ADJUSTED_MODEL,
@@ -283,7 +282,7 @@ describe("metrics recompute from the profiles with packages/stats", { timeout: 6
 
   it("status, score and detail are what the evaluator's to_metric_row writes; scores roll up the rows", () => {
     for (const m of data.metrics) {
-      const metric = catalogueById[m.metric_id as MetricId] ?? RULE_ENTRIES[m.metric_id]!;
+      const metric = catalogueById[m.metric_id as MetricId];
       const detail = (m.detail ?? {}) as Record<string, unknown>;
       // What the producer handed the scorer: the stored numbers, its own detail (the scorer's
       // notes are re-derived) and, for an edge, whether the launch enforced it.
@@ -532,8 +531,8 @@ describe("the mock mirrors what the pipeline writes", { timeout: 60_000 }, () =>
 
   it("the catalogue version changes once across the storyline", () => {
     const versions = [...latest.values()].map((r) => [idx(r.evaluation_id), r.catalogue_version] as const);
-    // The sweeps launches add one evaluation under catalogue 1.1.0, with the rule metrics (eval-0060, rules.ts).
-    expect(new Set(versions.filter(([i]) => i <= 43).map(([, v]) => v))).toEqual(new Set(["0.9.0", "1.0.0"]));
+    // 0.9.0, then this build's catalogue (1.1.0: the rules within a row, rules.ts).
+    expect(new Set(versions.map(([, v]) => v))).toEqual(new Set(["0.9.0", "1.1.0"]));
     for (const [i, v] of versions) expect(v).toBe(catalogueVersionOf({ index: i, ...specCatalogue(i) }));
   });
 

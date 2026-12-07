@@ -10,8 +10,8 @@
  *   eval-0058          b4_great (another branch's engine), seed 1                  one run
  *   eval-0059          b1_rag, seed derived, evaluated by an evaluator that scored the model-written city and
  *                      first_name as categorical (they hold ≤ 1,000 source values): the disagreement flag's case
- *   eval-0060          b1_rag on `orders` alone, evaluated under catalogue 1.1.0: the rules its source obeys within
- *                      a row (created ≤ shipped ≤ delivered), which b1's independent marginals break (rules.ts)
+ *   eval-0060          b1_rag on `orders` alone: the rules its source obeys within a row (created ≤ shipped ≤
+ *                      delivered), which b1's independent marginals break (rules.ts), with no other table around
  *
  * Every launch records its snapshot (ADR 0044) and its plan (ADR 0051), and its registry row carries the snapshot as
  * `generation_params` (`params_source = validation_runs`, as the evaluator writes it from the record): a sweep is
@@ -104,7 +104,6 @@ const LAUNCHES: Launch[] = [
     engine: "b1_rag",
     generatorVersion: MASTER,
     tables: ["orders"],
-    catalogueVersion: "1.1.0",
   },
 ];
 
@@ -148,8 +147,8 @@ export const SWEEP_SPECS: readonly EvalSpec[] = LAUNCHES.map((launch, k): EvalSp
 /** The evaluation whose evaluator scored model-written columns as categorical (ADR 0051 D4's flag). */
 export const ROUTES_EVALUATION = SWEEP_SPECS.find((s) => s.scoredAs)!.id;
 
-/** The evaluation under catalogue 1.1.0, with the rules within a row (ADR 0051 D3). */
-export const RULES_EVALUATION = SWEEP_SPECS.find((s) => s.catalogueVersion)!.id;
+/** The launch of orders alone, whose source obeys three rules within a row (ADR 0051 D3). */
+export const RULES_EVALUATION = SWEEP_SPECS.find((s) => s.tables.includes("orders"))!.id;
 
 /**
  * The registry row of a record-backed launch: the evaluator writes the record's snapshot as `generation_params`

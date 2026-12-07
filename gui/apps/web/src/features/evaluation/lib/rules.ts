@@ -2,8 +2,9 @@
  * Rules within a row (ADR 0051 D3): the evaluator's `pair.rule_violation_rate` (one row per rule the source sample
  * obeys within a row: its kind, its columns, the share of landed rows that break it, the source's own share as the
  * baseline) and `table.rule_violation_max` (the table's worst, with how many rules were found, counted and broken).
- * The row shape is the one `beam/privacy.py::_rule_rows` writes on the rules branch (catalogue 1.1.0); this build's
- * catalogue may not name the two ids yet, so nothing here reads the catalogue.
+ * The row shape is the one `beam/privacy.py::_rule_rows` writes (catalogue 1.1.0); nothing here reads the catalogue,
+ * so an evaluation under a newer one still lists its rules. Two rules can share their first two columns: a line is
+ * keyed by `detail.rule_id`, never by its columns.
  */
 import type { MetricRow } from "@contracts/api";
 

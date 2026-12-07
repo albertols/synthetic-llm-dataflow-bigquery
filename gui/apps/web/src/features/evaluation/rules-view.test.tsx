@@ -7,6 +7,7 @@ import type { EvaluationDetail, MetricRow } from "@contracts/api";
 import { configure, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
+import { metricKey } from "./lib/model";
 import { ruleLines, ruleSummaries, ruleWords } from "./lib/rules";
 import { evaluation, generationRecord, metric, rollups, tableEntry } from "./test/fixtures";
 import { pageOf, renderAt, stubApi } from "./test/harness";
@@ -136,6 +137,16 @@ describe("rules, as data", () => {
     expect(lines[1]!.columns).toEqual(["tip", "tip_type", "tip_note"]);
     expect(lines[2]!.reason).toBe("no landed row holds both columns of the rule");
     expect(ruleSummaries(detail(true).metrics)).toMatchObject([{ table: "trips", rules: 4, counted: 3, broken: 3 }]);
+  });
+
+  it("two rules on the same two columns are two rows: keyed by their rule id", () => {
+    const fixes = rule("determines", ["zone_id", "zone_name"], 0.01, 0, "pass");
+    const nulls = rule("null_together", ["zone_id", "zone_name"], 0.2, 0, "fail");
+    expect(metricKey(fixes)).not.toBe(metricKey(nulls));
+    expect(ruleLines([fixes, nulls]).map((l) => l.key)).toEqual([
+      "trips|null_together: zone_id, zone_name",
+      "trips|determines: zone_id, zone_name",
+    ]);
   });
 });
 

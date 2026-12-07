@@ -63,7 +63,7 @@ be followed there by hand.
 | Core concepts (`src/concepts/core.ts`)                        | G0a   | **done** — noise floor, baseline, score, status, family, data source, the seven levels                   |
 | Tab concepts (`src/concepts/<tab>.ts`)                        | G1–G4 | one file per tab                                                                                         |
 | Generated zod from BigQuery JSON schemas                      | G0b   | **done** — `generated/schemas.ts`: 10 tables, `vocabularies`, `bqTables` field metadata, `bqViews`       |
-| Catalogue → typed catalogue + `metric:<id>` concepts          | G0b   | **done** — `generated/catalogue.ts` (79 metrics); `src/concepts/catalogue.ts` hands them to the registry |
+| Catalogue → typed catalogue + `metric:<id>` concepts          | G0b   | **done** — `generated/catalogue.ts` (81 metrics); `src/concepts/catalogue.ts` hands them to the registry |
 | `knobs.json` (values from code, `source: path:line`)          | G0b   | **done** — `scripts/gui/export_knobs.py`; typed as `generated/knobs.ts`                                  |
 | `relationships.json` (the committed sample models)            | G0b   | **done** — `export_knobs.py`; typed as `generated/relationships.ts`; `parseEdge` in `src/relational.ts`  |
 | `dlq_rules.json` (rule → error_type, step, stage, severity)   | G0b   | **done** — `export_knobs.py`; typed as `generated/dlqRules.ts` (`dlqRuleById`)                           |
@@ -425,10 +425,17 @@ landed rows it applies to that break it, `baseline_value` the source's own
 share, a Wilson CI, `detail` `{rule, rule_detail, columns, rule_id, support,
 chance, broken, source_rows, synthetic_rows}`) and `table.rule_violation_max`
 (`detail` `{rules, rules_counted, rules_broken, rule, rule_id, columns}`), as
-`beam/privacy.py::_rule_rows` writes them under catalogue 1.1.0. This build's
-catalogue predates the two ids, so `features/evaluation/lib/rules.ts` reads
-no catalogue, and the mock (`rules.ts`, `eval-0060`) restates the two entries
-until `contracts:sync` brings them.
+`beam/privacy.py::_rule_rows` writes them under catalogue 1.1.0 (81 metrics).
+Two rules can share their first two columns, so a rule row is keyed by its
+`detail.rule_id`: the compare route's `metricKey` appends it (as
+`sdfb-eval compare` does) and the run view's `RulesPanel` lists one line per
+rule id (`features/evaluation/lib/rules.ts`, which reads no catalogue). A
+table whose source obeys no rule has neither metric; a failed sample gives
+`table.rule_violation_max` alone, not evaluated with its reason; a rule that
+applies to no landed row is a not-evaluated pair row. In the mock
+(`rules.ts`) every evaluation under 1.1.0 (from `eval-0011`) discovers the
+`ordered` rules of `orders` (created ≤ shipped ≤ delivered) on its source
+sample and counts them on the generated rows.
 
 ## Key checks with nothing to check
 
@@ -591,7 +598,7 @@ Fetched rows are cached in memory (LRU) and never persisted.
   `expired` (`eval-0007`, users) and `contaminated` (`eval-0030`,
   order_items) come with warnings (SUCCEEDED_WITH_WARNINGS). b2 runs keep
   joint structure (pair metrics pass more often) but interpolate through 11
-  deciles. The catalogue moves 0.9.0 → 1.0.0 at `eval-0011` and the
+  deciles. The catalogue moves 0.9.0 → 1.1.0 (this build's, with the rules within a row) at `eval-0011` and the
   evaluator 0.1.0 → 0.2.0 at `eval-0021` (which changes
   `encoding_plan_digest`), so comparisons across either are flagged not
   comparable, with the reason.
@@ -648,8 +655,8 @@ Fetched rows are cached in memory (LRU) and never persisted.
   `b3_diffusion` and `b4_great` (engines of other branches: `Engine` is any
   string), `eval-0059` whose evaluator (0.1.0) scored the model-written
   `city` and `first_name` as categorical (`scoredAs`: the disagreement flag,
-  adherence failing), and `eval-0060`, `orders` alone under catalogue 1.1.0
-  with the rules within a row. Dated before `eval-0039`, so the storyline's
+  adherence failing), and `eval-0060`, `orders` alone (the rules within a
+  row, with no other table around). Dated before `eval-0039`, so the storyline's
   latest stays what it was. The storyline's launches from `eval-0021` record
   their `generation_plan` (`record.ts`, `mockRoute`); `freetext_expansion:
 all` (`eval-0028`) routes free text to `shape_expansion`.

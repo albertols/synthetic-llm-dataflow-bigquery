@@ -194,8 +194,26 @@ export function buildFacets(input: FacetInputs): Facets {
 
 // --------------------------------------------------------------- compare --
 
-export const metricKey = (m: Pick<MetricRow, "metric_id" | "table_name" | "column_name" | "column_name_2" | "edge">) =>
-  [m.metric_id, m.table_name, m.column_name ?? "", m.column_name_2 ?? "", m.edge ?? ""].join("|");
+/**
+ * A within-row rule's `detail.rule_id` (ADR 0051 D3): two rules can share their first two columns, so the rule id,
+ * not the columns, names the row (`sdfb_evaluation.report.render._rule_id`). null for every other row.
+ */
+export function ruleIdOf(m: Partial<Pick<MetricRow, "detail" | "column_name">>): string | null {
+  const detail = m.detail;
+  if (!m.column_name || !detail || typeof detail !== "object" || Array.isArray(detail)) return null;
+  const id = (detail as Record<string, unknown>).rule_id;
+  return typeof id === "string" && id ? id : null;
+}
+
+/** "<metric>|<table>|<column>|<column_2>|<edge>", and "|<rule id>" for a within-row rule's row. */
+export const metricKey = (
+  m: Pick<MetricRow, "metric_id" | "table_name" | "column_name" | "column_name_2" | "edge"> &
+    Partial<Pick<MetricRow, "detail">>,
+) => {
+  const key = [m.metric_id, m.table_name, m.column_name ?? "", m.column_name_2 ?? "", m.edge ?? ""].join("|");
+  const rule = ruleIdOf(m);
+  return rule ? `${key}|${rule}` : key;
+};
 
 const cell = (m: MetricRow): MetricCell => ({
   value: m.value,

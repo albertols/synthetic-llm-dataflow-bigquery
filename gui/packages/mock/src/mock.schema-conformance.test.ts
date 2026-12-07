@@ -24,7 +24,7 @@ import {
   type MetricId,
 } from "@synthetic-platform/contracts";
 
-import { chunkRow, createMockDataset, RULE_ENTRIES, type MockDataset } from "./index";
+import { chunkRow, createMockDataset, type MockDataset } from "./index";
 
 let data: MockDataset;
 beforeAll(() => {
@@ -57,8 +57,7 @@ describe("mock rows validate against the generated contracts", { timeout: 60_000
     expect(data.metrics.length).toBeGreaterThan(5000);
     expectAll("metrics", data.metrics, (r) => evaluationMetricsRowSchema.safeParse(r));
     for (const row of data.metrics) {
-      // The rule metrics of catalogue 1.1.0 (rules.ts) are restated by the mock until the catalogue holds them.
-      const metric = catalogueById[row.metric_id as MetricId] ?? RULE_ENTRIES[row.metric_id];
+      const metric = catalogueById[row.metric_id as MetricId];
       expect(metric, row.metric_id).toBeDefined();
       expect(row.level).toBe(metric.level);
       expect(row.family).toBe(metric.family);

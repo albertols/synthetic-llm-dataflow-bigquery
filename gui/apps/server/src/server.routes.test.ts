@@ -255,7 +255,7 @@ describe("the BFF in mock mode", { timeout: 60_000 }, () => {
     expect(cmp.comparability.evaluator_version_same).toBe(false);
     expect(cmp.comparability.catalogue_version_same).toBe(false);
     const reasons = cmp.comparability.not_comparable.join("\n");
-    expect(reasons).toContain("catalogue_version differs (0.9.0 vs 1.0.0)");
+    expect(reasons).toContain("catalogue_version differs (0.9.0 vs 1.1.0)");
     expect(reasons).toContain("evaluator_version differs (0.1.0 vs 0.2.0)");
     expect(reasons).toContain("encoding_plan_digest differs");
     const same = await get("/api/compare?ids=eval-0021,eval-0036", comparisonSchema);
@@ -637,7 +637,7 @@ describe("the BFF in mock mode", { timeout: 60_000 }, () => {
     ]);
     expect(knobs.knobs).toHaveLength(114);
     const catalogue = await get("/api/catalogue", catalogueResponseSchema);
-    expect(catalogue.metrics).toHaveLength(79);
+    expect(catalogue.metrics).toHaveLength(81);
   });
 
   it("unknown API paths are JSON 404s; client routes fall back to the SPA", async () => {

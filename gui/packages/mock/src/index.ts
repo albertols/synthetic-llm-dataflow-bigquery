@@ -31,7 +31,7 @@ export { chunkRow, EMBEDDING_DIM, MAX_ROW_DOC_ROWS, type ChunkMetaRow, type RagS
 export { MODEL_URIS, EMBEDDER_URIS, STORYLINE, type EvalSpec } from "./storyline";
 export { FREE_TEXT_POOL_MAX } from "./synth";
 export { ROUTES_EVALUATION, RULES_EVALUATION, SWEEP_SPECS, SWEEPS_FIRST_INDEX } from "./sweeps";
-export { RULE_ENTRIES, RULE_MAX, RULE_RATE, RULES_CATALOGUE } from "./rules";
+export { RULE_MAX, RULE_RATE, RULES_CATALOGUE } from "./rules";
 export {
   EDGES,
   edgeLabel,

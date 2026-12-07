@@ -1,16 +1,14 @@
 /**
  * Rules within a row (ADR 0051 D3) in the mock: `pair.rule_violation_rate` (one row per rule the source sample
  * obeys) and `table.rule_violation_max`, as the evaluator writes them from catalogue 1.1.0 (`stats/rules.py` and
- * `beam/privacy.py::_rule_rows` on the rules branch). This build's catalogue predates them, so the two entries are
- * restated here from the rules branch's catalogue (direction, thresholds, Wilson noise) and scored by the same
- * scorer as every other row; when the catalogue is regenerated with them, `catalogueById` holds the same numbers.
+ * `beam/privacy.py::_rule_rows`), scored by the catalogue's entries like every other row.
  *
  * Only the `ordered` kind is staged (a ≤ b between two time or number columns): kept when it holds on at least
  * 99 % of the source rows both columns fill and columns paired at random would not keep it (support − chance ≥
  * 0.05), counted on the landed rows, the source sample's own rate as the baseline. thelook's `orders` obeys three
  * (created ≤ shipped ≤ delivered); its other tables none. Every rate is computed from the generated rows.
  */
-import type { CatalogueMetric, EvaluationMetricsRow } from "@synthetic-platform/contracts";
+import { catalogueById, type CatalogueMetric, type EvaluationMetricsRow } from "@synthetic-platform/contracts";
 
 import { wilsonCi, type TableEvaluator } from "./evaluate";
 import { epoch } from "./synth";
@@ -27,47 +25,9 @@ export function hasRuleMetrics(catalogueVersion: string): boolean {
   return a > x || (a === x && b >= y);
 }
 
-const shared = {
-  version: "1",
-  family: "fidelity",
-  value_kind: "share",
-  estimator: "sample",
-  direction: "lower_better",
-  target: 0,
-  range: [0, 1],
-  thresholds: { warn: 0.02, fail: 0.05, source: "heuristic" },
-  score: "linear",
-  noise_floor: "wilson",
-  n_dependent: false,
-  baseline: true,
-  uses_ci_bound: false,
-  formula: "",
-  interpretation: { good: "", bad: "" },
-  pitfalls: "",
-  references: [],
-} as const;
-
-/** The two entries of catalogue 1.1.0, as far as the scorer and the row read them. */
-export const RULE_RATE = {
-  ...shared,
-  id: "pair.rule_violation_rate",
-  title: "Within-row rule violation rate",
-  level: "pair",
-  kinds: ["numeric", "temporal", "categorical", "boolean", "text"],
-  purpose: "Share of landed rows, among those a rule of the source applies to, that break it.",
-} as unknown as CatalogueMetric;
-/** By id: the entries a test or a scorer looks up where `catalogueById` has none yet. */
-export const RULE_ENTRIES: Readonly<Record<string, CatalogueMetric>> = {};
-
-export const RULE_MAX = {
-  ...shared,
-  id: "table.rule_violation_max",
-  title: "Worst within-row rule violation",
-  level: "table",
-  kinds: [],
-  purpose: "The largest pair.rule_violation_rate of the table.",
-} as unknown as CatalogueMetric;
-Object.assign(RULE_ENTRIES, { [RULE_RATE.id]: RULE_RATE, [RULE_MAX.id]: RULE_MAX });
+/** The two catalogue entries (catalogue 1.1.0). */
+export const RULE_RATE: CatalogueMetric = catalogueById["pair.rule_violation_rate"];
+export const RULE_MAX: CatalogueMetric = catalogueById["table.rule_violation_max"];
 
 const MIN_SUPPORT = 0.99;
 const MIN_LIFT = 0.05;

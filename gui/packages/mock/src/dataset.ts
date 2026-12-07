@@ -7,6 +7,7 @@
 import {
   bqTables,
   canonicalTimestamp,
+  catalogueVersion as currentCatalogue,
   knobs,
   type BqField,
   type BqTableName,
@@ -70,9 +71,12 @@ import {
 export const SAMPLE_ROWS = 1500;
 export const WIDE_SAMPLE_ROWS = 400;
 const EVALUATOR_VERSIONS = ["0.1.0", "0.2.0"];
-/** The catalogue moved 0.9.0 → 1.0.0 after the first ten evaluations (not_comparable across it). */
+/**
+ * The catalogue moved from 0.9.0 to this build's (`catalogueVersion`, 1.1.0 with the rules within a row) after the
+ * first ten evaluations (not_comparable across it); a spec may name its own.
+ */
 export const catalogueVersionOf = (spec: Pick<EvalSpec, "index" | "catalogueVersion">) =>
-  spec.catalogueVersion ?? (spec.index <= 10 ? "0.9.0" : "1.0.0");
+  spec.catalogueVersion ?? (spec.index <= 10 ? "0.9.0" : currentCatalogue);
 
 /** The evaluator of an evaluation: the spec's own, else 0.1.0 up to eval-0020 and 0.2.0 after (it changes the plan digest). */
 const evaluatorVersionOf = (spec: Pick<EvalSpec, "index" | "evaluatorVersion">) =>

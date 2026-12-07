@@ -93,9 +93,19 @@ export function countsPhrase(counts: StatusCounts, separator = ", ", notApplicab
     .join(separator);
 }
 
-/** "<metric>|<table>|<column>|<column_2>|<edge>" — the same key the compare route uses. */
-export function metricKey(row: Pick<MetricRow, "metric_id" | "table_name" | "column_name" | "column_name_2" | "edge">) {
-  return [row.metric_id, row.table_name, row.column_name ?? "", row.column_name_2 ?? "", row.edge ?? ""].join("|");
+/**
+ * "<metric>|<table>|<column>|<column_2>|<edge>" — the same key the compare route uses — and "|<rule id>" for a
+ * within-row rule's row: two rules can share their first two columns (ADR 0051 D3, `detail.rule_id`).
+ */
+export function metricKey(
+  row: Pick<MetricRow, "metric_id" | "table_name" | "column_name" | "column_name_2" | "edge"> &
+    Partial<Pick<MetricRow, "detail">>,
+) {
+  const key = [row.metric_id, row.table_name, row.column_name ?? "", row.column_name_2 ?? "", row.edge ?? ""].join("|");
+  const detail = row.detail;
+  const rule =
+    row.column_name && detail && typeof detail === "object" && !Array.isArray(detail) ? detail.rule_id : undefined;
+  return typeof rule === "string" && rule ? `${key}|${rule}` : key;
 }
 
 export function columnKey(table: string, column: string): string {

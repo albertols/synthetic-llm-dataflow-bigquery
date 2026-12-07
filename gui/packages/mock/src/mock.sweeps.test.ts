@@ -94,6 +94,7 @@ describe("rules within a row in the mock (ADR 0051 D3)", { timeout: 60_000 }, ()
   it(`${RULES_EVALUATION}: orders' three order rules, broken by b1's independent marginals, kept by the source`, () => {
     const rows = data.metrics.filter((m) => m.evaluation_id === RULES_EVALUATION);
     expect(latest.get(RULES_EVALUATION)!.catalogue_version).toBe("1.1.0");
+    expect(rows.every((m) => m.table_name === "orders")).toBe(true);
     const rules = rows.filter((m) => m.metric_id === "pair.rule_violation_rate");
     expect(rules.map((m) => (m.detail as { rule_id: string }).rule_id).sort()).toEqual([
       "ordered: created_at, delivered_at",
@@ -109,11 +110,9 @@ describe("rules within a row in the mock (ADR 0051 D3)", { timeout: 60_000 }, ()
     const max = rows.find((m) => m.metric_id === "table.rule_violation_max")!;
     expect(max.value).toBe(Math.max(...rules.map((m) => m.value!)));
     expect(max.detail).toMatchObject({ rules: 3, rules_counted: 3, rules_broken: 3 });
-    // No other evaluation is under catalogue 1.1.0: no rule rows anywhere else.
-    expect(
-      data.metrics
-        .filter((m) => m.metric_id.includes("rule_violation"))
-        .every((m) => m.evaluation_id === RULES_EVALUATION),
-    ).toBe(true);
+    // Only orders' source obeys a rule; an evaluation under catalogue 0.9.0 (eval-0001 … 0010) has none.
+    const ruled = data.metrics.filter((m) => m.metric_id.includes("rule_violation"));
+    expect(new Set(ruled.map((m) => m.table_name))).toEqual(new Set(["orders"]));
+    expect(ruled.every((m) => latest.get(m.evaluation_id)!.catalogue_version === "1.1.0")).toBe(true);
   });
 });
