@@ -13,7 +13,7 @@
     "config/bq_schema/synthetic_rag/rag_chunks.schema.json": "89d9b240cf308088c2d9a905b2a03cade77320826a90bf8d9398c2719e78b353",
     "config/bq_schema/synthetic_rag/source_table_stats.schema.json": "644c73ad6cbf0ceac4a1b5659d37b03ab92c7ba951e8eee0574a3004edc48e74",
     "packages/sdfb-evaluation/src/sdfb_evaluation/schemas/views.sql": "a66589e18f037ecdd397b91b3500dfb893fc2ba37befc1d5a9cf18b0281ef29c",
-    "packages/sdfb-evaluation/src/sdfb_evaluation/catalogue/metrics.yaml": "5fdbb6913a669a7f01f4be579a7bba9161d4eacfb63dfd7353e63d8ca9c89642",
+    "packages/sdfb-evaluation/src/sdfb_evaluation/catalogue/metrics.yaml": "176059de5147ca9af07230c9dbf3ad71e94df4239fe6a6cb9d9957252bc08b42",
     "gui/packages/contracts/generated/knobs.json": "a2ec577906e7516b7e90fa8870b6122a1b118bd4e1d3a137092f9d7a44f1c9d8",
     "gui/packages/contracts/generated/knob_guides.json": "6925d950560d2c879d05d5d1942ec87f2965e27fcda10bcfe8d9013f46e82f85",
     "gui/packages/contracts/generated/relationships.json": "81f7b5611db62887325fea1b3a774ea291ab2577ce5e528527d1546da23feb54",
