@@ -12,7 +12,7 @@ Measured numbers behind these releases live in [`docs/releases/`](docs/releases/
 
 - **A generation records how it produced each column** ([ADR 0051](docs/adr/0051-column-routes-on-record.md) D1): `GenerationEngine.plan_columns` is asked before the job, from the reference sample and the launch's switches alone, and the answer is written into the generation record as `derived.generation_plan` (landing table → column → route: `freetext_llm_pool`, `categorical`, `shape_expansion`, `constraint_pattern`, `foreign_key`, …). `b1_rag` answers with the predicates its build uses; `b2_library` with its profile labels. `source_table_stats.generation_plan`, written empty until now, carries the same routes. A plan that cannot be built logs `generation_plan_unrecorded` and never costs a launch.
 - **The local loop at a million rows on tables with a parent or with model-written text** ([ADR 0047](docs/adr/0047-local-macos-inference-and-emulators.md) D18; [`docs/LOCAL_STACK.md`](docs/LOCAL_STACK.md) §8):
-  - `loop.py --eval_roots N`: a relational launch is evaluated on a closed sample (the rows that hang from `N` root rows a side) instead of whole;
+  - `loop.py --eval_roots N`: a relational launch is evaluated on a closed sample (the rows that hang from `N` root rows a side) instead of whole; a child is read by lists of its parent's kept keys, since the BigQuery emulator runs a join row by row, and the fixture marks the tables closed (`"closed": true`), so the evaluator measures orphans and fan-out on them instead of leaving them out as a sample;
   - `loop.py --keep_pools` and `scripts/local/pools.py save | restore | list`: the free-text pools are kept across a reset;
   - the scoreboard counts, over both whole tables, how the values of each model-written column spread (distinct values, landed rows a value), and the launch's pools go to the evaluator with the rows, so `field.pool_memorization_lift` is evaluated offline too (`freetext_pools` in an offline fixture);
   - `scripts/local/runlock.py`: `loop.py` and `run_local.py` take one machine-wide lock, so measurements from several checkouts queue on the one stack;
@@ -35,6 +35,9 @@ Measured numbers behind these releases live in [`docs/releases/`](docs/releases/
 ### 🗑️ Removed
 
 ### 📗 Docs
+
+- **Four engines compared on the five open datasets** ([design document](docs/designs/2026-12-08-engines-compared.md)): what each keeps of the ties between columns, column by column, for a model trained on its rows, at what cost, at 100,000 rows, and where the evaluator and the repository's evaluation report agree with an independent check, raise a false alarm or miss something. Figures and tables from `scripts/doc/make_engines_compared_figures.py`.
+- The fk/pk key-check prompt has a local stack variant (`peek.py fk`, the launch log, the evaluator's relationship metrics), and the evaluation prompt no longer calls every local source not sensitive: the rows of `housing_es` and `mortgages` stay on the machine.
 
 ## [v0.11.0] — 2026-12-05
 
