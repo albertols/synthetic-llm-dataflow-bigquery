@@ -344,6 +344,10 @@ CLOSED_B1 = {
     "fanout_tvd": 0.025,
     "fanout_mean_ratio": 0.946,
     "parent_coverage": 1.0,
+    # The key check (the fk/pk prompt's local variant) on the whole tables:
+    # payments a card landed and in the source, by SQL.
+    "mean_landed": 442.99,
+    "mean_source": 439.12,
 }
 # #39 on the certificates at 5,000 rows, its pools built cold as at 100,000
 # (sweep `*-certificates-b1_rag-b39-codes`, five seeds, Gemma, 2026-12-06):

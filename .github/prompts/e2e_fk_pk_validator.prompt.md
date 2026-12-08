@@ -77,12 +77,12 @@ tables in the BigQuery emulator. The registry steps are unchanged.
 | `JOB_ID` | the Dataflow job id | the launch's run id (`scoreboard.json` → `run_id`, or `peek.py runs`) |
 | `PROJECT`, `LANDING_DATASET`, `QUALITY_DATASET` | the deployment's | `sdfb-local`; the landing dataset beside the source (`peek.py tables`: `payments_synthetic` for `payments`, `thelook_synthetic` for the public tables); `synthetic_data_quality` |
 | `REGION`, `MAX_BYTES` | Dataflow region, billing guard | not used |
-| 0 | `bq` + ADC | skip: `scripts/local/stack.sh status` must show both emulators up |
+| 0 | `bq` + ADC | skip: every `peek.py` command checks both emulators first and says in one line if one is down |
 | 1 | the registry | unchanged |
-| 2 | the worker log | the launch log, `runs/local_loop/<RUN>/launch.log` (or the terminal output of `run_local.py`): the same milestones, never truncated |
-| 3 | `validation_runs` by `bq` | `uv run python scripts/local/peek.py runs`, or `peek.py sql "<SELECT on synthetic_data_quality.validation_runs>"` |
-| 4, 5: duplicates and orphans | the SQL below | `uv run python scripts/local/peek.py fk <MODEL_FILE> --dataset <LANDING_DATASET>`: per enabled landed table the rows and the duplicate keys, per enforced edge the orphan key tuples. It exits 1 on a duplicate or an orphan |
-| 5: fan-out | the SQL below | `peek.py sql` with the same `GROUP BY` on the child's key; the evaluator's offline run of the launch (`loop.py run` or `loop.py eval`) adds `relationship.fanout_tvd`, `relationship.fanout_mean_ratio`, `relationship.zero_child_share_delta` and `relationship.orphan_rate` against the source, on the whole tables or on a closed sample (`--eval_roots`) |
+| 2 | the worker log | the launch log, `runs/local_loop/<RUN>/launch.log` (or the terminal output of `run_local.py`): the same milestones, never truncated. `launch_config`'s milestone line carries only `scenario=`; its JSON follows on the next lines (`resolved.run_ids`, `resolved.tables_in_order`), so read the block, not the grepped line |
+| 3 | `validation_runs` by `bq` | `peek.py sql "<SELECT on synthetic_data_quality.validation_runs>"` (`peek.py runs` leaves out `dlq_by_rule`, `blocker_count` and `observed_blocker_ratio`); its `relationships_digest` should equal the registry's sha |
+| 4, 5: duplicates and orphans | the SQL below | the SQL below through `peek.py sql`. `uv run python scripts/local/peek.py fk <MODEL_FILE> --dataset <LANDING_DATASET>` is a quick first look (it exits 1 on a duplicate key or an orphan), not the contract: it reads the YAML, not the registry, so it sees no widened edge and no role; it skips identity columns and NULL keys; and it counts distinct orphan key tuples, not rows |
+| 5: fan-out | the SQL below | not as written: the emulator answers `APPROX_QUANTILES` wrongly (a p95 of 304 where the exact one was 1,041) and does not finish the `LEFT JOIN`. Count the children per parent key with a `GROUP BY` on the child alone, take exact quantiles by rank (`ROW_NUMBER() OVER (ORDER BY k)`, the row at `CEIL(q × n)`), and count the parents with no child by `EXCEPT DISTINCT` (parent keys minus child keys). The loop's offline evaluation of the launch (`loop.py run`) adds the eight `relationship.*` metrics, on the whole tables or on a closed sample (`--eval_roots`); on a closed sample `relationship.fanout_mean_ratio` compares two different sets of roots and is noisier than its 5 % warn (about 6.5 % at 200 roots), so read it beside the whole tables' mean |
 | 6, 7 | cross-check, verdict | unchanged; artifacts under `runs/<RUN_ID>/` |
 
 **Write orphan checks as a set difference, not a join.** The emulator has no
@@ -386,7 +386,10 @@ conditional edge's actual candidate count or 1 when it has none) offer
 fewer combinations than its source fan-out is deliberately capped, not a
 regression — this never fires for an inexact PK, which wraps instead and
 never caps. Present with no `fanout_rows_capped` line for this table, a
-shortfall IS a finding.
+shortfall beyond the sampling noise IS a finding. A landed `max` below the
+source's is common without one: each landed key draws its count from the
+source's histogram, so `n` keys miss a count that one of `N` source parents
+holds with probability (1 − 1/N)^n (42 % for 500 keys of 571).
 
 Documented / disabled edges: list them under "declared, not enforced" with
 no verdict. If both columns sets exist in the landed DDLs you MAY run the
@@ -421,7 +424,7 @@ Give each conditional edge its own line and read them this way:
 | rule | what it counts | expected? |
 |---|---|---|
 | `fk.orphan` | a row LANDED whose whole FK tuple has no parent | **never** — the draw is joint by construction, so any non-zero value is a generator regression and a BLOCKER |
-| `fk.unmatched` | a row was NEVER GENERATED: the driving key's shared value had no candidate in the conditional parent, and the `rest` columns are not all NULLABLE, so the key was dropped before generation (ADR 0037 ruling B) | **expected when the SOURCE lacks that branch** — it is an input fact. Corroborate it: `SELECT COUNT(*) FROM (SELECT DISTINCT <overlap> FROM parent_of_the_driving_edge) EXCEPT DISTINCT (SELECT DISTINCT <overlap cols> FROM the conditional parent)` — if the source really is missing those shared values, the counts line up and the verdict stays PASS with a noted input gap; if the source HAS them, the join lost them and that is a defect |
+| `fk.unmatched` | a row was NEVER GENERATED: the driving key's shared value had no candidate in the conditional parent, and the `rest` columns are not all NULLABLE, so the key was dropped before generation (ADR 0037 ruling B) | **expected when the SOURCE lacks that branch** — it is an input fact. Corroborate it: `SELECT COUNT(*) FROM (SELECT DISTINCT <overlap> FROM parent_of_the_driving_edge EXCEPT DISTINCT SELECT DISTINCT <overlap cols> FROM the conditional parent)` — if the source really is missing those shared values, the counts line up and the verdict stays PASS with a noted input gap; if the source HAS them, the join lost them and that is a defect |
 
 Cross-check the three views of the same event before judging, but they are
 not all the same unit. The Beam counter (`fanout / keys_unmatched`) and the
