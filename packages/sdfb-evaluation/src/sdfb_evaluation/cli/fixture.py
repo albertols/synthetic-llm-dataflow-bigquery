@@ -39,7 +39,12 @@ reference digest and the key the launch's record states.
 The two files hold the whole table unless `rows_source` / `rows_synthetic`
 give the table's true row count: then the file is a uniform sample of it
 (its first `panel_rows` rows still the reference sample), and the plan says
-so, with the rate, as a sampled plan made on BigQuery does.
+so, with the rate, as a sampled plan made on BigQuery does. `"closed": true`
+says the samples of the tables so marked are closed under their edges (the
+local loop's `--eval_roots`: root rows and every row that hangs from them, on
+each side): the relational pass then reads an edge between two closed tables
+as whole, so orphans and fan-out are measured on it; every other pass still
+reads the sample as a sample.
 
 A cell is JSON-typed and read back as the BigQuery client types it (the
 encoder hashes canonical values, so the type matters): TIMESTAMP an
@@ -108,7 +113,7 @@ __all__ = ["Fixture", "FixtureTable", "load_fixture"]
 MANIFEST = "fixture.json"
 _TABLE_KEYS = frozenset({
     "name", "schema", "pk", "identity", "edges", "panel_rows", "landing_table",
-    "source_table", "rows_source", "rows_synthetic"
+    "source_table", "rows_source", "rows_synthetic", "closed"
 })
 _EDGE_KEYS = frozenset({"cols", "ref", "ref_cols", "enforced"})
 
@@ -186,6 +191,8 @@ class FixtureTable:
   # The tables' true row counts when the rows above are samples of them.
   rows_source: int | None = None
   rows_synthetic: int | None = None
+  # The samples are closed under the table's edges (module docstring).
+  closed: bool = False
 
 
 def _names(spec: Mapping[str, Any], key: str, where: str) -> tuple[str, ...]:
@@ -274,7 +281,15 @@ def _table(directory: str, project: str, spec: Any) -> FixtureTable:
       synthetic_rows=sides[Side.SYNTHETIC.value],
       rows_source=_total(spec, "rows_source", sides[Side.SOURCE.value], where),
       rows_synthetic=_total(spec, "rows_synthetic", sides[Side.SYNTHETIC.value],
-                            where))
+                            where),
+      closed=_closed(spec, where))
+
+
+def _closed(spec: Mapping[str, Any], where: str) -> bool:
+  closed = spec.get("closed", False)
+  if not isinstance(closed, bool):
+    raise ValueError(f"{where}: closed must be true or false")
+  return closed
 
 
 @dataclass(frozen=True)
@@ -394,7 +409,8 @@ class Fixture:
         scope_reason="offline fixture: the landing rows as they are",
         rows_source=table.rows_source,
         rows_synthetic=table.rows_synthetic,
-        expected_rows=run.valid_count if run else None)
+        expected_rows=run.valid_count if run else None,
+        closed_sample=table.closed)
 
   def plan(self, *, knobs: Knobs, mode: str, trigger: str, runner: str,
            now: datetime, evaluation_id: str) -> EvaluationPlan:

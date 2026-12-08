@@ -761,6 +761,44 @@ def test_the_tables_a_launch_landed_are_read_off_its_rows(loop):
   assert loop.landed_tables([], "land") == []
 
 
+def test_a_closed_export_is_marked_and_claims_no_panel(loop, emulated, tmp_path,
+                                                       monkeypatch):
+  """`--eval_roots`: the kept users and every order that hangs from them,
+    each table marked closed so the evaluator measures the edge, and no
+    reference panel the kept rows are not."""
+  (tmp_path / "model.yaml").write_text(
+      "model: t\ntables:\n  users:\n    pk: [id]\n  orders:\n"
+      "    pk: [order_id]\n    fk:\n      - cols: [user_id]\n"
+      "        ref: users\n        ref_cols: [id]\n")
+  monkeypatch.setattr(loop, "REPO", tmp_path)
+  meta = loop.export(
+      emulated,
+      tmp_path / "fx",
+      tables=["orders", "users"],
+      source_dataset="src",
+      landing_dataset="land",
+      engine="b1_rag",
+      reference_rows=6,
+      relationships="model.yaml",
+      eval_roots=2)
+  users, orders = json.loads(
+      (tmp_path / "fx" / "fixture.json").read_text())["tables"]
+  assert users["closed"] is orders["closed"] is True
+  assert users["panel_rows"] == orders["panel_rows"] == 0
+  kept = json.loads((tmp_path / "fx" / "users.source.json").read_text())
+  hanging = json.loads((tmp_path / "fx" / "orders.source.json").read_text())
+  # The launch's first two users (reversed storage order) and their orders.
+  assert {row["id"] for row in kept} == {4, 3}
+  assert {row["user_id"] for row in hanging} == {4, 3}
+  assert len(hanging) == 2
+  assert meta["orders"]["closed_roots"] == 2
+  # Exported whole, nothing is marked.
+  _export(loop, emulated, tmp_path / "whole", ["orders", "users"], "model.yaml")
+  assert not any("closed" in t
+                 for t in json.loads((tmp_path / "whole" /
+                                      "fixture.json").read_text())["tables"])
+
+
 def test_the_fixture_carries_the_launch_it_is_evaluated_for(
     loop, emulated, tmp_path, monkeypatch):
   model = tmp_path / "model.yaml"

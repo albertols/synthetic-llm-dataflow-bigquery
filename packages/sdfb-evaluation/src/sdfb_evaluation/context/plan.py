@@ -1085,6 +1085,10 @@ class TablePlan:  # pylint: disable=too-many-instance-attributes  # the registry
   rows_synthetic: int | None = None
   sample_rate_source: float | None = None
   sample_rate_synthetic: float | None = None
+  # An offline fixture's closed sample (the local loop's `--eval_roots`):
+  # every child of every kept parent row is in the files and no child of
+  # a parent left out, so the relational pass reads its edges as whole.
+  closed_sample: bool = False
   source_drifted: bool | None = None
   reference_digest: str | None = None
   skip_reason: str | None = None

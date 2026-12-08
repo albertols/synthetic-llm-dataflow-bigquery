@@ -133,22 +133,79 @@ def _model():
   }
 
 
+class _Rows:
+  """A client that answers a query with every row of the table it names:
+    more than the key lists keep, so the exact filter is what is tested."""
+
+  def __init__(self, tables):
+    self.tables, self.sql = tables, []
+
+  def query(self, sql):
+    self.sql.append(sql)
+    (name,) = [name for name in self.tables if f".{name}`" in sql]
+    rows = [SimpleNamespace(items=row.items) for row in self.tables[name]]
+    return rows[:int(sql.rsplit("LIMIT", 1)[1])] if "LIMIT" in sql else rows
+
+
 def test_a_closed_sample_takes_roots_then_what_hangs_from_them(loop):
-  queries = loop.closed_queries("p", "payments", ["transactions", "cards"],
-                                _model(), 300)
-  assert queries["cards"] == (
-      "SELECT * FROM `p.payments.cards` AS ref ORDER BY "
-      "FARM_FINGERPRINT(TO_JSON_STRING(ref)) LIMIT 300")
-  child = queries["transactions"]
-  # The parent's own query is the only source of kept keys.
-  parent = queries["cards"]
-  assert f"FROM ({parent})) AS up" in child
-  assert "SELECT DISTINCT `card_id`, `user_id`" in child
-  assert ("ON ref.`card_id` = up.`card_id` AND ref.`user_id` = up.`user_id`"
-          in child)
+  cards = [{"card_id": 0, "user_id": 7}, {"card_id": 1, "user_id": 9}]
+  transactions = [
+      {
+          "card_id": 0,
+          "user_id": 7,
+          "amount": 1
+      },
+      # Each key value was kept, but not this pair: no kept card is it.
+      {
+          "card_id": 1,
+          "user_id": 7,
+          "amount": 2
+      },
+      {
+          "card_id": 1,
+          "user_id": 9,
+          "amount": 3
+      },
+      {
+          "card_id": None,
+          "user_id": 9,
+          "amount": 4
+      },
+  ]
+  client = _Rows({
+      "cards": cards,
+      "transactions": [
+          *transactions, {
+              "card_id": 3,
+              "user_id": 3,
+              "amount": 5
+          }
+      ]
+  })
+  kept = loop.closed_rows(client, "p", "payments", ["transactions", "cards"],
+                          _model(), 2)
+  assert kept["cards"] == cards
+  assert [row["amount"] for row in kept["transactions"]] == [1, 3]
+  assert len(client.sql) == 2
+  root, child = client.sql[0], client.sql[1]
+  assert root == ("SELECT * FROM `p.payments.cards` AS ref ORDER BY "
+                  "FARM_FINGERPRINT(TO_JSON_STRING(ref)) LIMIT 2")
+  # No join for the emulator to run row by row: one value list a key column.
+  assert "JOIN" not in child
+  assert "ref.`card_id` IN (0, 1) AND ref.`user_id` IN (7, 9)" in child
   # Every row that hangs from a kept root, in the launch's own ranking.
-  assert " LIMIT " not in child.rsplit(") AS up", 1)[1]
+  assert "LIMIT" not in child
   assert child.endswith("ORDER BY FARM_FINGERPRINT(TO_JSON_STRING(ref))")
+
+
+def test_a_string_key_is_quoted_and_no_kept_key_reads_no_row(loop):
+  edge = SimpleNamespace(cols=("id",), ref="a", ref_cols=("id",))
+  sql = loop.child_query("p.d.b", edge, {('o"k',), ("ñ",)})
+  assert 'ref.`id` IN ("o\\"k", "ñ")' in sql
+  assert loop.child_query("p.d.b", edge, set()) is None
+  assert loop.parent_keys(edge, [{"id": None}]) == set()
+  with pytest.raises(loop.ClosedSampleError, match="INT64 and STRING"):
+    loop.child_query("p.d.b", edge, {(1.5,)})
 
 
 def test_a_closed_sample_follows_a_chain(loop):
@@ -162,8 +219,31 @@ def test_a_closed_sample_follows_a_chain(loop):
           SimpleNamespace(
               fk=(SimpleNamespace(cols=("b_id",), ref="b", ref_cols=("id",)),)),
   }
-  queries = loop.closed_queries("p", "d", ["c", "b", "a"], model, 5)
-  assert queries["b"] in queries["c"] and queries["a"] in queries["b"]
+  assert [name for name, _ in loop.closed_order(["c", "b", "a"], model)
+         ] == ["a", "b", "c"]
+  client = _Rows({
+      "a": [{
+          "id": 1
+      }, {
+          "id": 2
+      }],
+      "b": [{
+          "id": 10,
+          "a_id": 1
+      }, {
+          "id": 20,
+          "a_id": 2
+      }],
+      "c": [{
+          "id": 100,
+          "b_id": 10
+      }, {
+          "id": 200,
+          "b_id": 20
+      }],
+  })
+  kept = loop.closed_rows(client, "p", "d", ["c", "b", "a"], model, 1)
+  assert [row["id"] for row in kept["c"]] == [100]
 
 
 def test_a_table_with_two_parents_is_refused(loop):
@@ -176,12 +256,10 @@ def test_a_table_with_two_parents_is_refused(loop):
               cols=("merchant_id",), ref="merchants", ref_cols=("id",)),
       ))
   with pytest.raises(loop.ClosedSampleError, match="2 parents"):
-    loop.closed_queries("p", "d", ["cards", "merchants", "transactions"], model,
-                        10)
+    loop.closed_order(["cards", "merchants", "transactions"], model)
   # A parent that is not in the launch is no parent here.
-  assert "transactions" in loop.closed_queries("p", "d",
-                                               ["cards", "transactions"], model,
-                                               10)
+  assert "transactions" in dict(
+      loop.closed_order(["cards", "transactions"], model))
 
 
 def test_a_closed_sample_claims_no_panel_it_does_not_hold(loop):

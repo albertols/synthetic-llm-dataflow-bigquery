@@ -42,6 +42,7 @@ from unit.context.plan_fakes import (
     thelook_rows,
 )
 
+from sdfb_evaluation.beam import relational
 from sdfb_evaluation.cli.fixture import load_fixture
 from sdfb_evaluation.context import offline
 from sdfb_evaluation.context.plan import (
@@ -607,6 +608,67 @@ def test_a_sampled_fixture_says_how_much_of_each_table_it_holds(
   # The columns are planned from the same rows either way.
   assert first.encoding_plan_digest == _plan(
       directory).tables[0].encoding_plan_digest
+
+
+def test_a_closed_sample_is_read_whole_by_the_relational_pass(
+    tmp_path, rows, directory):
+  """The local loop's closed sample keeps every child of every kept parent:
+  the edge between two closed tables is read as whole, so orphans and
+  fan-out are measured; the tables' other passes still see the sample."""
+  plain = load_fixture(str(directory))
+  users, orders = plain.tables
+
+  def counted(closed: bool) -> dict[str, dict[str, Any]]:
+    flag = {"closed": True} if closed else {}
+    return {
+        "users": {
+            **SPECS["users"], "rows_source": 3 * len(users.source_rows),
+            "rows_synthetic": 3 * len(users.synthetic_rows),
+            **flag
+        },
+        "orders": {
+            **SPECS["orders"], "rows_source": 2 * len(orders.source_rows),
+            "rows_synthetic": 2 * len(orders.synthetic_rows),
+            **flag
+        },
+    }
+
+  def edge_rates(name: str, closed: bool):
+    tables = _plan(
+        write_fixture(
+            tmp_path / name,
+            rows["source"],
+            rows["synthetic"],
+            tables=NAMES,
+            panel=REFERENCE_N,
+            specs=counted(closed))).tables
+    planned = relational.plan_edges(tables)
+    assert len(planned) == 1
+    spec = planned[0][0]
+    return tables, [
+        (s.child_rate, s.parent_rate) for s in (spec.source, spec.synthetic)
+    ]
+
+  tables, rates = edge_rates("closed", True)
+  assert rates == [(1.0, 1.0), (1.0, 1.0)]
+  assert all(t.closed_sample for t in tables)
+  assert tables[0].sample_rate_source == pytest.approx(1 / 3)
+  _, rates = edge_rates("open", False)
+  assert rates == [(0.5, pytest.approx(1 / 3))] * 2
+  with pytest.raises(ValueError, match="closed must be true or false"):
+    load_fixture(
+        str(
+            write_fixture(
+                tmp_path / "bad",
+                rows["source"],
+                rows["synthetic"],
+                tables=NAMES,
+                specs={
+                    "users": {
+                        **SPECS["users"], "closed": "yes"
+                    },
+                    "orders": SPECS["orders"]
+                })))
 
 
 def test_a_tables_count_cannot_be_smaller_than_its_file(tmp_path, rows):

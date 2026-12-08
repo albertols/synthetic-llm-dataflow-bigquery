@@ -455,25 +455,17 @@ class ClosedSampleError(SystemExit):
   """A relationship model a closed sample cannot be cut from."""
 
 
-def closed_queries(project: str, dataset: str, tables: Sequence[str],
-                   model: Mapping[str, Any], roots: int) -> dict[str, str]:
-  """Per table of a relational launch, the query for its rows in a closed
-    sample: `roots` rows of each table that has no parent among `tables`
-    (the first in the order a launch ranks rows, so a uniform sample), and
-    of every other table the rows that hang from the kept rows of its
-    parent. No kept row points at a row that was left out, so orphans and
-    fan-out read the same as on the whole tables.
-
-    Rows come back in the launch's own ranking. A table with two parents
+def closed_order(tables: Sequence[str],
+                 model: Mapping[str, Any]) -> list[tuple[str, Any]]:
+  """The tables of a relational launch parents first, each with the edge to
+    its parent among `tables` (None for a root). A table with two parents
     among `tables` is refused: the rows kept for one parent would point at
-    rows of the other that were left out.
-    """
-  queries: dict[str, str] = {}
+    rows of the other that were left out."""
+  order: list[tuple[str, Any]] = []
   waiting = list(tables)
   while waiting:
     placed = 0
     for name in list(waiting):
-      fqn = f"{project}.{dataset}.{name}"
       relations = model.get(name)
       edges = [
           edge for edge in (relations.fk if relations else ())
@@ -484,28 +476,85 @@ def closed_queries(project: str, dataset: str, tables: Sequence[str],
             f"--eval_roots: `{name}` has {len(edges)} parents in this launch; "
             "a closed sample needs one parent a table (leave --eval_roots "
             "out and the launch is evaluated whole)")
-      if not edges:
-        queries[name] = (f"SELECT * FROM `{fqn}` AS ref ORDER BY "
-                         "FARM_FINGERPRINT(TO_JSON_STRING(ref)) "
-                         f"LIMIT {int(roots)}")
-      elif edges[0].ref in queries:
-        edge = edges[0]
-        keys = ", ".join(f"`{column}`" for column in edge.ref_cols)
-        on = " AND ".join(
-            f"ref.`{column}` = up.`{parent}`"
-            for column, parent in zip(edge.cols, edge.ref_cols, strict=True))
-        queries[name] = (
-            f"SELECT ref.* FROM `{fqn}` AS ref INNER JOIN (SELECT DISTINCT "
-            f"{keys} FROM ({queries[edge.ref]})) AS up ON {on} ORDER BY "
-            "FARM_FINGERPRINT(TO_JSON_STRING(ref))")
-      else:
+      if edges and edges[0].ref not in dict(order):
         continue
+      order.append((name, edges[0] if edges else None))
       waiting.remove(name)
       placed += 1
     if not placed:
       raise ClosedSampleError(
           f"--eval_roots: no order of {waiting} puts parents first")
-  return queries
+  return order
+
+
+def root_query(fqn: str, roots: int) -> str:
+  """The first `roots` rows of a root table in the launch's own ranking."""
+  return (f"SELECT * FROM `{fqn}` AS ref ORDER BY "
+          f"FARM_FINGERPRINT(TO_JSON_STRING(ref)) LIMIT {int(roots)}")
+
+
+def _key_literal(value: Any) -> str:
+  if isinstance(value, bool) or not isinstance(value, (int, str)):
+    raise ClosedSampleError(
+        f"--eval_roots: a key value of type {type(value).__name__}; a closed "
+        "sample keys on INT64 and STRING columns")
+  return str(value) if isinstance(value, int) else json.dumps(
+      value, ensure_ascii=False)
+
+
+def parent_keys(edge: Any, parent_rows: Sequence[Mapping[str,
+                                                         Any]]) -> set[tuple]:
+  """The key tuples of the kept parent rows that a child row can point at
+    (a tuple holding a NULL points at none)."""
+  keys = (
+      tuple(row.get(column) for column in edge.ref_cols) for row in parent_rows)
+  return {key for key in keys if None not in key}
+
+
+def child_query(fqn: str, edge: Any, keys: set[tuple]) -> str | None:
+  """The rows of a child table that may hang from the kept `keys` of its
+    parent: each key column within the values kept for it, one list a
+    column (None: no key kept, so no row). The lists keep a superset of the
+    rows when the key has two columns; `hangs_from` is exact. A join to the
+    parent's query is what this replaces: the BigQuery emulator evaluated it
+    row by row and dropped the connection on a quarter of a million rows."""
+  if not keys:
+    return None
+  lists = []
+  for index, column in enumerate(edge.cols):
+    values = sorted({key[index] for key in keys}, key=str)
+    lists.append(f"ref.`{column}` IN ({', '.join(map(_key_literal, values))})")
+  where = " AND ".join(lists)
+  return (f"SELECT * FROM `{fqn}` AS ref WHERE {where} ORDER BY "
+          "FARM_FINGERPRINT(TO_JSON_STRING(ref))")
+
+
+def hangs_from(edge: Any, keys: set[tuple], row: Mapping[str, Any]) -> bool:
+  return tuple(row.get(column) for column in edge.cols) in keys
+
+
+def closed_rows(client: Any, project: str, dataset: str, tables: Sequence[str],
+                model: Mapping[str, Any], roots: int) -> dict[str, list[dict]]:
+  """Per table of a relational launch, its rows in a closed sample: `roots`
+    rows of each table that has no parent among `tables` (the first in the
+    order a launch ranks rows, so a uniform sample), and of every other
+    table the rows that hang from the kept rows of its parent. No kept row
+    points at a row that was left out, so orphans and fan-out read the same
+    as on the whole tables. Rows come back in the launch's own ranking."""
+  kept: dict[str, list[dict]] = {}
+  for name, edge in closed_order(tables, model):
+    fqn = f"{project}.{dataset}.{name}"
+    if edge is None:
+      kept[name] = [
+          dict(row.items()) for row in client.query(root_query(fqn, roots))
+      ]
+      continue
+    keys = parent_keys(edge, kept[edge.ref])
+    sql = child_query(fqn, edge, keys)
+    rows = [] if sql is None else (
+        dict(row.items()) for row in client.query(sql))
+    kept[name] = [row for row in rows if hangs_from(edge, keys, row)]
+  return kept
 
 
 def closed_panel(parents: int, kept: int, reference_rows: int) -> int:
@@ -520,7 +569,7 @@ def closed_panel(parents: int, kept: int, reference_rows: int) -> int:
   return reference_rows
 
 
-def _closed_sides(client: Any, closed: Mapping[str, Mapping[str, str]],
+def _closed_sides(client: Any, closed: Mapping[str, Mapping[str, list[dict]]],
                   name: str, source_fqn: str, landing_fqn: str, path: Path,
                   names: Sequence[str]) -> tuple[int, int, int, list[dict]]:
   """One table's two sides of a closed sample: the source rows written to
@@ -528,12 +577,9 @@ def _closed_sides(client: Any, closed: Mapping[str, Mapping[str, str]],
     rows kept)."""
   source_rows, landed_rows = (
       content_key(client, fqn)[0] for fqn in (source_fqn, landing_fqn))
-  kept = [dict(row.items()) for row in client.query(closed["source"][name])]
-  _write_rows(path, names, kept)
-  landed = [
-      dict(row.items()) for row in client.query(closed["synthetic"][name])
-  ]
-  return source_rows, len(kept), landed_rows, landed
+  _write_rows(path, names, closed["source"][name])
+  return (source_rows, len(closed["source"][name]), landed_rows,
+          closed["synthetic"][name])
 
 
 def export(
@@ -561,20 +607,19 @@ def export(
     that size, with its true row count beside it (0: always whole). The
     tables of a relational launch are never sampled table by table: the
     rows would lose the parents their children point at. They go whole, or
-    with `eval_roots` as a closed sample (`closed_queries`). Returns what the
+    with `eval_roots` as a closed sample (`closed_rows`). Returns what the
     scoreboard needs besides the evaluation: per table, its schema, its
     partition column, its row counts and where its rows are.
     """
   out.mkdir(parents=True, exist_ok=True)
   project = emulator_shims.DEFAULT_PROJECT
   model = _model_tables(relationships)
-  closed: dict[str, dict[str, str]] = {}
+  closed: dict[str, dict[str, list[dict]]] = {}
   if relationships and eval_roots > 0:
     closed = {
-        "source":
-            closed_queries(project, source_dataset, tables, model, eval_roots),
-        "synthetic":
-            closed_queries(project, landing_dataset, tables, model, eval_roots),
+        side: closed_rows(client, project, dataset, tables, model, eval_roots)
+        for side, dataset in (("source", source_dataset), ("synthetic",
+                                                           landing_dataset))
     }
   elif relationships:
     eval_rows = 0
@@ -634,6 +679,10 @@ def export(
             "rows_source": source_rows,
             "rows_synthetic": landed_rows
         } if sampled else {}),
+        # A closed sample: the evaluator reads its edges as whole.
+        **({
+            "closed": True
+        } if closed else {}),
     })
     column = _partition_column(source_table)
     meta[name] = {
