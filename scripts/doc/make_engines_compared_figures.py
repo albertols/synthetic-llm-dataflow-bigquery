@@ -335,6 +335,16 @@ SCALE: dict[tuple[str, str], Scale] = {
 # launch, the one the emulator still held).
 PAYMENTS_CARDS = (571, 500)
 PAYMENTS_KEY_VIOLATIONS = 0
+# b1_rag at #41's head on the payments at 500 cards, closed sample of 200
+# a side marked closed (`20261208T033245Z-*-big500cards-b1-closed`): rows
+# landed and the evaluator's relationship readings on the edge.
+CLOSED_B1 = {
+    "landed": 221_495,
+    "orphan_rate": 0.0,
+    "fanout_tvd": 0.025,
+    "fanout_mean_ratio": 0.946,
+    "parent_coverage": 1.0,
+}
 # #39 on the certificates at 5,000 rows, its pools built cold as at 100,000
 # (sweep `*-certificates-b1_rag-b39-codes`, five seeds, Gemma, 2026-12-06):
 # launch seconds and the launch's peak MiB, means.
