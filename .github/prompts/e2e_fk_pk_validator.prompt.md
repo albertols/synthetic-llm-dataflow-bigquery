@@ -62,6 +62,36 @@ anonymised (aliases only — `A_TABLE`, `B_COL_006`, … — per
 | `RUN_ID_COL` | `run_id` | optional; when the landing tables accumulate runs (`write_disposition=append`), every SQL is scoped to this column's values from `launch_config.run_ids`. With `overwrite` (the default) the whole table IS the run |
 | `MAX_BYTES` | `50000000000` | `--maximum_bytes_billed` guard for every query (50 GB default) |
 
+### Local stack variant (no GCP: emulators and `scripts/local/loop.py`)
+
+A relational launch on the Apple Silicon local stack
+([`docs/LOCAL_STACK.md`](../../docs/LOCAL_STACK.md)) has no Dataflow job, no
+region, no Cloud Logging and no `bq` CLI. It has everything else this check
+reads: the relationship model the launch ran with, the launch's own log with
+every `SDFB_MILESTONE` line, `validation_runs` and the DLQ, and the landed
+tables in the BigQuery emulator. The registry steps are unchanged.
+
+| Input or step | With GCP | On the local stack |
+|---|---|---|
+| `MODEL_FILE` | `config/relationships/*.yaml` | the file the launch was given: the open datasets' models are under `scripts/local/relationships/` (`open_payments.yaml`, `open_claims.yaml`, `open_accidents_es.yaml`), the public tables' under `config/relationships/` |
+| `JOB_ID` | the Dataflow job id | the launch's run id (`scoreboard.json` → `run_id`, or `peek.py runs`) |
+| `PROJECT`, `LANDING_DATASET`, `QUALITY_DATASET` | the deployment's | `sdfb-local`; the landing dataset beside the source (`peek.py tables`: `payments_synthetic` for `payments`, `thelook_synthetic` for the public tables); `synthetic_data_quality` |
+| `REGION`, `MAX_BYTES` | Dataflow region, billing guard | not used |
+| 0 | `bq` + ADC | skip: `scripts/local/stack.sh status` must show both emulators up |
+| 1 | the registry | unchanged |
+| 2 | the worker log | the launch log, `runs/local_loop/<RUN>/launch.log` (or the terminal output of `run_local.py`): the same milestones, never truncated |
+| 3 | `validation_runs` by `bq` | `uv run python scripts/local/peek.py runs`, or `peek.py sql "<SELECT on synthetic_data_quality.validation_runs>"` |
+| 4, 5: duplicates and orphans | the SQL below | `uv run python scripts/local/peek.py fk <MODEL_FILE> --dataset <LANDING_DATASET>`: per enabled landed table the rows and the duplicate keys, per enforced edge the orphan key tuples. It exits 1 on a duplicate or an orphan |
+| 5: fan-out | the SQL below | `peek.py sql` with the same `GROUP BY` on the child's key; the evaluator's offline run of the launch (`loop.py run` or `loop.py eval`) adds `relationship.fanout_tvd`, `relationship.fanout_mean_ratio`, `relationship.zero_child_share_delta` and `relationship.orphan_rate` against the source, on the whole tables or on a closed sample (`--eval_roots`) |
+| 6, 7 | cross-check, verdict | unchanged; artifacts under `runs/<RUN_ID>/` |
+
+**Write orphan checks as a set difference, not a join.** The emulator has no
+indexes: a join of a child to its parent runs row by row and does not finish on
+tens of thousands of rows (`peek.py::orphan_sql` says how much slower), and a
+join to a subquery dropped the connection on a quarter of a million. `SELECT
+<child key> … EXCEPT DISTINCT SELECT <parent key> …` answers in seconds. The
+fan-out's `GROUP BY` on one table is fine.
+
 ---
 
 ## Step 0 — PREREQUISITES: `bq` + ADC, fail fast
