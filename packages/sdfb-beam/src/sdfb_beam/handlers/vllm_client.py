@@ -242,6 +242,20 @@ _MIN_BF16_CAPABILITY = (8, 0)
 _BF16_SERVE_DTYPES = frozenset({"bfloat16", "bf16"})
 
 
+def _cuda_toolkit_present(env: Mapping[str, str]) -> bool:
+  """True when a JIT kernel build could find nvcc the way FlashInfer looks
+    for it: `$CUDA_HOME/bin/nvcc`, nvcc on PATH, or `/usr/local/cuda`."""
+  import os
+  import shutil
+
+  cuda_home = env.get("CUDA_HOME") or env.get("CUDA_PATH")
+  if cuda_home and os.path.exists(os.path.join(cuda_home, "bin", "nvcc")):
+    return True
+  if shutil.which("nvcc", path=env.get("PATH")):
+    return True
+  return os.path.exists("/usr/local/cuda/bin/nvcc")
+
+
 def _sub_ampere_remedy(model_type: str) -> str:
   """What fixes a bfloat16 serve on a sub-Ampere GPU, for this family."""
   if model_type.startswith("gemma"):
@@ -1070,6 +1084,13 @@ class VLLMModelClient:
     # memory is large try setting PYTORCH_CUDA_ALLOC_CONF...").
     env = os.environ.copy()
     env.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+    # FlashInfer's top-k/top-p sampler JIT-compiles its kernel on first use
+    # and needs nvcc; the runtime image ships no CUDA toolkit. A model whose
+    # generation config sets top-k/top-p (Gemma 4) then dies in the kernel
+    # warmup, after the weights loaded. Without a toolkit, vLLM's PyTorch
+    # sampler serves instead.
+    if not _cuda_toolkit_present(env):
+      env.setdefault("VLLM_USE_FLASHINFER_SAMPLER", "0")
     logger.info("Spawning vLLM server: %s", " ".join(cmd))
     self._server = subprocess.Popen(cmd, env=env)
 

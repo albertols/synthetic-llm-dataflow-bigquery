@@ -32,6 +32,8 @@ Measured numbers behind these releases live in [`docs/releases/`](docs/releases/
 ### 🐛 Fixed
 
 - **Two tests no longer assume the checkout is this repository.** `test_ci_gates.py` skips its two checks of the real CI workflow when `.github/workflows/ci.yml` is absent, and the local stack's store check compares the stores only with the tables provisioned in their own datasets of `config/bq_schema/`, so a copy synced from here that keeps its own CI or its own landing-table schemas stays green. Tests only: nothing a launch runs changes.
+- **A model that samples with top-k/top-p starts on the worker again** (`VLLMModelClient`): Gemma 4 sent vLLM's sampler to FlashInfer, whose kernel is compiled at first use and needs `nvcc`, which the runtime image does not carry. Every server start loaded the weights and then exited in the kernel warmup (`Could not find nvcc`), and the launch failed after an hour of retries. Without a CUDA toolkit the client now starts the server with `VLLM_USE_FLASHINFER_SAMPLER=0` (vLLM's own sampler) unless the environment already sets it. The sampling rules are unchanged; Qwen on T4 never took this path.
+
 ### 🗑️ Removed
 
 ### 📗 Docs
