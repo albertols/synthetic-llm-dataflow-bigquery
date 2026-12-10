@@ -146,9 +146,14 @@ What a local run cannot say, to be written in the report and not left out:
   need no LLM call (`llm_route_unused`). A finding about free-text quality
   needs a run with `-- --freetext_expansion=off` and the real client.
 
-The local sources are public (`thelook_ecommerce`, NYC taxi trips), so their
-real names are not sensitive. The `oss/` side is aliased all the same, and a
-report that sets a local run beside a deployment's stays in alias space.
+The local sources are public (`thelook_ecommerce`, NYC taxi trips and the five
+open datasets of `scripts/local/open_data.py`), so their table and column names
+are not sensitive. Two of the open datasets hold real records, though:
+`housing_es` (buildings, with their addresses) and `mortgages` (applicants,
+with their demographics). Their rows stay in `data/` and the emulator: a row
+review of them writes counts and verdicts, never a value, and no row of theirs
+goes into either side of the bundle. The `oss/` side is aliased all the same,
+and a report that sets a local run beside a deployment's stays in alias space.
 
 ---
 

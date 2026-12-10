@@ -63,12 +63,14 @@ Design: docs/DESIGN.md §1 Architecture (ADR 0047).
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import os
 import sys
 import time
 from pathlib import Path
 
 import emulator_shims
+import runlock
 import seed_emulators
 import serve_llm
 
@@ -80,6 +82,7 @@ FIXTURE_CONFIG = "config/generator.local.fixtures.example.yaml"
 # recorded with the run and must not carry a home directory.
 DEFAULT_MODEL = serve_llm.DEFAULT_MODEL
 LOCAL_RUNNER = "FnApiRunner"
+CLIENT = "--client_type="
 # The in-process runner as it runs this pipeline: one worker. More processes
 # would not see the emulator shims, and more threads fail inside Beam
 # (`Invalid PaneInfoEncoding`, measured with four, on both engines).
@@ -189,6 +192,23 @@ def parse_args(argv: list[str]) -> tuple[argparse.Namespace, list[str]]:
   return args, passthrough
 
 
+def client_note(pipeline_argv: list[str], installed: bool | None = None) -> str:
+  """What to say before a launch whose model client cannot be built: the
+    local client talks to the server through the `openai` package of the
+    `local` extra, and a launch only finds out when it first asks the model,
+    minutes in. Empty when there is nothing to say."""
+  chosen = [a.split("=", 1)[1] for a in pipeline_argv if a.startswith(CLIENT)]
+  if not chosen or chosen[-1] != "vllm_local":
+    return ""
+  if installed is None:
+    installed = importlib.util.find_spec("openai") is not None
+  if installed:
+    return ""
+  return ("the `local` extra is not installed in this environment: a launch "
+          "that asks the model will fail when it first does (uv sync "
+          "--all-packages --group dev --extra local)")
+
+
 def allow_two_openmp_runtimes(platform: str = sys.platform) -> None:
   """Let torch and faiss load in one process on macOS.
 
@@ -207,6 +227,14 @@ def main(argv: list[str] | None = None) -> int:
   """Install the shims and hand over to the pipeline's own `main`."""
   args, passthrough = parse_args(sys.argv[1:] if argv is None else argv)
   pipeline_argv = build_argv(args, passthrough)
+  if note := client_note(pipeline_argv):
+    print(note, file=sys.stderr)
+  with runlock.held(f"run_local.py --table {args.table} in {REPO}"):
+    return launch(args, pipeline_argv)
+
+
+def launch(args: argparse.Namespace, pipeline_argv: list[str]) -> int:
+  """The launch itself, with the local stack to itself."""
   # The config file, the weights and the relationships folder are all named
   # relative to the repository root.
   os.chdir(REPO)

@@ -410,6 +410,24 @@ def _is_snapshot(config: Mapping[str, Any] | None) -> bool:
   return config is not None and isinstance(config.get("values"), Mapping)
 
 
+def column_routes(snapshot: Mapping[str, Any] | None,
+                  landing_table: str) -> dict[str, str]:
+  """How the generation said it would produce each column of
+  `landing_table`: the snapshot's `derived.generation_plan` entry for it
+  (column → route). Empty when the launch recorded none: a launch of
+  before the plan was recorded, or an engine that does not say."""
+  derived = (snapshot or {}).get("derived")
+  plans = derived.get("generation_plan") if isinstance(derived,
+                                                       Mapping) else None
+  if not isinstance(plans, Mapping):
+    return {}
+  wanted = landing_table.replace(":", ".")
+  for table, plan in plans.items():
+    if str(table).replace(":", ".") == wanted and isinstance(plan, Mapping):
+      return {str(column): str(route) for column, route in plan.items()}
+  return {}
+
+
 @dataclass(frozen=True)
 class GenerationRecord:
   """A generation job's `validation_runs` rows — every run it was given, in
@@ -417,6 +435,10 @@ class GenerationRecord:
   one job carries the same snapshot."""
   runs: tuple[RunRecord, ...]
   snapshot: Mapping[str, Any] = field(compare=False, hash=False, repr=False)
+
+  def column_routes(self, landing_table: str) -> dict[str, str]:
+    """`column_routes` of this record's snapshot."""
+    return column_routes(self.snapshot, landing_table)
 
   def value(self, section: str, key: str) -> Any:
     values = self.snapshot.get("values")

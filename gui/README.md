@@ -82,7 +82,10 @@ answers but every page returns 503 "The web app is not built".
 The mock is 40 invented evaluations of a thelook-shaped model
 (`users ──< orders ──< order_items >── products`), computed by the same maths
 the views use, plus two evaluations of one launch whose declared keys the
-source disproved (ADR 0038, aliased table names);
+source disproved (ADR 0038, aliased table names), one whole-model launch of 120
+tables (ADR 0045), and seventeen launches of single tables: seed sweeps,
+engines side by side, an evaluator that scored model-written columns as
+categorical, and the rules within a row (ADR 0051);
 [`docs/DATA_CONTRACTS.md`](docs/DATA_CONTRACTS.md#the-mock-world-packagesmock)
 describes its storyline and edge cases.
 
@@ -252,7 +255,14 @@ tab that explores it.
 **EVALUATION** (`/evaluation`) — the list of evaluations, one run's scorecards
 and drill-downs (columns, pairs, privacy, detection, relational), and a compare
 view that flags runs measured with a different catalogue, evaluator or encoding
-plan instead of judging them. An evaluation whose last registry event is
+plan instead of judging them. Runs that differ only in their seed are one sweep:
+one row of the list with each score's mean and seed-to-seed spread, and two
+sweeps compare reading by reading against that spread (the local loop's rule,
+golden-pinned). Compare also lays the latest evaluation (or sweep) of each
+engine side by side per family. A column shows the evaluator's kind and, when
+the launch recorded it, how the engine produced it, with a flag where the two
+disagree and the model's pool for a column a model wrote (ADR 0051); the Pairs
+tab lists the rules the source obeys within a row. An evaluation whose last registry event is
 `RUNNING` and more than 24 hours old reads **Stale**, not Running: the launch
 or the job most likely ended without recording a result, and the row stays
 `RUNNING` in the registry until it is closed

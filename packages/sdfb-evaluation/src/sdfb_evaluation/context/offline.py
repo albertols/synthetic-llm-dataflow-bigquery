@@ -219,7 +219,9 @@ def table_plan(name: str,
                scope_reason: str | None = None,
                rows_source: int | None = None,
                rows_synthetic: int | None = None,
-               expected_rows: int | None = None) -> TablePlan:
+               expected_rows: int | None = None,
+               routes: Mapping[str, str] | None = None,
+               closed_sample: bool = False) -> TablePlan:
   """The `TablePlan` of one launch table whose two sides are
   `source_rows` and `synthetic_rows` (module docstring): planned from
   both sides' exact statistics, read unpinned, its scope the landing rows
@@ -230,7 +232,9 @@ def table_plan(name: str,
   a uniform sample of it, and the plan carries the table's true count and
   the rate read, as a sampled plan made on BigQuery does. `expected_rows`
   is what the launch promised (its `valid_count`); by default the landed
-  table's own count."""
+  table's own count. `routes` is the generation's own column plan
+  (`launch.column_routes`), when it recorded one. `closed_sample` says the
+  sample is closed under the table's edges (`TablePlan.closed_sample`)."""
   total_source = rows_source or len(source_rows)
   total_synthetic = rows_synthetic or len(synthetic_rows)
   keys = frozenset(pk) | {c for e in edges for c in e.cols}
@@ -238,7 +242,8 @@ def table_plan(name: str,
       kinds_from_schema(fields, keys=keys, identity=identity),
       planning_stats(fields, source_rows, keys),
       planning_stats(fields, synthetic_rows, keys),
-      budget=budget)
+      budget=budget,
+      routes=routes)
   pairs = select_pairs(columns, pair_max_columns)
   return TablePlan(
       name=name,
@@ -273,4 +278,5 @@ def table_plan(name: str,
       total_source if total_source else 1.0,
       sample_rate_synthetic=len(synthetic_rows) /
       total_synthetic if total_synthetic else 1.0,
+      closed_sample=closed_sample,
       reference_digest=reference_digest)

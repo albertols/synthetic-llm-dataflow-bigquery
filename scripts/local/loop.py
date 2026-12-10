@@ -66,12 +66,14 @@ the stack (`stack.sh reset`) and reseeds the source before the run, which
 is the way to a long series of runs without the emulator running out of
 memory.
 
-The scoreboard reads the evaluator's metrics as they are and adds two things
-the catalogue does not hold: how rows spread over the day partitions, and
-the within-row rules of `row_checks.py`. It grades nothing: a pass or a
-fail is the evaluator's.
+The scoreboard reads the evaluator's metrics as they are, the rules the
+source obeys within a row among them (`pair.rule_violation_rate`, ADR 0051
+D3), and adds one thing the catalogue does not hold: how rows spread over
+the day partitions (`row_checks.py`). It grades nothing: a pass or a fail
+is the evaluator's.
 
-Design: docs/DESIGN.md §1 Architecture (ADR 0047).
+Design: docs/DESIGN.md §1 Architecture; §11 Evaluation (sdfb-evaluation)
+(ADR 0047, 0051).
 """
 
 # f-string fields keep single quotes: yapf 0.43 cannot parse PEP 701 quote
@@ -99,7 +101,9 @@ from typing import Any
 
 import emulator_shims
 import history
+import pools
 import row_checks
+import runlock
 import seed_emulators
 import sweeps
 
@@ -147,6 +151,8 @@ PRIVACY = (
 PAIR_METRICS = ("pair.spearman_delta", "pair.pearson_delta",
                 "pair.cramers_v_delta", "pair.nmi_delta",
                 "pair.contingency_tvd")
+# The evaluator's row for each rule the source obeys within a row.
+RULE_METRIC = "pair.rule_violation_rate"
 
 
 class StepFailedError(SystemExit):
@@ -304,6 +310,67 @@ def whole_table(client: Any, source_fqn: str, landing_fqn: str,
   }
 
 
+MODEL_POOL = "freetext_llm_pool"
+
+
+def model_columns(launch: Sequence[Mapping[str, Any]],
+                  landing_fqn: str) -> list[str]:
+  """The columns of `landing_fqn` the launch asked a model for: its
+    record's `derived.generation_plan` (ADR 0051), from the launch's own
+    `validation_runs` rows. None for a launch that recorded no plan."""
+  for row in launch:
+    config = row.get("config")
+    try:
+      snapshot = json.loads(config) if isinstance(config, str) else config
+    except ValueError:
+      continue
+    derived = (snapshot or {}).get("derived") or {}
+    plan = (derived.get("generation_plan") or {}).get(landing_fqn)
+    if plan:
+      return sorted(c for c, route in plan.items() if route == MODEL_POOL)
+  return []
+
+
+def value_spread(client: Any, fqn: str, column: str) -> dict[str, int]:
+  """How the non-NULL values of `column` spread over the whole table,
+    counted by the emulator: its rows, its distinct values, and the rows of
+    its most frequent value."""
+  (row,) = client.query(
+      "SELECT COUNT(*) AS distinct_values, SUM(n) AS value_rows, MAX(n) AS top "
+      f"FROM (SELECT `{column}` AS v, COUNT(*) AS n FROM `{fqn}` "
+      f"WHERE `{column}` IS NOT NULL GROUP BY v)").result()
+  return {
+      "rows": int(row["value_rows"] or 0),
+      "distinct": int(row["distinct_values"] or 0),
+      "top": int(row["top"] or 0),
+  }
+
+
+def text_spread(client: Any, source_fqn: str, landing_fqn: str,
+                columns: Sequence[str]) -> list[dict[str, Any]]:
+  """Per model-written column, over both whole tables: how many distinct
+    values the source holds and how many landed, how many landed rows share
+    a value on average, and the share of its most frequent value. A pool is
+    a fixed number of values whatever the rows asked for, so this is where a
+    large launch shows it: the evaluator reads a sample, and a sample of
+    100,000 rows cannot tell 512 values from many."""
+  spread = []
+  for column in columns:
+    source = value_spread(client, source_fqn, column)
+    landed = value_spread(client, landing_fqn, column)
+    if not landed["rows"]:
+      continue
+    spread.append({
+        "column": column,
+        "distinct_source": source["distinct"],
+        "distinct_synthetic": landed["distinct"],
+        "rows_per_value": round(landed["rows"] / landed["distinct"], 2),
+        "top_share_source": round(source["top"] / max(source["rows"], 1), 6),
+        "top_share_synthetic": round(landed["top"] / landed["rows"], 6),
+    })
+  return spread
+
+
 def _write_rows(path: Path, names: Sequence[str],
                 rows: Sequence[Mapping[str, Any]]) -> None:
   path.write_text(
@@ -384,6 +451,137 @@ def _model_tables(path: str | None) -> dict[str, Any]:
   return dict(parse_relationship_model(text, source=path).tables)
 
 
+class ClosedSampleError(SystemExit):
+  """A relationship model a closed sample cannot be cut from."""
+
+
+def closed_order(tables: Sequence[str],
+                 model: Mapping[str, Any]) -> list[tuple[str, Any]]:
+  """The tables of a relational launch parents first, each with the edge to
+    its parent among `tables` (None for a root). A table with two parents
+    among `tables` is refused: the rows kept for one parent would point at
+    rows of the other that were left out."""
+  order: list[tuple[str, Any]] = []
+  waiting = list(tables)
+  while waiting:
+    placed = 0
+    for name in list(waiting):
+      relations = model.get(name)
+      edges = [
+          edge for edge in (relations.fk if relations else ())
+          if edge.ref in tables
+      ]
+      if len(edges) > 1:
+        raise ClosedSampleError(
+            f"--eval_roots: `{name}` has {len(edges)} parents in this launch; "
+            "a closed sample needs one parent a table (leave --eval_roots "
+            "out and the launch is evaluated whole)")
+      if edges and edges[0].ref not in dict(order):
+        continue
+      order.append((name, edges[0] if edges else None))
+      waiting.remove(name)
+      placed += 1
+    if not placed:
+      raise ClosedSampleError(
+          f"--eval_roots: no order of {waiting} puts parents first")
+  return order
+
+
+def root_query(fqn: str, roots: int) -> str:
+  """The first `roots` rows of a root table in the launch's own ranking."""
+  return (f"SELECT * FROM `{fqn}` AS ref ORDER BY "
+          f"FARM_FINGERPRINT(TO_JSON_STRING(ref)) LIMIT {int(roots)}")
+
+
+def _key_literal(value: Any) -> str:
+  if isinstance(value, bool) or not isinstance(value, (int, str)):
+    raise ClosedSampleError(
+        f"--eval_roots: a key value of type {type(value).__name__}; a closed "
+        "sample keys on INT64 and STRING columns")
+  return str(value) if isinstance(value, int) else json.dumps(
+      value, ensure_ascii=False)
+
+
+def parent_keys(edge: Any, parent_rows: Sequence[Mapping[str,
+                                                         Any]]) -> set[tuple]:
+  """The key tuples of the kept parent rows that a child row can point at
+    (a tuple holding a NULL points at none)."""
+  keys = (
+      tuple(row.get(column) for column in edge.ref_cols) for row in parent_rows)
+  return {key for key in keys if None not in key}
+
+
+def child_query(fqn: str, edge: Any, keys: set[tuple]) -> str | None:
+  """The rows of a child table that may hang from the kept `keys` of its
+    parent: each key column within the values kept for it, one list a
+    column (None: no key kept, so no row). The lists keep a superset of the
+    rows when the key has two columns; `hangs_from` is exact. A join to the
+    parent's query is what this replaces: the BigQuery emulator evaluated it
+    row by row and dropped the connection on a quarter of a million rows."""
+  if not keys:
+    return None
+  lists = []
+  for index, column in enumerate(edge.cols):
+    values = sorted({key[index] for key in keys}, key=str)
+    lists.append(f"ref.`{column}` IN ({', '.join(map(_key_literal, values))})")
+  where = " AND ".join(lists)
+  return (f"SELECT * FROM `{fqn}` AS ref WHERE {where} ORDER BY "
+          "FARM_FINGERPRINT(TO_JSON_STRING(ref))")
+
+
+def hangs_from(edge: Any, keys: set[tuple], row: Mapping[str, Any]) -> bool:
+  return tuple(row.get(column) for column in edge.cols) in keys
+
+
+def closed_rows(client: Any, project: str, dataset: str, tables: Sequence[str],
+                model: Mapping[str, Any], roots: int) -> dict[str, list[dict]]:
+  """Per table of a relational launch, its rows in a closed sample: `roots`
+    rows of each table that has no parent among `tables` (the first in the
+    order a launch ranks rows, so a uniform sample), and of every other
+    table the rows that hang from the kept rows of its parent. No kept row
+    points at a row that was left out, so orphans and fan-out read the same
+    as on the whole tables. Rows come back in the launch's own ranking."""
+  kept: dict[str, list[dict]] = {}
+  for name, edge in closed_order(tables, model):
+    fqn = f"{project}.{dataset}.{name}"
+    if edge is None:
+      kept[name] = [
+          dict(row.items()) for row in client.query(root_query(fqn, roots))
+      ]
+      continue
+    keys = parent_keys(edge, kept[edge.ref])
+    sql = child_query(fqn, edge, keys)
+    rows = [] if sql is None else (
+        dict(row.items()) for row in client.query(sql))
+    kept[name] = [row for row in rows if hangs_from(edge, keys, row)]
+  return kept
+
+
+def closed_panel(parents: int, kept: int, reference_rows: int) -> int:
+  """How many leading rows of a closed sample's source file are the
+    launch's reference sample with as many held-out rows after them: the
+    whole panel for a parentless table that kept that many rows, none
+    otherwise. With none, the evaluator leaves out the tests that compare
+    the two (it says so) instead of running them on rows that are not the
+    reference sample."""
+  if parents or kept < 2 * reference_rows:
+    return 0
+  return reference_rows
+
+
+def _closed_sides(client: Any, closed: Mapping[str, Mapping[str, list[dict]]],
+                  name: str, source_fqn: str, landing_fqn: str, path: Path,
+                  names: Sequence[str]) -> tuple[int, int, int, list[dict]]:
+  """One table's two sides of a closed sample: the source rows written to
+    `path`; (rows in the source, source rows kept, rows landed, the landed
+    rows kept)."""
+  source_rows, landed_rows = (
+      content_key(client, fqn)[0] for fqn in (source_fqn, landing_fqn))
+  _write_rows(path, names, closed["source"][name])
+  return (source_rows, len(closed["source"][name]), landed_rows,
+          closed["synthetic"][name])
+
+
 def export(
     client: Any,
     out: Path,
@@ -396,22 +594,34 @@ def export(
     relationships: str | None,
     launch: Sequence[Mapping[str, Any]] = (),
     eval_rows: int = 0,
+    eval_roots: int = 0,
+    pool_rows: Sequence[Mapping[str, Any]] = (),
 ) -> dict[str, Any]:
   """Write the evaluator fixture for `tables` under `out`.
 
     `launch` are the launch's own `validation_runs` rows (`launch_rows`):
-    with them the evaluation names the generation it scores. A table with
+    with them the evaluation names the generation it scores. `pool_rows` are
+    the rows of the launch's free-text pool store: the evaluator's pool
+    tests need them, and the emulator loses them at its next reset. A table with
     more than `eval_rows` rows goes to the evaluator as a uniform sample of
     that size, with its true row count beside it (0: always whole). The
-    tables of a relational launch are never sampled: rows sampled table by
-    table would lose the parents their children point at. Returns what the
+    tables of a relational launch are never sampled table by table: the
+    rows would lose the parents their children point at. They go whole, or
+    with `eval_roots` as a closed sample (`closed_rows`). Returns what the
     scoreboard needs besides the evaluation: per table, its schema, its
     partition column, its row counts and where its rows are.
     """
   out.mkdir(parents=True, exist_ok=True)
   project = emulator_shims.DEFAULT_PROJECT
   model = _model_tables(relationships)
-  if relationships:
+  closed: dict[str, dict[str, list[dict]]] = {}
+  if relationships and eval_roots > 0:
+    closed = {
+        side: closed_rows(client, project, dataset, tables, model, eval_roots)
+        for side, dataset in (("source", source_dataset), ("synthetic",
+                                                           landing_dataset))
+    }
+  elif relationships:
     eval_rows = 0
   specs, meta = [], {}
   for name in tables:
@@ -420,17 +630,26 @@ def export(
     source_table = client.get_table(source_fqn)
     fields = _fields(source_table)
     names = [field["name"] for field in fields]
-    source_rows, source_kept = export_source(
-        client,
-        source_fqn,
-        names,
-        out / f"{name}.source.json",
-        eval_rows=eval_rows,
-        reference_rows=reference_rows)
-    landed_rows, landed = read_landed(client, landing_fqn, eval_rows)
+    relations = model.get(name)
+    panel_rows = None
+    if closed:
+      (source_rows, source_kept, landed_rows,
+       landed) = _closed_sides(client, closed, name, source_fqn, landing_fqn,
+                               out / f"{name}.source.json", names)
+      parents = sum(
+          edge.ref in tables for edge in (relations.fk if relations else ()))
+      panel_rows = closed_panel(parents, source_kept, reference_rows)
+    else:
+      source_rows, source_kept = export_source(
+          client,
+          source_fqn,
+          names,
+          out / f"{name}.source.json",
+          eval_rows=eval_rows,
+          reference_rows=reference_rows)
+      landed_rows, landed = read_landed(client, landing_fqn, eval_rows)
     _write_rows(out / f"{name}.synthetic.json", names, landed)
     sampled = source_kept < source_rows or len(landed) < landed_rows
-    relations = model.get(name)
     specs.append({
         "name":
             name,
@@ -449,7 +668,8 @@ def export(
                   for edge in (relations.fk if relations else ())
                   if edge.ref in tables],
         "panel_rows":
-            min(reference_rows, source_rows),
+            min(reference_rows, source_rows)
+            if panel_rows is None else panel_rows,
         "landing_table":
             landing_fqn,
         "source_table":
@@ -459,6 +679,10 @@ def export(
             "rows_source": source_rows,
             "rows_synthetic": landed_rows
         } if sampled else {}),
+        # A closed sample: the evaluator reads its edges as whole.
+        **({
+            "closed": True
+        } if closed else {}),
     })
     column = _partition_column(source_table)
     meta[name] = {
@@ -467,10 +691,16 @@ def export(
         "rows_source": source_rows,
         "rows_synthetic": landed_rows,
     }
+    text = text_spread(client, source_fqn, landing_fqn,
+                       model_columns(launch, landing_fqn))
+    if text:
+      meta[name]["text"] = text
     note = ""
     if sampled:
       meta[name]["rows_evaluated"] = [source_kept, len(landed)]
       meta[name]["whole"] = whole_table(client, source_fqn, landing_fqn, column)
+      if closed:
+        meta[name]["closed_roots"] = eval_roots
       note = f" (evaluated on {source_kept:,} and {len(landed):,})"
     print(f"exported {name}: {source_rows:,} source rows, "
           f"{landed_rows:,} landed rows{note}")
@@ -487,6 +717,10 @@ def export(
   if launch:
     manifest["validation_runs"] = [dict(row) for row in launch]
     manifest["launch"] = launch_fields(launch, relationships)
+  if pool_rows:
+    manifest["freetext_pools"] = [{
+        name: json_cell(value) for name, value in row.items()
+    } for row in pool_rows]
   (out / "fixture.json").write_text(
       json.dumps(manifest, indent=1), encoding="utf-8")
   return meta
@@ -494,7 +728,7 @@ def export(
 
 def typed_rows(path: Path, fields: Sequence[Mapping[str, str]]) -> list[dict]:
   """A fixture rows file with temporal cells back as Python values (what
-    `row_checks` compares)."""
+    `row_checks` spreads over days)."""
   temporal = {
       field["name"]: field["type"]
       for field in fields
@@ -557,8 +791,9 @@ def fresh_stack(
     subset of the public tables come back on their own; this adds `table`
     when it is a skew scenario (at `source_rows` rows when given) or a text
     scenario, the whole dataset when it is an open one (`source_rows` rows
-    of its root table), or reloads the public tables at `users` users when
-    that is asked of them (0: every row). The run history is not reset.
+    of its root table, 0 for every row), or reloads the public tables at
+    `users` users when that is asked of them (0: every row). The run history
+    is not reset.
     `after_reset` is called once the emulators are new. Returns each step's
     seconds."""
   seconds = {"reset": _step("reset", [str(STACK), "reset"], log, peaks)}
@@ -571,7 +806,8 @@ def fresh_stack(
   elif source_dataset == seed_emulators.text_scenarios.SOURCE_DATASET:
     seed += ["--text", table]
   elif source_dataset in seed_emulators.open_data.DATASETS:
-    size = ["--open_rows", str(source_rows)] if source_rows else []
+    # 0 is "every row" for an open dataset, and a size like any other.
+    size = ["--open_rows", str(source_rows)] if source_rows is not None else []
     seed += ["--open", source_dataset, *size]
   elif (source_dataset == seed_emulators.PUBLIC_SOURCE_DATASET and
         users is not None):
@@ -712,6 +948,46 @@ def _reading(row: Mapping[str, Any]) -> dict[str, Any]:
   }
 
 
+def _detail(row: Mapping[str, Any]) -> dict[str, Any]:
+  detail = row.get("detail") or {}
+  return json.loads(detail) if isinstance(detail, str) else dict(detail)
+
+
+def _rounded(value: Any) -> Any:
+  return round(value, 6) if isinstance(value, float) else value
+
+
+def rules_of(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+  """The evaluator's `pair.rule_violation_rate` rows of a table as the
+    scoreboard's rules (kind, every column, the calendar part, the share
+    of the source rows that obey it, its chance and the share of landed
+    rows that break it), worst first; a rule no landed row could be
+    counted against has no violations (None)."""
+  out = []
+  for row in rows:
+    detail = _detail(row)
+    out.append({
+        "kind":
+            detail.get("rule"),
+        "columns":
+            list(
+                detail.get("columns") or
+                [row.get("column_name"),
+                 row.get("column_name_2")]),
+        "detail":
+            detail.get("rule_detail") or "",
+        "source_support":
+            _rounded(detail.get("support")),
+        "chance":
+            _rounded(detail.get("chance")),
+        "violations":
+            _rounded(row.get("value")),
+    })
+  out.sort(key=lambda item:
+           (item["violations"] is None, -(item["violations"] or 0.0)))
+  return out
+
+
 def _table_board(name: str, metrics: Sequence[Mapping[str, Any]],
                  meta: Mapping[str, Any], fixture: Path) -> dict[str, Any]:
   mine = [row for row in metrics if row.get("table_name") == name]
@@ -739,16 +1015,15 @@ def _table_board(name: str, metrics: Sequence[Mapping[str, Any]],
         "graded": sum(r["status"] in ("pass", "warn", "fail") for r in rows),
         "fail": sum(r["status"] == "fail" for r in rows),
     }
-  fields = meta["fields"]
-  source = typed_rows(fixture / f"{name}.source.json", fields)
-  landed = typed_rows(fixture / f"{name}.synthetic.json", fields)
   board: dict[str, Any] = {
       "rows_source": meta["rows_source"],
       "rows_synthetic": meta["rows_synthetic"],
       # Present when the evaluator saw a sample: how many rows of each side,
       # and what was counted over the whole tables instead.
       **{
-          key: meta[key] for key in ("rows_evaluated", "whole") if key in meta
+          key: meta[key]
+          for key in ("rows_evaluated", "whole", "closed_roots", "text")
+          if key in meta
       },
       "structure": {
           m: single[m] for m, _ in STRUCTURE if m in single
@@ -761,11 +1036,14 @@ def _table_board(name: str, metrics: Sequence[Mapping[str, Any]],
       },
       "pairs": pairs,
       "columns": columns,
-      "rules": row_checks.check(source, landed, fields),
+      "rules": rules_of(by_id.get(RULE_METRIC, [])),
   }
   if meta.get("partition_column"):
-    board["partition"] = row_checks.partition_skew(source, landed,
-                                                   meta["partition_column"])
+    fields = meta["fields"]
+    board["partition"] = row_checks.partition_skew(
+        typed_rows(fixture / f"{name}.source.json", fields),
+        typed_rows(fixture / f"{name}.synthetic.json", fields),
+        meta["partition_column"])
   return board
 
 
@@ -812,6 +1090,53 @@ def _number(value: Any) -> str:
   return str(value)
 
 
+def _text_lines(table: Mapping[str, Any]) -> list[str]:
+  """The spread of the columns a model wrote, over the whole tables."""
+  if not table.get("text"):
+    return []
+  lines: list[str] = []
+  lines += [
+      "", "| column a model wrote | distinct in the source | distinct "
+      "landed | landed rows a value | most frequent value's share "
+      "(source) |", "|---|---:|---:|---:|---:|"
+  ]
+  for cell in table["text"]:
+    lines.append(f"| `{cell['column']}` | {cell['distinct_source']:,} | "
+                 f"{cell['distinct_synthetic']:,} | "
+                 f"{_number(cell['rows_per_value'])} | "
+                 f"{cell['top_share_synthetic']:.2%} "
+                 f"({cell['top_share_source']:.2%}) |")
+  return lines
+
+
+def _sample_lines(table: Mapping[str, Any]) -> list[str]:
+  """What to say above a table that was evaluated on a sample."""
+  if "rows_evaluated" not in table:
+    return []
+  lines: list[str] = []
+  kept_source, kept_landed = table["rows_evaluated"]
+  how = "a uniform sample"
+  if table.get("closed_roots"):
+    how = (f"a closed sample (the rows that hang from "
+           f"{table['closed_roots']:,} root rows a side)")
+  lines += [
+      f"Evaluated on {how}: {kept_source:,} source rows and "
+      f"{kept_landed:,} landed rows. The readings below are of the "
+      "sample.", ""
+  ]
+  whole = (table.get("whole") or {}).get("partition")
+  if whole:
+    lines += [
+        f"Over the whole tables, by `{whole['column']}`: "
+        f"{whole['days_synthetic']} days landed for "
+        f"{whole['days_source']} in the source; the source's largest day "
+        f"holds {whole['top_share_synthetic']:.1%} of the landed rows "
+        f"(source {whole['top_share_source']:.1%}); share distance "
+        f"{whole['share_tvd']:.3f}.", ""
+    ]
+  return lines
+
+
 def render(board: Mapping[str, Any]) -> str:
   """The scoreboard as markdown."""
   lines = [
@@ -819,6 +1144,12 @@ def render(board: Mapping[str, Any]) -> str:
       f"engine `{board['engine']}` · {board['num_rows']:,} rows asked · "
       f"evaluation `{board['evaluation_id']}` ({board['status']})", ""
   ]
+  if board.get("pools_restored"):
+    lines += [
+        f"{board['pools_restored']} stored pools were put back after the "
+        "reset: a pool this launch found was not built by it, and its "
+        "launch time is not a cold launch's.", ""
+    ]
   dependence = board.get("dependence") or {}
   if dependence:
     lines += [
@@ -835,23 +1166,7 @@ def render(board: Mapping[str, Any]) -> str:
         f"## {name}", "", f"{table['rows_source']:,} source rows, "
         f"{table['rows_synthetic']:,} landed.", ""
     ]
-    if "rows_evaluated" in table:
-      kept_source, kept_landed = table["rows_evaluated"]
-      lines += [
-          f"Evaluated on a uniform sample: {kept_source:,} source rows and "
-          f"{kept_landed:,} landed rows. The readings below are of the "
-          "sample.", ""
-      ]
-      whole = (table.get("whole") or {}).get("partition")
-      if whole:
-        lines += [
-            f"Over the whole tables, by `{whole['column']}`: "
-            f"{whole['days_synthetic']} days landed for "
-            f"{whole['days_source']} in the source; the source's largest day "
-            f"holds {whole['top_share_synthetic']:.1%} of the landed rows "
-            f"(source {whole['top_share_source']:.1%}); share distance "
-            f"{whole['share_tvd']:.3f}.", ""
-        ]
+    lines += _sample_lines(table)
     lines += ["| reading | value | baseline | status |", "|---|---:|---:|---|"]
     labels = dict(STRUCTURE + PRIVACY)
     for group in ("structure", "privacy"):
@@ -869,6 +1184,7 @@ def render(board: Mapping[str, Any]) -> str:
           f"(source {partition['top_share_source']:.1%}); share distance "
           f"{partition['share_tvd']:.3f}."
       ]
+    lines += _text_lines(table)
     rules = table["rules"]
     if rules:
       lines += [
@@ -897,6 +1213,11 @@ def _flat(board: Mapping[str, Any]) -> dict[str, Any]:
   flat: dict[str, Any] = {}
   for metric, cell in (board.get("dependence") or {}).items():
     flat[f"dependence lost · {metric}"] = cell["lost"]
+    # How many pairs the evaluation graded as dependent: two runs whose
+    # engines route other columns to the model grade other pair sets, and
+    # their counts of lost pairs are then not comparable (ADR 0051).
+    if cell.get("source_dependent") is not None:
+      flat[f"dependence graded · {metric}"] = cell["source_dependent"]
   for name, table in board["tables"].items():
     for group in ("structure", "privacy"):
       for metric, reading in table[group].items():
@@ -910,6 +1231,12 @@ def _flat(board: Mapping[str, Any]) -> dict[str, Any]:
     if whole:
       flat[f"{name} · partition share distance, whole tables"] = whole[
           "share_tvd"]
+    # Counted over the whole tables: a pool's size against the rows.
+    for cell in table.get("text") or []:
+      flat[f"{name} · distinct values landed · {cell['column']}"] = cell[
+          "distinct_synthetic"]
+      flat[f"{name} · landed rows a value · {cell['column']}"] = cell[
+          "rows_per_value"]
     # Each rule on its own line: an engine change is usually about one.
     for rule in table["rules"]:
       detail = f" ({rule['detail']})" if rule["detail"] else ""
@@ -1045,6 +1372,21 @@ def keep(run: str, run_dir: Path, rows: Sequence[Mapping[str, Any]],
   return "history: published (`scripts/local/stack.sh gui` shows it)"
 
 
+def kept_pools(step: str) -> int:
+  """`save` the pool store before a reset, or `restore` it after one;
+    returns how many pools that concerned. Nothing is saved from emulators
+    that are not up: there is nothing to read."""
+  emulator_shims.install()
+  from google.cloud import bigquery, storage  # pylint: disable=import-outside-toplevel
+  if step == "save":
+    try:
+      emulator_shims.require_running()
+    except SystemExit:
+      return 0
+    return pools.save(bigquery.Client())
+  return pools.restore(bigquery.Client(), storage.Client())
+
+
 def run_once(args: argparse.Namespace,
              passthrough: Sequence[str],
              sweep: str | None = None) -> dict[str, Any]:
@@ -1058,12 +1400,18 @@ def run_once(args: argparse.Namespace,
   run_id = args.run_id or f"loop-{stamp}"
   seconds: dict[str, float] = {}
   peaks: dict[str, int] = {}
+  restored = None
   with MemoryPeak() as memory:
     if args.command != "eval":
       if args.fresh:
+        if args.keep_pools:
+          kept_pools("save")
         seconds.update(
             fresh_stack(args.source_dataset, args.table, run_dir / "reset.log",
                         args.source_rows, peaks, args.users, memory.restart))
+        if args.keep_pools:
+          restored = kept_pools("restore")
+          print(f"pools: {restored} restored")
       seconds["launch"] = _step("launch", launch_argv(args, run_id,
                                                       passthrough),
                                 run_dir / "launch.log", peaks)
@@ -1089,7 +1437,9 @@ def run_once(args: argparse.Namespace,
         reference_rows=args.reference_rows,
         relationships=args.relationships,
         launch=rows,
-        eval_rows=args.eval_rows)
+        eval_rows=args.eval_rows,
+        eval_roots=args.eval_roots,
+        pool_rows=pools.read_stored(client))
     seconds["export"] = time.monotonic() - started
     print(f"export: {seconds['export']:.0f} s")
     report, evaluated = evaluate(run_dir, peaks)
@@ -1105,6 +1455,11 @@ def run_once(args: argparse.Namespace,
       "landing_dataset": args.landing_dataset,
       "reference_rows": args.reference_rows,
       "flags": list(passthrough),
+      # Pools put back after the reset: with any, the launch may have asked
+      # the model for nothing, and its seconds are not a cold launch's.
+      **({} if restored is None else {
+             "pools_restored": restored
+         }),
       "seconds": {
           step: round(value, 1) for step, value in seconds.items()
       },
@@ -1269,7 +1624,17 @@ def _launch_arguments(sub: argparse.ArgumentParser) -> None:
       default=DEFAULT_EVAL_ROWS,
       help="a table with more rows is evaluated on a uniform sample of this "
       "many per side, and counted whole by SQL (0: always whole; default: "
-      "%(default)s). A relational launch is always evaluated whole")
+      "%(default)s). A relational launch is evaluated whole unless "
+      "--eval_roots is given")
+  sub.add_argument(
+      "--eval_roots",
+      type=int,
+      default=0,
+      help="evaluate a relational launch on a closed sample: this many rows "
+      "of each root table a side and every row that hangs from them (0: "
+      "whole). The tests that need the launch's reference sample are left "
+      "out for the child tables, and for a root that kept fewer rows than "
+      "twice --reference_rows")
   sub.add_argument(
       "--label", help="a word for the run's folder name, e.g. baseline")
   sub.add_argument("--run_id", help="the launch's run id (default: loop-…)")
@@ -1304,7 +1669,14 @@ def parse_args(argv: list[str]) -> tuple[argparse.Namespace, list[str]]:
         "--source_rows",
         type=int,
         help="with --fresh, seed the skew scenario at this many rows instead "
-        "of its own count (up to every trip in the public files)")
+        "of its own count (up to every trip in the public files), or an "
+        "open dataset at this many rows of its root table (0: every row)")
+    sub.add_argument(
+        "--keep_pools",
+        action="store_true",
+        help="with --fresh, save the free-text pools before the reset and "
+        "put them back after it (`pools.py`): a launch whose source and "
+        "settings match finds its pools and does not ask the model again")
     sub.add_argument(
         "--users",
         type=int,
@@ -1388,7 +1760,11 @@ def main(argv: list[str] | None = None) -> int:
   args, passthrough = parse_args(sys.argv[1:] if argv is None else argv)
   launching = {"run": cmd_run, "eval": cmd_run, "sweep": cmd_sweep}
   if args.command in launching:
-    return launching[args.command](args, passthrough)
+    # One measurement at a time: the emulators and the model server are
+    # shared by every checkout on this machine.
+    with runlock.held(f"loop.py {args.command} --table {args.table} "
+                      f"--engine {args.engine} in {REPO}"):
+      return launching[args.command](args, passthrough)
   return {
       "baseline": cmd_baseline,
       "history": cmd_history,

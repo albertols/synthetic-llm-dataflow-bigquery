@@ -13,16 +13,17 @@
     "config/bq_schema/synthetic_rag/rag_chunks.schema.json": "89d9b240cf308088c2d9a905b2a03cade77320826a90bf8d9398c2719e78b353",
     "config/bq_schema/synthetic_rag/source_table_stats.schema.json": "644c73ad6cbf0ceac4a1b5659d37b03ab92c7ba951e8eee0574a3004edc48e74",
     "packages/sdfb-evaluation/src/sdfb_evaluation/schemas/views.sql": "a66589e18f037ecdd397b91b3500dfb893fc2ba37befc1d5a9cf18b0281ef29c",
-    "packages/sdfb-evaluation/src/sdfb_evaluation/catalogue/metrics.yaml": "5fdbb6913a669a7f01f4be579a7bba9161d4eacfb63dfd7353e63d8ca9c89642",
-    "gui/packages/contracts/generated/knobs.json": "cf661495ceec7ae26cd7a46f7c32e2ba8f1366fcf4e1b06a941af2ec13e93c8b",
-    "gui/packages/contracts/generated/knob_guides.json": "610a7ac671aa2523528ba402ab0cd7d681210009632108f5ccaa9cea7ce27897",
-    "gui/packages/contracts/generated/relationships.json": "1f0df5f546dd17fee58e2b7a48bac4cea0b831ef8f661019ef67ec1d07d502fe",
-    "gui/packages/contracts/generated/dlq_rules.json": "1b6d04b2a75790a7b2db4c9f49220e9ec0748904f786fe97134f7bf0530399d9",
+    "packages/sdfb-evaluation/src/sdfb_evaluation/catalogue/metrics.yaml": "c51f25cd6a02cb12c49b74e75486100fb1b7147f3bbfd92cf1043c409516b0fc",
+    "gui/packages/contracts/generated/knobs.json": "80f96ac3677db89bf0dda3de32c512c0dfdaf4b0698eee2cab061c13305ebf6f",
+    "gui/packages/contracts/generated/knob_guides.json": "df568e49870d3795201210ae286b6971077987c2409e5a60901f372242ed1ddd",
+    "gui/packages/contracts/generated/relationships.json": "10fbfb9b5abf06140d2ccc25a639f4b707647ad290ecf345f18a8ae9a798a267",
+    "gui/packages/contracts/generated/dlq_rules.json": "7c0e2b59858aaa21f26431790de288405f4499f82d2aaf92e3264ecfc6dba252",
     "gui/packages/contracts/generated/golden/compare.json": "8cb397653527cf8e69e9ab107c9c5f0989912b82f67f9126a7cf635bd519904d",
     "gui/packages/contracts/generated/golden/great_serialize.json": "f8f80eab3936eb4eaa0aebdb009673820bc09706f2d59d2126dc111a7e26fded",
     "gui/packages/contracts/generated/golden/hashing_embedder.json": "a1b5dc3b342bb457ba6c99338e1c002fb8bdfa4d78a280549f95c27a2d8376e8",
     "gui/packages/contracts/generated/golden/retrieval.json": "6e1cfa588aaa264ab7e3d8d9893a037ae09c1b085a7a023aacd37d02de8bc630",
-    "gui/packages/contracts/generated/golden/scoring.json": "e005e5426b705be7b25b676c712d040efed6eef0b8164ee21844c0fbcfc92f2f"
+    "gui/packages/contracts/generated/golden/scoring.json": "e005e5426b705be7b25b676c712d040efed6eef0b8164ee21844c0fbcfc92f2f",
+    "gui/packages/contracts/generated/golden/sweeps.json": "bddfeef1af247b527e9f3d1f7e81189942493d359cc4ce8c85a0cf7979ea7d5e"
   },
   "outputs": [
     "schemas.ts",

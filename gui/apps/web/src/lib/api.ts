@@ -38,6 +38,7 @@ import type {
   RunFilter,
   SourceStats,
   SourceStatsQuery,
+  SweepsResponse,
   TrendPoint,
   TrendQuery,
   ValidationRun,
@@ -150,6 +151,8 @@ export const api = {
   record: (id: string, signal?: AbortSignal) =>
     getJson<GenerationRecord>(`/evaluations/${encodeURIComponent(id)}/record`, undefined, signal),
   compare: (ids: readonly string[], signal?: AbortSignal) => getJson<Comparison>("/compare", { ids }, signal),
+  /** Runs that differ only in their seed, grouped by the BFF (read from the registry alone). */
+  sweeps: (signal?: AbortSignal) => getJson<SweepsResponse>("/sweeps", undefined, signal),
   trend: (query: TrendQuery, signal?: AbortSignal) => getJson<TrendPoint[]>("/trend", query, signal),
   runs: (filter: RunFilter = {}, signal?: AbortSignal) => getJson<ValidationRun[]>("/runs", filter, signal),
   dlq: (runIds: readonly string[], signal?: AbortSignal) => getJson<DlqSummary[]>("/dlq", { run_ids: runIds }, signal),
@@ -183,6 +186,7 @@ export const queryKeys = {
   adjustments: (id: string) => ["api", "adjustments", id] as const,
   record: (id: string) => ["api", "record", id] as const,
   compare: (ids: readonly string[]) => ["api", "compare", [...ids]] as const,
+  sweeps: ["api", "sweeps"] as const,
   trend: (query: TrendQuery) => ["api", "trend", query] as const,
   runs: (filter: RunFilter) => ["api", "runs", filter] as const,
   dlq: (runIds: readonly string[]) => ["api", "dlq", [...runIds]] as const,
@@ -279,6 +283,11 @@ export function useCompare(ids: readonly string[]) {
     enabled: ids.length > 0,
     placeholderData: keepPreviousData,
   });
+}
+
+/** Seed sweeps (`/api/sweeps`): every group of runs that differ only in their seed. */
+export function useSweeps() {
+  return useQuery({ queryKey: queryKeys.sweeps, queryFn: ({ signal }) => api.sweeps(signal), staleTime: 60_000 });
 }
 
 export function useTrend(query: TrendQuery | undefined) {

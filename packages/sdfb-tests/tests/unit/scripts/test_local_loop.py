@@ -19,8 +19,9 @@ pinned:
 
   - a skew scenario is a seeded choice of real rows, skewed the way its name
     says, and the same request gives the same table
-  - a within-row rule is kept only when the source obeys it AND columns
-    paired at random would not; landed rows are scored against it
+  - the rules within a row are read from the evaluator's
+    `pair.rule_violation_rate` rows, under the reading names sweeps kept
+    on disk are compared by
   - the export writes the evaluator's fixture: the reference panel sized by
     the launch, the edges of the tables that landed, the source rows read
     from the emulator once per table content
@@ -29,7 +30,8 @@ pinned:
 The loop against the running stack is exercised by
 `tests/integration/test_local_stack.py`.
 
-Design: docs/DESIGN.md §1 Architecture (ADR 0047).
+Design: docs/DESIGN.md §1 Architecture; §11 Evaluation (sdfb-evaluation)
+(ADR 0047, 0051).
 """
 
 # Test module: white-box access is intentional.
@@ -79,6 +81,14 @@ def checks():
 @pytest.fixture(scope="module")
 def loop():
   return _load("loop")
+
+
+@pytest.fixture(autouse=True)
+def _no_machine_lock(monkeypatch):
+  """A test never waits for the machine's run lock (`runlock.py`): a loop
+    run of another checkout may hold it for an hour. The variable is what a
+    step started by the lock's holder sees."""
+  monkeypatch.setenv("SDFB_RUN_LOCK_HELD", "1")
 
 
 @pytest.fixture(scope="module")
@@ -222,133 +232,9 @@ def test_seeding_knows_the_scenarios_and_where_they_land(scenarios):
 
 
 # ---------------------------------------------------------------------------
-# within-row rules
+# partitions (the rules within a row are the evaluator's now, ADR 0051 D3:
+# their tests are in packages/sdfb-evaluation/tests/unit/test_rules.py)
 # ---------------------------------------------------------------------------
-_FIELDS = [
-    {
-        "name": "opened",
-        "type": "TIMESTAMP",
-        "mode": "NULLABLE"
-    },
-    {
-        "name": "closed",
-        "type": "TIMESTAMP",
-        "mode": "NULLABLE"
-    },
-    {
-        "name": "month",
-        "type": "INT64",
-        "mode": "NULLABLE"
-    },
-    {
-        "name": "code",
-        "type": "STRING",
-        "mode": "NULLABLE"
-    },
-    {
-        "name": "label",
-        "type": "STRING",
-        "mode": "NULLABLE"
-    },
-    {
-        "name": "small",
-        "type": "INT64",
-        "mode": "NULLABLE"
-    },
-    {
-        "name": "large",
-        "type": "INT64",
-        "mode": "NULLABLE"
-    },
-    {
-        "name": "a",
-        "type": "FLOAT64",
-        "mode": "NULLABLE"
-    },
-    {
-        "name": "b",
-        "type": "FLOAT64",
-        "mode": "NULLABLE"
-    },
-    {
-        "name": "free",
-        "type": "FLOAT64",
-        "mode": "NULLABLE"
-    },
-]
-
-
-@pytest.fixture(scope="module")
-def ruled_rows():
-  """Rows that obey one rule of each kind, and one that only looks like a
-    rule (`small` <= `large`, whose ranges do not overlap)."""
-  rng = np.random.default_rng(11)
-  rows = []
-  for i in range(600):
-    opened = datetime.datetime(2022, 1 + i % 6, 1 + i % 27, i % 24)
-    block = i % 9 == 0
-    rows.append({
-        "opened": opened,
-        "closed": opened + datetime.timedelta(minutes=int(rng.integers(1, 90))),
-        "month": opened.month,
-        "code": f"C{i % 12}",
-        "label": f"label of C{i % 12}",
-        "small": int(rng.integers(0, 10)),
-        "large": int(rng.integers(1_000, 2_000)),
-        "a": None if block else float(rng.random()),
-        "b": None if block else float(rng.random()),
-        "free": float(rng.random()),
-    })
-  return rows
-
-
-def _shuffled(rows, seed=5):
-  """The same columns, each one in its own order: every marginal kept, every
-    link between columns gone."""
-  rng = np.random.default_rng(seed)
-  names = list(rows[0])
-  orders = {name: rng.permutation(len(rows)) for name in names}
-  return [{
-      name: rows[int(orders[name][i])][name] for name in names
-  } for i in range(len(rows))]
-
-
-def test_the_rules_of_the_source_are_found(checks, ruled_rows):
-  found = {(r.kind, r.columns, r.detail)
-           for r in checks.discover(ruled_rows, _FIELDS)}
-  assert ("ordered", ("opened", "closed"), "") in found
-  assert ("null_together", ("a", "b"), "") in found
-  assert ("determines", ("code", "label"), "") in found
-  assert ("calendar_part", ("opened", "month"), "month") in found
-
-
-def test_a_rule_independent_columns_keep_anyway_is_not_a_rule(
-    checks, ruled_rows):
-  """`small <= large` holds on every row and says nothing: the two ranges do
-    not overlap, so any pairing of the columns obeys it."""
-  pairs = {r.columns for r in checks.discover(ruled_rows, _FIELDS)}
-  assert ("small", "large") not in pairs
-  assert not any("free" in columns for columns in pairs)
-
-
-def test_rows_that_keep_the_links_break_no_rule(checks, ruled_rows):
-  for item in checks.check(ruled_rows, ruled_rows, _FIELDS):
-    assert item["violations"] == pytest.approx(0.0, abs=0.011), item
-
-
-def test_columns_drawn_on_their_own_break_every_rule(checks, ruled_rows):
-  """The defect the loop exists to measure: each column's values are the
-    source's, and each rule between columns is broken."""
-  scored = {
-      (item["kind"], tuple(item["columns"])): item["violations"]
-      for item in checks.check(ruled_rows, _shuffled(ruled_rows), _FIELDS)
-  }
-  assert scored[("ordered", ("opened", "closed"))] > 0.3
-  assert scored[("null_together", ("a", "b"))] > 0.1
-  assert scored[("determines", ("code", "label"))] > 0.8
-  assert scored[("calendar_part", ("opened", "month"))] > 0.7
-
-
 def test_partition_skew_compares_the_spread_over_days(checks):
 
   def day(d):
@@ -503,6 +389,35 @@ def test_the_export_is_the_evaluators_fixture(loop, emulated, tmp_path):
   }
 
 
+def test_the_fixture_carries_the_launchs_pools(loop, emulated, tmp_path):
+  """The pool store's rows go to the evaluator with the rows they shaped:
+    the emulator loses them at its next reset."""
+  pool = {
+      "column": "name",
+      "values": ["Linden walk", "Old market road"],
+      "target": 2,
+      "reference_digest": "d1",
+      "model_uri": "models/m/v1",
+      "stagnated": False,
+      "attempts": 1
+  }
+  loop.export(
+      emulated,
+      tmp_path / "fx",
+      tables=["users"],
+      source_dataset="src",
+      landing_dataset="land",
+      engine="b1_rag",
+      reference_rows=6,
+      relationships=None,
+      pool_rows=[pool])
+  manifest = json.loads((tmp_path / "fx" / "fixture.json").read_text())
+  assert manifest["freetext_pools"] == [pool]
+  _export(loop, emulated, tmp_path / "plain", ["users"])
+  assert "freetext_pools" not in json.loads(
+      (tmp_path / "plain" / "fixture.json").read_text())
+
+
 def test_a_source_table_is_read_from_the_emulator_once(loop, emulated,
                                                        tmp_path):
   """The emulator keeps every query result, and a whole source table is its
@@ -582,6 +497,30 @@ def _metric(metric, value, status="fail", column=None, baseline=None):
   }
 
 
+def _rule(kind, columns, value, *, part="", support=1.0, status="fail"):
+  """A `pair.rule_violation_rate` row as the evaluator writes it."""
+  detail = f" ({part})" if part else ""
+  names = ", ".join(columns)
+  return {
+      **_metric(
+          "pair.rule_violation_rate",
+          value,
+          status=status,
+          column=columns[0],
+          baseline=round(1 - support, 9)),
+      "column_name_2":
+          columns[1],
+      "detail": {
+          "rule": kind,
+          "rule_detail": part,
+          "columns": list(columns),
+          "rule_id": f"{kind}{detail}: {names}",
+          "support": support,
+          "chance": 0.5123456789,
+      },
+  }
+
+
 @pytest.fixture
 def board(loop, tmp_path):
   """A scoreboard built from a hand-written evaluation of one table."""
@@ -642,6 +581,23 @@ def board(loop, tmp_path):
           {
               **_metric("table.corr_max_delta", 0.5), "table_name": "other"
           },
+          _rule("null_together", ("a", "b", "c"), None, status="not_evaluated"),
+          _rule("ordered", ("at", "until"), 0.4512345678),
+          # As `sdfb-eval report` may hand it: the detail as JSON text.
+          {
+              **_rule(
+                  "calendar_part", ("at", "hour"),
+                  0.0,
+                  part="hour",
+                  support=0.995,
+                  status="pass"), "detail":
+                  json.dumps(
+                      _rule(
+                          "calendar_part", ("at", "hour"),
+                          0.0,
+                          part="hour",
+                          support=0.995)["detail"])
+          },
       ],
   }
   meta = {
@@ -681,13 +637,46 @@ def test_the_scoreboard_reads_the_evaluators_rows_as_they_are(board):
   }
 
 
-def test_the_scoreboard_adds_partitions_and_rules(board):
+def test_the_scoreboard_adds_partitions_and_reads_the_rules(board):
+  """The rules are the evaluator's `pair.rule_violation_rate` rows, in the
+    shape the scoreboard always gave them: worst first, a rule no landed
+    row was counted against last."""
   table = board["tables"]["trips"]
   assert table["partition"]["column"] == "at"
   assert table["partition"]["share_tvd"] == 0.0
-  (rule,) = [r for r in table["rules"] if r["kind"] == "ordered"]
-  assert rule["columns"] == ["at", "until"]
-  assert rule["violations"] > 0.3
+  assert table["rules"] == [{
+      "kind": "ordered",
+      "columns": ["at", "until"],
+      "detail": "",
+      "source_support": 1.0,
+      "chance": 0.512346,
+      "violations": 0.451235,
+  }, {
+      "kind": "calendar_part",
+      "columns": ["at", "hour"],
+      "detail": "hour",
+      "source_support": 0.995,
+      "chance": 0.512346,
+      "violations": 0.0,
+  }, {
+      "kind": "null_together",
+      "columns": ["a", "b", "c"],
+      "detail": "",
+      "source_support": 1.0,
+      "chance": 0.512346,
+      "violations": None,
+  }]
+
+
+def test_the_rule_readings_keep_their_names(loop, board):
+  """Sweeps kept on disk are compared by reading name: a rule read from
+    the evaluator is the line the loop's own count was."""
+  flat = loop._flat(board)
+  assert flat["trips · rule broken · ordered: at, until"] == 0.451235
+  assert flat["trips · rule broken · calendar_part (hour): at, hour"] == 0.0
+  assert flat["trips · rule broken · null_together: a, b, c"] is None
+  assert flat["trips · rules broken (of 3)"] == 1
+  assert flat["trips · worst rule violation"] == 0.451235
 
 
 def test_the_scoreboard_renders_and_compares(loop, board):
@@ -770,6 +759,44 @@ def test_the_tables_a_launch_landed_are_read_off_its_rows(loop):
   ]
   assert loop.landed_tables(rows, "land") == ["users", "orders"]
   assert loop.landed_tables([], "land") == []
+
+
+def test_a_closed_export_is_marked_and_claims_no_panel(loop, emulated, tmp_path,
+                                                       monkeypatch):
+  """`--eval_roots`: the kept users and every order that hangs from them,
+    each table marked closed so the evaluator measures the edge, and no
+    reference panel the kept rows are not."""
+  (tmp_path / "model.yaml").write_text(
+      "model: t\ntables:\n  users:\n    pk: [id]\n  orders:\n"
+      "    pk: [order_id]\n    fk:\n      - cols: [user_id]\n"
+      "        ref: users\n        ref_cols: [id]\n")
+  monkeypatch.setattr(loop, "REPO", tmp_path)
+  meta = loop.export(
+      emulated,
+      tmp_path / "fx",
+      tables=["orders", "users"],
+      source_dataset="src",
+      landing_dataset="land",
+      engine="b1_rag",
+      reference_rows=6,
+      relationships="model.yaml",
+      eval_roots=2)
+  users, orders = json.loads(
+      (tmp_path / "fx" / "fixture.json").read_text())["tables"]
+  assert users["closed"] is orders["closed"] is True
+  assert users["panel_rows"] == orders["panel_rows"] == 0
+  kept = json.loads((tmp_path / "fx" / "users.source.json").read_text())
+  hanging = json.loads((tmp_path / "fx" / "orders.source.json").read_text())
+  # The launch's first two users (reversed storage order) and their orders.
+  assert {row["id"] for row in kept} == {4, 3}
+  assert {row["user_id"] for row in hanging} == {4, 3}
+  assert len(hanging) == 2
+  assert meta["orders"]["closed_roots"] == 2
+  # Exported whole, nothing is marked.
+  _export(loop, emulated, tmp_path / "whole", ["orders", "users"], "model.yaml")
+  assert not any("closed" in t
+                 for t in json.loads((tmp_path / "whole" /
+                                      "fixture.json").read_text())["tables"])
 
 
 def test_the_fixture_carries_the_launch_it_is_evaluated_for(

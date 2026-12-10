@@ -267,6 +267,12 @@ export const ADRS: readonly AdrRef[] = [
       "What `b1_rag` asks the model is measurable, a pool round is sized from what the pool misses, and the server takes flags from the config",
     file: "0050-llm-requests-sized-and-observable.md",
   },
+  {
+    number: "0051",
+    section: 11,
+    title: "A generation records how it produced each column, and the evaluation reads it",
+    file: "0051-column-routes-on-record.md",
+  },
 ];
 
 const BY_NUMBER = new Map(ADRS.map((adr) => [adr.number, adr]));

@@ -16,6 +16,7 @@ import type { MetricRow, ProfileRow } from "@contracts/api";
 import { parseProfile, type ProfileKind, type ProfilePayload } from "@contracts/payloads";
 import { wilson } from "@synthetic-platform/stats/intervals";
 
+import { Callout } from "@/components/Callout";
 import { ChartFrame } from "@/components/ChartFrame";
 import { DataTableFallback } from "@/components/DataTableFallback";
 import { EmptyState } from "@/components/EmptyState";
@@ -38,8 +39,19 @@ import { fmtMetric, fmtShare, fmtSig } from "../lib/format";
 import { interpretRow } from "../lib/interpret";
 import { countsPhrase, countsTotal, statusRank, type ColumnSummary } from "../lib/model";
 import { downgradedFrom } from "../lib/reading";
+import {
+  DISAGREEMENT_TITLE,
+  disagreementSentence,
+  MODEL_POOL_ROUTE,
+  NO_ROUTES,
+  routeShort,
+  routeWords,
+  type EvaluationRoutes,
+} from "../lib/routes";
+import type { PoolLookup } from "../lib/pools";
 import { niceTicks } from "../lib/scale";
 import { useChartTokens } from "../lib/tokens";
+import { PoolView } from "./PoolView";
 
 type Profiles = Map<string, ProfileRow>;
 
@@ -454,15 +466,52 @@ function MatchedNSection({ metrics }: { metrics: Map<string, MetricRow> }) {
   );
 }
 
+/** The engine's route beside the evaluator's kind (ADR 0051 D4), and what a disagreement means for the scores. */
+function MadeSection({ summary, routes }: { summary: ColumnSummary; routes: EvaluationRoutes }) {
+  const { route, kind, disagreement } = summary;
+  return (
+    <Section id="drawer-made" title="How it was made, how it was scored" concept="eval:engine-route">
+      <dl className="grid gap-3 text-sm sm:grid-cols-2">
+        <div className="grid gap-0.5 rounded-md border border-border bg-surface-1 px-3 py-2">
+          <dt className="text-[11px] text-text-3">Engine: the generation record&apos;s plan</dt>
+          <dd className="text-text-1" data-testid="drawer-route">
+            {route ? routeWords(route) : routes.recorded ? "not named by the launch's plan" : "not recorded"}
+          </dd>
+        </div>
+        <div className="grid gap-0.5 rounded-md border border-border bg-surface-1 px-3 py-2">
+          <dt className="text-[11px] text-text-3">Evaluator: the kind it scored the column as</dt>
+          <dd className="text-text-1">{kind ?? "no kind recorded"}</dd>
+        </div>
+      </dl>
+      {disagreement && route ? (
+        <Callout tone="warn" title={DISAGREEMENT_TITLE[disagreement]}>
+          {disagreementSentence(disagreement, route)}
+        </Callout>
+      ) : null}
+      <p className="text-xs text-text-3">
+        {routes.recorded
+          ? `The route is read from ${routes.source === "registry" ? "the registry row's snapshot (generation_params)" : "the launch's validation_runs rows (config)"}: the launcher wrote it before the job (derived.generation_plan).`
+          : "The launch recorded no plan (a launch from before ADR 0051, or an engine that does not say): only the evaluator's kind is known."}
+      </p>
+    </Section>
+  );
+}
+
 export function ColumnDrawer({
   evaluationId,
   columnKey,
   summary,
+  routes = NO_ROUTES,
+  pool = null,
   onClose,
 }: {
   evaluationId: string;
   columnKey: string | undefined;
   summary: ColumnSummary | undefined;
+  /** The launch's routes (lib/routes.ts): whether it recorded a plan at all, and where it was read. */
+  routes?: EvaluationRoutes;
+  /** Where this column's pool is stored (lib/pools.ts); shown for a column the record routes to the model's pool. */
+  pool?: PoolLookup | null;
   onClose: () => void;
 }) {
   const open = columnKey !== undefined;
@@ -496,7 +545,19 @@ export function ColumnDrawer({
         <SheetHeader>
           <SheetTitle className="flex flex-wrap items-center gap-2 font-mono">
             {columnKey ?? ""}
-            {summary?.kind ? <Badge variant="outline">{summary.kind}</Badge> : null}
+            {summary?.kind ? (
+              <Badge variant="outline" title="The evaluator's kind">
+                {summary.kind}
+              </Badge>
+            ) : null}
+            {summary?.route ? (
+              <Badge
+                variant={summary.route === MODEL_POOL_ROUTE ? "gpu" : "neutral"}
+                title={`The engine: ${routeWords(summary.route)}`}
+              >
+                {routeShort(summary.route)}
+              </Badge>
+            ) : null}
             {summary?.worst ? <StatusPill status={summary.worst} size="sm" /> : null}
           </SheetTitle>
           <SheetDescription id={`${drawerId}-desc`}>
@@ -508,6 +569,8 @@ export function ColumnDrawer({
         {summary ? (
           <>
             <NoiseLegend className="rounded-md border border-border bg-surface-1 px-3 py-2" />
+            <MadeSection summary={summary} routes={routes} />
+            {summary.route === MODEL_POOL_ROUTE && pool ? <PoolView lookup={pool} column={summary.column} /> : null}
             {problems.length ? (
               <Section id={`${drawerId}-verdict`} title="What to look at" concept="eval:interpretation">
                 <ul className="grid gap-1.5 text-sm text-text-2">
@@ -519,7 +582,7 @@ export function ColumnDrawer({
                           <StatusPill status={m.status} size="sm" />
                           {from ? <NoiseDowngrade from={from} /> : null}
                         </span>
-                        <span>{interpretRow(m)}</span>
+                        <span>{interpretRow(m, undefined, undefined, summary.route)}</span>
                       </li>
                     );
                   })}
@@ -560,7 +623,7 @@ export function ColumnDrawer({
             <Section id={`${drawerId}-metrics`} title={`All metrics (${sorted.length})`} concept="eval:status-rule">
               <div className="grid gap-3 lg:grid-cols-2">
                 {sorted.map((row) => (
-                  <MetricReadout key={row.metric_id} row={row} showScope={false} />
+                  <MetricReadout key={row.metric_id} row={row} showScope={false} route={summary.route} />
                 ))}
               </div>
               <p className="text-[11px] text-text-3">

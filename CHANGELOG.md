@@ -10,15 +10,33 @@ Measured numbers behind these releases live in [`docs/releases/`](docs/releases/
 
 ### 🚀 Added
 
+- **A generation records how it produced each column** ([ADR 0051](docs/adr/0051-column-routes-on-record.md) D1): `GenerationEngine.plan_columns` is asked before the job, from the reference sample and the launch's switches alone, and the answer is written into the generation record as `derived.generation_plan` (landing table → column → route: `freetext_llm_pool`, `categorical`, `shape_expansion`, `constraint_pattern`, `foreign_key`, …). `b1_rag` answers with the predicates its build uses; `b2_library` with its profile labels. `source_table_stats.generation_plan`, written empty until now, carries the same routes. A plan that cannot be built logs `generation_plan_unrecorded` and never costs a launch.
+- **The local loop at a million rows on tables with a parent or with model-written text** ([ADR 0047](docs/adr/0047-local-macos-inference-and-emulators.md) D18; [`docs/LOCAL_STACK.md`](docs/LOCAL_STACK.md) §8):
+  - `loop.py --eval_roots N`: a relational launch is evaluated on a closed sample (the rows that hang from `N` root rows a side) instead of whole; a child is read by lists of its parent's kept keys, since the BigQuery emulator runs a join row by row, and the fixture marks the tables closed (`"closed": true`), so the evaluator measures orphans and fan-out on them instead of leaving them out as a sample;
+  - `loop.py --keep_pools` and `scripts/local/pools.py save | restore | list`: the free-text pools are kept across a reset;
+  - the scoreboard counts, over both whole tables, how the values of each model-written column spread (distinct values, landed rows a value), and the launch's pools go to the evaluator with the rows, so `field.pool_memorization_lift` is evaluated offline too (`freetext_pools` in an offline fixture);
+  - `scripts/local/runlock.py`: `loop.py` and `run_local.py` take one machine-wide lock, so measurements from several checkouts queue on the one stack;
+  - `run_local.py` says before a launch that the `local` extra is not installed.
+- **Rules within a row are evaluator metrics** ([ADR 0051](docs/adr/0051-column-routes-on-record.md) D3), so every evaluation has them, a Dataflow run's included: `pair.rule_violation_rate`, one row per rule the source obeys within a row (an ordered pair, columns NULL together, a value that fixes another, a calendar part of a timestamp) with the share of landed rows that break it and the source's own rate as its baseline, and `table.rule_violation_max`, the worst of them (warn 0.02, fail 0.05, heuristic). Rules are discovered on the detection sample of the source (at most `--detection_sample_rows` rows, 50,000 by default) over the content columns and counted on as many landed rows; a table whose source obeys no rule has no row. `sdfb_evaluation/stats/rules.py` is the local loop's `row_checks.py` rule half, ported to NumPy. Metric catalogue 1.1.0.
+
 ### 🔧 Changed
+
+- **The evaluator scores a column the generation asked a model for as text** ([ADR 0051](docs/adr/0051-column-routes-on-record.md) D2). A STRING column whose source holds 1,000 distinct values or fewer was `categorical` whatever generated it, so a model-written column failed `field.category_adherence` by construction and was never given the text metrics (`field.pool_memorization_lift`, `column.distinct_ceiling_hit`, the shape and length readings). With the route in the record it is `text`. Evaluations of launches that recorded no plan are unchanged, digests included; for a launch that did, the scores of such columns are not comparable with earlier ones.
+- **The local loop's scoreboard reads the rules from the evaluation** (`pair.rule_violation_rate`) instead of counting them itself: same block, same lines, same reading names, so sweeps kept from before compare line by line. `scripts/local/row_checks.py` keeps the partition spread only. A table's fidelity score now averages the rule rows too (in the pair group, and `table.rule_violation_max` as a unit of its own); `table.pair_trend_score` does not read them.
 
 ### ⚡ Performance
 
 ### 🐛 Fixed
 
+- **`table.detection_auc` sees the NULL shift of a column that holds one value** (metric version 2). A categorical or boolean column whose source holds one value plus NULLs, the constant-plus-NULLs column engines get wrong, was invisible to the classifier test: scikit-learn learns a split on a categorical feature with one known category, but its fitted predictor drops the split's category set, so every row took one branch (or read another split's set). On arrays whose source is 99.7 % NULL and whose synthetic side is never NULL the test read 0.500, against 0.999 for the same column as a numeric feature; a landed table with such a boolean column read 0.68 (pass) while `table.pmse_ratio` on the same rows read 206.9. In the classifier test only, a categorical feature holding exactly one distinct code in a fold's training rows is now fitted as a numeric code/NaN feature (`stats/detection.py`). `featurize`, every other feature and the pMSE design are unchanged, so `table.pmse_ratio` and its `k` do not move; an evaluation of such a table can read a higher AUC than before.
+- `scripts/local/loop.py --fresh --source_rows 0` seeds every row of an open dataset. It seeded the default subset: 0 was read as "not given".
+
 ### 🗑️ Removed
 
 ### 📗 Docs
+
+- **Four engines compared on the five open datasets** ([design document](docs/designs/2026-12-08-engines-compared.md)): what each keeps of the ties between columns, column by column, for a model trained on its rows, at what cost, at 100,000 rows, and where the evaluator and the repository's evaluation report agree with an independent check, raise a false alarm or miss something. Figures and tables from `scripts/doc/make_engines_compared_figures.py`.
+- The fk/pk key-check prompt has a local stack variant (`peek.py fk`, the launch log, the evaluator's relationship metrics), and the evaluation prompt no longer calls every local source not sensitive: the rows of `housing_es` and `mortgages` stay on the machine.
 
 ## [v0.12.0] — 2026-12-10
 

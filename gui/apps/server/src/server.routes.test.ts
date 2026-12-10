@@ -19,6 +19,7 @@ import {
   evaluationPageSchema,
   evaluationProfilesRowSchema,
   facetsSchema,
+  sweepsResponseSchema,
   freetextPoolSchema,
   GENERATOR_VERSION_RE,
   generationRecordSchema,
@@ -33,7 +34,13 @@ import {
   type EvaluationAdjustments,
   type Facets,
 } from "@synthetic-platform/contracts";
-import { ADJUSTED_EVALUATIONS, FOREST_EVALUATION, getMockDataset, STORYLINE } from "@synthetic-platform/mock";
+import {
+  ADJUSTED_EVALUATIONS,
+  FOREST_EVALUATION,
+  getMockDataset,
+  STORYLINE,
+  SWEEP_SPECS,
+} from "@synthetic-platform/mock";
 import type { FastifyInstance } from "fastify";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
@@ -47,7 +54,7 @@ let app: FastifyInstance;
 let staticDir: string;
 let facets: Facets;
 /** Every evaluation the mock holds: the storyline's, the adjusted-keys launch's two and the isolated-forest launch's one. */
-const EVALUATIONS = STORYLINE.length + ADJUSTED_EVALUATIONS.length + 1;
+const EVALUATIONS = STORYLINE.length + ADJUSTED_EVALUATIONS.length + 1 + SWEEP_SPECS.length;
 
 beforeAll(async () => {
   staticDir = mkdtempSync(join(tmpdir(), "spa-"));
@@ -96,10 +103,11 @@ describe("the BFF in mock mode", { timeout: 60_000 }, () => {
   });
 
   it("/api/facets lists every filter option", () => {
-    // The storyline's 40, the two evaluations of the adjusted-keys launch and the isolated-forest launch's one.
+    // The storyline's 40, the two evaluations of the adjusted-keys launch, the isolated-forest launch's one and
+    // the sweeps launches' seventeen.
     expect(facets.counts.evaluations).toBe(EVALUATIONS);
     expect(facets.relationship_models).toEqual(["adjusted_keys_demo", "isolated_forest_demo", "thelook_demo"]);
-    expect(facets.engines).toEqual(["b1_rag", "b2_library"]);
+    expect(facets.engines).toEqual(["b1_rag", "b2_library", "b3_diffusion", "b4_great"]);
     expect(facets.tables).toEqual(expect.arrayContaining(["users", "orders", "order_items", "user_features"]));
     expect(facets.latest?.evaluation_id).toBe("eval-0039");
     expect(facets.rag.length).toBeGreaterThan(0);
@@ -178,6 +186,19 @@ describe("the BFF in mock mode", { timeout: 60_000 }, () => {
     await get("/api/evaluations?to=2026-09-01T10:00:00", apiErrorSchema, 400);
   });
 
+  it("/api/sweeps groups the sweeps launches by seed, and leaves single runs and derived seeds out", async () => {
+    const { sweeps } = await get("/api/sweeps", sweepsResponseSchema);
+    const bySize = sweeps.map((s) => [s.engine, s.generator_version, s.runs.map((r) => r.seed).join(",")]);
+    expect(bySize).toEqual([
+      ["b2_library", "0.6.1-master-4c1d2e7", "1,2,3"],
+      ["b1_rag", "0.6.1-feat-pool-reuse-9a8b7c6", "1,2,3,4,5"],
+      ["b1_rag", "0.6.1-master-4c1d2e7", "1,2,3,4,5"],
+    ]);
+    // Every run of a sweep has its own config digest (it includes the seed); the sweep key does not.
+    expect(new Set(sweeps[2]!.runs.map((r) => r.generator_config_digest)).size).toBe(5);
+    expect(sweeps.every((s) => s.tables.join() === "users" && s.num_rows_requested === 1_000_000)).toBe(true);
+  });
+
   it("/api/evaluations?q finds a whole-model evaluation by any of its batch jobs, not only the first (ADR 0045)", async () => {
     const forest = latestPerEvaluation(getMockDataset().registry).find((r) => r.evaluation_id === FOREST_EVALUATION)!;
     const b05 = forest.generation_job_ids[5]!;
@@ -234,7 +255,7 @@ describe("the BFF in mock mode", { timeout: 60_000 }, () => {
     expect(cmp.comparability.evaluator_version_same).toBe(false);
     expect(cmp.comparability.catalogue_version_same).toBe(false);
     const reasons = cmp.comparability.not_comparable.join("\n");
-    expect(reasons).toContain("catalogue_version differs (0.9.0 vs 1.0.0)");
+    expect(reasons).toContain("catalogue_version differs (0.9.0 vs 1.1.0)");
     expect(reasons).toContain("evaluator_version differs (0.1.0 vs 0.2.0)");
     expect(reasons).toContain("encoding_plan_digest differs");
     const same = await get("/api/compare?ids=eval-0021,eval-0036", comparisonSchema);
@@ -616,7 +637,7 @@ describe("the BFF in mock mode", { timeout: 60_000 }, () => {
     ]);
     expect(knobs.knobs).toHaveLength(117);
     const catalogue = await get("/api/catalogue", catalogueResponseSchema);
-    expect(catalogue.metrics).toHaveLength(79);
+    expect(catalogue.metrics).toHaveLength(81);
   });
 
   it("unknown API paths are JSON 404s; client routes fall back to the SPA", async () => {

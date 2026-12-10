@@ -6,7 +6,7 @@
  */
 import { defineConcepts, type Concept } from "../src/concept";
 
-export const catalogueVersion = "1.0.0";
+export const catalogueVersion = "1.1.0";
 export const catalogueLevels = ["field","column","pair","row","table","relationship","model"] as const;
 export const catalogueFamilies = ["fidelity","privacy","integrity","diversity","overall"] as const;
 export type CatalogueLevel = (typeof catalogueLevels)[number];
@@ -51,6 +51,7 @@ export type MetricId =
   | "pair.cramers_v_delta"
   | "pair.nmi_delta"
   | "pair.contingency_tvd"
+  | "pair.rule_violation_rate"
   | "row.exact_match_rate"
   | "row.exact_match_rate_nonkey"
   | "row.memorization_lift"
@@ -71,6 +72,7 @@ export type MetricId =
   | "table.pmse_ratio"
   | "table.corr_rms_delta"
   | "table.corr_max_delta"
+  | "table.rule_violation_max"
   | "table.column_shape_score"
   | "table.pair_trend_score"
   | "table.fidelity_score"
@@ -1924,6 +1926,67 @@ export const catalogue: readonly CatalogueMetric[] = [
     ]
   },
   {
+    "id": "pair.rule_violation_rate",
+    "version": "1",
+    "title": "Within-row rule violation rate",
+    "level": "pair",
+    "family": "fidelity",
+    "kinds": [
+      "numeric",
+      "temporal",
+      "categorical",
+      "boolean",
+      "text"
+    ],
+    "value_kind": "share",
+    "estimator": "sample",
+    "direction": "lower_better",
+    "target": 0,
+    "range": [
+      0,
+      1
+    ],
+    "thresholds": {
+      "warn": 0.02,
+      "fail": 0.05,
+      "source": "heuristic"
+    },
+    "score": "linear",
+    "noise_floor": "wilson",
+    "n_dependent": false,
+    "baseline": true,
+    "uses_ci_bound": false,
+    "formula": "\\operatorname{VR}_r = \\frac{\\lvert \\{ y \\in Y_r : y \\text{ breaks } r \\} \\rvert}{\\lvert Y_r \\rvert}, \\quad Y_r = \\{ y \\in syn : r \\text{ applies to } y \\}",
+    "purpose": "Share of landed rows, among those a rule of the source applies to, that break it: one row per rule the source obeys within a row (ordered: a <= b; null_together: NULL on the same rows; determines: a value of one column fixes the other; calendar_part: an integer column is the year, month, day or hour of a timestamp). A correlation near the source's can hide many rows that break such a rule.",
+    "interpretation": {
+      "good": "Near 0, or near the baseline (the source sample's own exception rate, under 0.01 by construction): the landed rows keep the rule.",
+      "bad": "At or above 0.05: one landed row in twenty breaks a rule the source keeps, e.g. a drop-off before its pickup or a label that does not go with its code; the columns were generated apart."
+    },
+    "pitfalls": "A sample: rules are discovered on the detection sample of the source (a simple random sample of min(rows read, --detection_sample_rows) rows, 50,000 by default; every row of a smaller table) and counted on the same-sized sample of the landed rows, so a rule that holds on the sample may not hold on every source row. A rule is kept only when it holds on at least 99 % of the source rows it applies to and columns paired at random would not keep it (support minus chance at least 0.05); a shared NULL pattern is kept whatever its chance. The kind, the calendar part, every column and a rule_id unique within the table are in detail: the two column fields hold the rule's first two columns, which two rules can share. Key columns (primary, foreign, identity) are not read, and a determines rule counts only landed values the source sample holds. The thresholds are heuristic, twice and five times the largest exception rate (1 %) a kept rule may have in the source. A table whose source obeys no rule has no row, which is not a failure.",
+    "references": [
+      {
+        "label": "ADR 0051 — column routes on the record; rules within a row as metrics (D3)",
+        "url": "https://github.com/albertols/synthetic-llm-dataflow-bigquery/blob/master/docs/adr/0051-column-routes-on-record.md",
+        "kind": "adr"
+      },
+      {
+        "label": "Huhtala et al. 1999 — TANE: functional and approximate dependencies",
+        "url": "https://doi.org/10.1093/comjnl/42.2.100",
+        "kind": "paper"
+      },
+      {
+        "label": "Chu, Ilyas & Papotti 2013 — discovering denial constraints",
+        "url": "https://doi.org/10.14778/2536258.2536262",
+        "kind": "paper"
+      },
+      {
+        "label": "Wilson 1927 — probable inference and the binomial interval",
+        "url": "https://doi.org/10.1080/01621459.1927.10502953",
+        "kind": "paper"
+      }
+    ]
+  },
+  {
     "id": "row.exact_match_rate",
     "version": "1",
     "title": "Exact row match rate",
@@ -2614,7 +2677,7 @@ export const catalogue: readonly CatalogueMetric[] = [
   },
   {
     "id": "table.detection_auc",
-    "version": "1",
+    "version": "2",
     "title": "Detection AUC (classifier two-sample test)",
     "level": "table",
     "family": "fidelity",
@@ -2783,6 +2846,46 @@ export const catalogue: readonly CatalogueMetric[] = [
     ]
   },
   {
+    "id": "table.rule_violation_max",
+    "version": "1",
+    "title": "Worst within-row rule violation",
+    "level": "table",
+    "family": "fidelity",
+    "kinds": [],
+    "value_kind": "share",
+    "estimator": "sample",
+    "direction": "lower_better",
+    "target": 0,
+    "range": [
+      0,
+      1
+    ],
+    "thresholds": {
+      "warn": 0.02,
+      "fail": 0.05,
+      "source": "heuristic"
+    },
+    "score": "linear",
+    "noise_floor": "wilson",
+    "n_dependent": false,
+    "baseline": true,
+    "uses_ci_bound": false,
+    "formula": "\\max_{r \\in \\mathcal{R}} \\operatorname{VR}_r",
+    "purpose": "The largest pair.rule_violation_rate of the table: how badly the worst-kept rule its source obeys within a row is broken.",
+    "interpretation": {
+      "good": "Under 0.02: every rule the source obeys within a row survives generation.",
+      "bad": "At or above 0.05: at least one rule is broken on a visible share of the landed rows; detail.rule_id names it and the pair rows list the others."
+    },
+    "pitfalls": "Absent when the source sample obeys no rule, which is not a failure; not evaluated when no rule applies to any landed row, or when there was no source row to discover rules on. Its baseline, interval and sizes are the worst rule's, and detail counts the rules found, counted and broken. Read on samples, as pair.rule_violation_rate is.",
+    "references": [
+      {
+        "label": "ADR 0051 — column routes on the record; rules within a row as metrics (D3)",
+        "url": "https://github.com/albertols/synthetic-llm-dataflow-bigquery/blob/master/docs/adr/0051-column-routes-on-record.md",
+        "kind": "adr"
+      }
+    ]
+  },
+  {
     "id": "table.column_shape_score",
     "version": "1",
     "title": "Column shape score",
@@ -2853,7 +2956,7 @@ export const catalogue: readonly CatalogueMetric[] = [
       "good": "Above 0.85: relations between columns look like the source's.",
       "bad": "At or below 0.70: several pairs lost their relation; open the pair heatmap."
     },
-    "pitfalls": "Only the planned, budget-capped selection of pairs is scored; relations between unselected columns are not in it.",
+    "pitfalls": "Only the planned, budget-capped selection of pairs is scored; relations between unselected columns are not in it, nor are the pair.rule_violation_rate rows (rules the source obeys within a row, read in table.rule_violation_max).",
     "references": [
       {
         "label": "SDMetrics — Quality Report (Column Pair Trends)",

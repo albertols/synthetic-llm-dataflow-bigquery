@@ -21,8 +21,9 @@ needs: ``.kind`` (a StrEnum sharing the five values) and
 ``.identifier_shape``. One definition of the label mapping and the
 once-guard, every engine (the 2026-07-28 R1 lesson: inline copies drift).
 
-Design: docs/DESIGN.md §4 Relational generation; §5 Fidelity; §8 Configuration
-(ADR 0024, 0028, 0031, 0032, 0035, 0037).
+Design: docs/DESIGN.md §4 Relational generation; §5 Fidelity; §8 Configuration;
+§11 Evaluation (sdfb-evaluation)
+(ADR 0024, 0028, 0031, 0032, 0035, 0037, 0051).
 """
 
 from __future__ import annotations
@@ -124,6 +125,24 @@ def build_constraints_detail(profiles: dict[str, Any]) -> dict[str, dict]:
         "examples": len(examples),
     }
   return dict(sorted(detail.items()))
+
+
+# The routes a column's plan can name (ADR 0051). The first five are the
+# profile kinds `build_plan` labels with; a free-text column is one of the
+# others, by where its values come from.
+MODEL_POOL = "freetext_llm_pool"
+SHAPED_IDENTIFIER = "shaped_identifier"
+SHAPE_EXPANSION = "shape_expansion"
+CONSTRAINT_PREFIX = "constraint_"
+FOREIGN_KEY = "foreign_key"
+
+
+def plan_labels(profiles: dict[str, Any]) -> dict[str, str]:
+  """column → its `build_plan` label."""
+  return {
+      column: label for label, columns in build_plan(profiles).items()
+      for column in columns
+  }
 
 
 def build_plan(profiles: dict[str, Any]) -> dict[str, list[str]]:

@@ -31,6 +31,7 @@ The emulator is not BigQuery, and three of its behaviours shape the design (0.8.
 | The reply to an uploaded load job carries no state; the Python client reads that as "not started" and re-submits. A load job that reads `gs://` from the GCS emulator completes normally. | The fixtures are seeded with `insert_rows_json`, the public tables with load jobs from the bucket (D8). The driver-side stores that load with `load_table_from_json` (pool, stats and fan-out caches) were first left off locally; D10 turns them on by sending that one call down the route that completes. |
 | It keeps every query's result, in a dataset of its own that never expires, and its Go heap had no limit: in a 2 GB VM the third relational launch was OOM-killed. With `GOMEMLIMIT` a dozen fit, each a little slower than the last; dropping the result datasets afterwards kept memory flat but not speed, and cost more than a restart. | The emulator is treated as disposable (D9): `GOMEMLIMIT` in the compose file, a reset that reseeds in seconds, a launcher note when results have piled up, and an emulator test session that starts from a reset. |
 | It has no indexes: an anti join of two 70,000-row tables did not finish in ten minutes. | The key check of `peek.py fk` is a set difference (`EXCEPT DISTINCT`), two seconds on the same tables. |
+| A join to a subquery runs row by row as well: a closed sample's join of 220,000 payments to the kept cards ran 18 minutes and the emulator dropped the connection (2026-12-08). | `loop.py --eval_roots` reads the kept parent rows first and a child by one list of kept values per key column, then keeps the exact key tuples in Python. |
 
 ## Decision
 
@@ -163,15 +164,15 @@ flowchart LR
   F --> E["🔀 sdfb-eval<br/>offline"]:::beam
   E --> D["⚙️ evaluation_digest.py"]:::cpu
   D --> S[("📄 scoreboard<br/>runs/local_loop")]:::store
-  F --> R["⚙️ row_checks.py<br/>rules, partitions"]:::cpu
+  F --> R["⚙️ row_checks.py<br/>partitions"]:::cpu
   R --> S
 ```
 
 Three choices keep it honest:
 
 - **The reference panel is the generator's sample.** The source rows are exported in the launch's own order (`load_reference_rows`), so the evaluator's first `reference_rows` rows are the rows the generator saw and the next ones are rows it never saw. Without that the copying tests would compare against the wrong rows.
-- **The scoreboard grades nothing.** It prints the evaluator's readings and statuses as they are. It adds two measurements the catalogue does not hold, because they are counts, not statistics: how rows spread over the day partitions, and the share of landed rows that break a rule the source obeys within a row (`row_checks.py`: an ordered pair, columns NULL together, a value that fixes another, a calendar part of a timestamp). A rule is kept only if columns paired at random would not obey it too.
-- **The rules are not the engine's.** `row_checks.py` imports no engine code, for the reason ADR 0041 gives the evaluator its own package: a generator is not judged by its own idea of a rule.
+- **The scoreboard grades nothing.** It prints the evaluator's readings and statuses as they are. It adds one measurement the catalogue does not hold, because it is a count, not a statistic: how rows spread over the day partitions (`row_checks.py`). The rules a source obeys within a row (an ordered pair, columns NULL together, a value that fixes another, a calendar part of a timestamp) were counted here too until [ADR 0051](0051-column-routes-on-record.md) D3 made them evaluator metrics (`pair.rule_violation_rate`, `table.rule_violation_max`), so a Dataflow evaluation has them; the scoreboard now reads those rows under the reading names it always printed.
+- **The rules are not the engine's.** They are discovered by the evaluator, which imports no engine code (ADR 0041): a generator is not judged by its own idea of a rule.
 
 The emulator's two habits shaped the rest. Its row listing and its extract jobs answer with the rows of another dataset's table of the same name, so landed rows are read with a query. And it keeps every query result (D9), of which a whole source table is the largest: the source side of an export is read once per table content and kept under `runs/local_loop/_sources/`, keyed by row count and a checksum, and `loop.py run --fresh` resets and reseeds before a run.
 
@@ -243,6 +244,17 @@ The loop's tables were one retailer's catalogue and one taxi fleet. Five more so
 - **Keys are derived where the source has none**, the same way every time: a card is its user and its index, a payment or an application its position, a person their accident and a number within it. A claim that continues on a second row is one row.
 
 What the nine tables are made of and what they score before any change: [`docs/designs/2026-12-04-open-data-for-the-loop.md`](../designs/2026-12-04-open-data-for-the-loop.md).
+
+### D18 — a million rows of a table with a parent, or with text a model wrote
+
+D15 made a million rows of one table fit. Three things still stood in the way of the open datasets at that size, and of two branches measured side by side:
+
+- **A relational launch can be evaluated on a closed sample** (`loop.py --eval_roots N`): `N` rows of each root table a side, in the launch's own ranking, and every row that hangs from them, so no kept row points at one left out. The fixture carries the tables' true counts and marks the tables closed (`closed`), so the evaluator's relational pass reads their edges as whole and measures orphans and fan-out on them; without the mark it took the true counts for a sample rate and left both out. It claims no reference panel it does not hold: a child table's kept rows are not the launch's sample of that table, so the evaluator is given none and leaves the reference-against-held-out tests out for it, instead of running them on other rows. A table with two parents in the launch is refused; such a launch is evaluated whole, as before.
+- **The free-text pools survive a reset** on request (`pools.py`, `loop.py --keep_pools`). They are kept as stored, under `runs/` (never committed: a pool holds values a model wrote from a source's rows), and found again only under their own key. A run that had pools put back says so on its scoreboard: its launch time is not a cold launch's.
+- **What a pool looks like at scale is counted over the whole tables** (`loop.py::text_spread`): per column the launch's record routes to the model, the distinct values in the source and landed, the landed rows a value, and the top value's share. And the launch's pools go into the fixture (`freetext_pools`), so the evaluator's pool tests run offline as they do on BigQuery.
+- **One measurement at a time** (`runlock.py`): an advisory lock outside every checkout, taken by `loop.py` and `run_local.py`, because several git worktrees share the one stack and a `--fresh` run resets it under whatever else is running.
+
+`--source_rows 0` now seeds every row of an open dataset (it seeded the default subset), and `run_local.py` says before a launch, not minutes into it, that the local client's package is missing.
 - **The landing tables are provisioned empty and described**, as a deployment's Terraform does, because a launch reads its descriptions and constraints from the landing table.
 - **The relationship models of the three pairs live under `scripts/local/relationships/`.** A model under `config/relationships/` ships in the image, in the Solution Guides copy and in the GUI's contracts.
 
@@ -318,6 +330,7 @@ Falsifiable, on a set-up Mac (`scripts/local/bootstrap_macos.sh --weights --data
 13. `scripts/local/stack.sh vm` reports a VM of 4 CPU and about 8 GiB; `uv run pytest -m "local_llm or emulator" -q`, with the RAG chunk store named in the local config, passes three sessions in a row and `stack.sh status` reports no container killed for memory (D14).
 14. `loop.py run --table trips --source_dataset nyc_taxi --fresh --source_rows 1200000 --num_rows 1000000 -- --client_type=fake` lands 1,000,000 rows from every trip in the public files, evaluates a uniform sample of 100,000 rows per side with the tables' true counts in the plan, and ends with no container killed; `loop.py run --table order_items --source_dataset thelook_ecommerce --relationships config/relationships/gcp_public_fk_example.yaml --fresh --users 0 --num_rows 100000 -- --client_type=fake` does the same on every row of the public tables, evaluated whole (D15).
 15. `loop.py sweep --seeds 5` writes a mean and a standard deviation per reading; `loop.py compare` of that sweep with itself reports every reading `within noise`, of two sweeps of the same code on different seeds `0 of N readings moved` nineteen times in twenty, and of two single runs `spread unknown` (D16).
+17. Two loop commands started together run one after the other, the second naming the first while it waits; a relational launch with `--eval_roots` is scored on the rows that hang from that many roots, with `relationship.orphan_rate` as on the whole tables; a second `--fresh --keep_pools` launch of the same source and settings logs `freetext_pool_store_hit` and builds no pool. *(Unit-tested; the three on the running stack are open until the first large runs.)*
 16. `open_data.py fetch all` then `check` prints every table with its rows and no problem; `stack.sh seed --open all` loads each dataset beside a described landing dataset; a launch of one table of each lands and is scored by `loop.py run`, and `peek.py fk` passes on each of the three pairs after a relational launch.
 
 ## Figure provenance

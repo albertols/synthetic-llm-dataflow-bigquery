@@ -45,7 +45,10 @@ import { fmtScore, shortModel } from "./lib/format";
 import { buildGraph, WIDE_GRAPH_MIN_TILES } from "./lib/graph";
 import { findings, headline } from "./lib/interpret";
 import { columnSummaries, countStatuses, familyCards, heatmapModel, tableNames } from "./lib/model";
+import { poolLookup } from "./lib/pools";
 import { generationRegion, projectOf, toleranceOf } from "./lib/record";
+import { evaluationRoutes } from "./lib/routes";
+import { RULE_IDS } from "./lib/rules";
 import {
   declaresNoEdges,
   FILTER_MIN_TABLES,
@@ -65,6 +68,7 @@ import { ModelSummaryCard } from "./panels/ModelSummary";
 import { PairsPanel } from "./panels/PairsPanel";
 import { ParamsPanel } from "./panels/ParamsPanel";
 import { PrivacyPanel } from "./panels/PrivacyPanel";
+import { RulesPanel } from "./panels/RulesPanel";
 import { RelationalPanel } from "./panels/RelationalPanel";
 import { RunHeader } from "./panels/RunHeader";
 import { Scorecards, type OpenTarget } from "./panels/Scorecards";
@@ -160,7 +164,9 @@ function RunPageContent() {
   const derived = useMemo(() => {
     if (!detail) return null;
     const model = relationships.data?.data.models.find((m) => m.model === detail.evaluation.relationship_model) ?? null;
-    const summaries = columnSummaries(detail.metrics);
+    // ADR 0051: how the engine produced each column, beside the evaluator's kind (registry snapshot, else the record).
+    const routes = evaluationRoutes(detail.evaluation, record);
+    const summaries = columnSummaries(detail.metrics, routes);
     // A re-reading layered on the evaluator's rows: the cards, the headline and the counts below
     // are computed from the rows as stored, whatever the adjustments say.
     const adjusted = adjustmentRows(detail, adjustments?.model_adjustments, tolerance);
@@ -168,12 +174,13 @@ function RunPageContent() {
     const facts = tableFacts({ detail, graph, record });
     return {
       model,
+      routes,
       summaries,
       adjusted,
       adjustedSummary: adjustedSummary(adjusted),
       adjustedTables: adjustedTableCount(adjustments?.model_adjustments),
       cards: familyCards(detail),
-      findings: findings(detail, adjustments?.model_adjustments, tolerance),
+      findings: findings(detail, adjustments?.model_adjustments, tolerance, routes),
       headline: headline(detail),
       graph,
       facts,
@@ -575,7 +582,15 @@ function RunPageContent() {
         </TabsContent>
         <TabsContent value="pairs">
           {tab === "pairs" ? (
-            <PairsPanel evaluationId={evaluationId} metrics={scopedMetrics} table={table} noMetrics={noMetrics} />
+            <div className="grid gap-6">
+              <RulesPanel metrics={scopedMetrics} table={table} catalogueVersion={evaluation.catalogue_version} />
+              <PairsPanel
+                evaluationId={evaluationId}
+                metrics={scopedMetrics.filter((m) => !RULE_IDS.has(m.metric_id))}
+                table={table}
+                noMetrics={noMetrics}
+              />
+            </div>
           ) : null}
         </TabsContent>
         <TabsContent value="privacy">
@@ -638,6 +653,8 @@ function RunPageContent() {
         evaluationId={evaluationId}
         columnKey={search.column}
         summary={drawerSummary}
+        routes={derived.routes}
+        pool={drawerSummary ? poolLookup(evaluation, record, drawerSummary.table) : null}
         onClose={() => setSearch({ column: undefined })}
       />
     </div>

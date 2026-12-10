@@ -1,0 +1,1161 @@
+{
+ "generated_by": "scripts/gui/export_golden_fixtures.py",
+ "cases_from": "scripts/gui/export_sweep_golden.py",
+ "python": "3.14",
+ "source": "scripts/local/sweeps.py (summarise, margin, compare, critical)",
+ "encoding": "runs are flat reading -> number mappings; margins and critical values are rounded to 10 significant digits, infinity is '+inf'; means and deviations to 12 decimals",
+ "level": 0.95,
+ "min_seeds": 3,
+ "verdicts": [
+  "moved",
+  "within noise",
+  "spread unknown"
+ ],
+ "critical": [
+  {
+   "df": 1,
+   "alpha": 0.05,
+   "value": 12.70620474
+  },
+  {
+   "df": 2,
+   "alpha": 0.05,
+   "value": 4.30265273
+  },
+  {
+   "df": 3,
+   "alpha": 0.05,
+   "value": 3.182446305
+  },
+  {
+   "df": 4.5,
+   "alpha": 0.05,
+   "value": 2.658912347
+  },
+  {
+   "df": 10,
+   "alpha": 0.05,
+   "value": 2.228138852
+  },
+  {
+   "df": 30,
+   "alpha": 0.05,
+   "value": 2.042272456
+  },
+  {
+   "df": 1000,
+   "alpha": 0.05,
+   "value": 1.962339081
+  },
+  {
+   "df": 4,
+   "alpha": 0.004166666666666667,
+   "value": 5.885305082
+  },
+  {
+   "df": 8,
+   "alpha": 0.001,
+   "value": 5.041305433
+  },
+  {
+   "df": 0.5,
+   "alpha": 0.05,
+   "value": "+inf"
+  }
+ ],
+ "cases": [
+  {
+   "id": "s01",
+   "note": "two five-seed sweeps: one reading moved, two within noise",
+   "a": [
+    {
+     "overall_score": 0.81,
+     "privacy_score": 0.91,
+     "fidelity_score": 0.7
+    },
+    {
+     "overall_score": 0.83,
+     "privacy_score": 0.9,
+     "fidelity_score": 0.72
+    },
+    {
+     "overall_score": 0.82,
+     "privacy_score": 0.92,
+     "fidelity_score": 0.69
+    },
+    {
+     "overall_score": 0.8,
+     "privacy_score": 0.93,
+     "fidelity_score": 0.71
+    },
+    {
+     "overall_score": 0.84,
+     "privacy_score": 0.91,
+     "fidelity_score": 0.73
+    }
+   ],
+   "b": [
+    {
+     "overall_score": 0.82,
+     "privacy_score": 0.71,
+     "fidelity_score": 0.71
+    },
+    {
+     "overall_score": 0.8,
+     "privacy_score": 0.73,
+     "fidelity_score": 0.7
+    },
+    {
+     "overall_score": 0.83,
+     "privacy_score": 0.7,
+     "fidelity_score": 0.72
+    },
+    {
+     "overall_score": 0.81,
+     "privacy_score": 0.72,
+     "fidelity_score": 0.73
+    },
+    {
+     "overall_score": 0.82,
+     "privacy_score": 0.74,
+     "fidelity_score": 0.7
+    }
+   ],
+   "python": {
+    "summary_a": {
+     "fidelity_score": {
+      "n": 5,
+      "mean": 0.71,
+      "sd": 0.015811388301,
+      "min": 0.69,
+      "max": 0.73
+     },
+     "overall_score": {
+      "n": 5,
+      "mean": 0.82,
+      "sd": 0.015811388301,
+      "min": 0.8,
+      "max": 0.84
+     },
+     "privacy_score": {
+      "n": 5,
+      "mean": 0.914,
+      "sd": 0.011401754251,
+      "min": 0.9,
+      "max": 0.93
+     }
+    },
+    "summary_b": {
+     "fidelity_score": {
+      "n": 5,
+      "mean": 0.712,
+      "sd": 0.01303840481,
+      "min": 0.7,
+      "max": 0.73
+     },
+     "overall_score": {
+      "n": 5,
+      "mean": 0.816,
+      "sd": 0.011401754251,
+      "min": 0.8,
+      "max": 0.83
+     },
+     "privacy_score": {
+      "n": 5,
+      "mean": 0.72,
+      "sd": 0.015811388301,
+      "min": 0.7,
+      "max": 0.74
+     }
+    },
+    "rows": [
+     {
+      "reading": "fidelity_score",
+      "a": 0.71,
+      "b": 0.712,
+      "delta": 0.002,
+      "margin": 0.02789433366,
+      "verdict": "within noise"
+     },
+     {
+      "reading": "overall_score",
+      "a": 0.82,
+      "b": 0.816,
+      "delta": -0.004,
+      "margin": 0.02696492383,
+      "verdict": "within noise"
+     },
+     {
+      "reading": "privacy_score",
+      "a": 0.914,
+      "b": 0.72,
+      "delta": -0.194,
+      "margin": 0.02696492383,
+      "verdict": "moved"
+     }
+    ]
+   }
+  },
+  {
+   "id": "s02",
+   "note": "unequal seed counts (three and seven): Welch's degrees of freedom",
+   "a": [
+    {
+     "overall_score": 0.6
+    },
+    {
+     "overall_score": 0.66
+    },
+    {
+     "overall_score": 0.63
+    }
+   ],
+   "b": [
+    {
+     "overall_score": 0.7
+    },
+    {
+     "overall_score": 0.71
+    },
+    {
+     "overall_score": 0.69
+    },
+    {
+     "overall_score": 0.72
+    },
+    {
+     "overall_score": 0.7
+    },
+    {
+     "overall_score": 0.71
+    },
+    {
+     "overall_score": 0.73
+    }
+   ],
+   "python": {
+    "summary_a": {
+     "overall_score": {
+      "n": 3,
+      "mean": 0.63,
+      "sd": 0.03,
+      "min": 0.6,
+      "max": 0.66
+     }
+    },
+    "summary_b": {
+     "overall_score": {
+      "n": 7,
+      "mean": 0.708571428571,
+      "sd": 0.013451854183,
+      "min": 0.69,
+      "max": 0.73
+     }
+    },
+    "rows": [
+     {
+      "reading": "overall_score",
+      "a": 0.63,
+      "b": 0.708571428571,
+      "delta": 0.078571428571,
+      "margin": 0.06748944451,
+      "verdict": "moved"
+     }
+    ]
+   }
+  },
+  {
+   "id": "s03",
+   "note": "a single run against a five-seed sweep: a prediction interval",
+   "a": [
+    {
+     "overall_score": 0.74,
+     "diversity_score": 0.5
+    }
+   ],
+   "b": [
+    {
+     "overall_score": 0.81,
+     "diversity_score": 0.51
+    },
+    {
+     "overall_score": 0.83,
+     "diversity_score": 0.49
+    },
+    {
+     "overall_score": 0.82,
+     "diversity_score": 0.52
+    },
+    {
+     "overall_score": 0.8,
+     "diversity_score": 0.5
+    },
+    {
+     "overall_score": 0.84,
+     "diversity_score": 0.48
+    }
+   ],
+   "python": {
+    "summary_a": {
+     "diversity_score": {
+      "n": 1,
+      "mean": 0.5,
+      "sd": null,
+      "min": 0.5,
+      "max": 0.5
+     },
+     "overall_score": {
+      "n": 1,
+      "mean": 0.74,
+      "sd": null,
+      "min": 0.74,
+      "max": 0.74
+     }
+    },
+    "summary_b": {
+     "diversity_score": {
+      "n": 5,
+      "mean": 0.5,
+      "sd": 0.015811388301,
+      "min": 0.48,
+      "max": 0.52
+     },
+     "overall_score": {
+      "n": 5,
+      "mean": 0.82,
+      "sd": 0.015811388301,
+      "min": 0.8,
+      "max": 0.84
+     }
+    },
+    "rows": [
+     {
+      "reading": "diversity_score",
+      "a": 0.5,
+      "b": 0.5,
+      "delta": 0.0,
+      "margin": 0.06054220668,
+      "verdict": "within noise"
+     },
+     {
+      "reading": "overall_score",
+      "a": 0.74,
+      "b": 0.82,
+      "delta": 0.08,
+      "margin": 0.06054220668,
+      "verdict": "moved"
+     }
+    ]
+   }
+  },
+  {
+   "id": "s04",
+   "note": "two seeds are no spread: the five-seed side's prediction interval",
+   "a": [
+    {
+     "overall_score": 0.8
+    },
+    {
+     "overall_score": 0.95
+    }
+   ],
+   "b": [
+    {
+     "overall_score": 0.81
+    },
+    {
+     "overall_score": 0.83
+    },
+    {
+     "overall_score": 0.82
+    },
+    {
+     "overall_score": 0.8
+    },
+    {
+     "overall_score": 0.84
+    }
+   ],
+   "python": {
+    "summary_a": {
+     "overall_score": {
+      "n": 2,
+      "mean": 0.875,
+      "sd": 0.106066017178,
+      "min": 0.8,
+      "max": 0.95
+     }
+    },
+    "summary_b": {
+     "overall_score": {
+      "n": 5,
+      "mean": 0.82,
+      "sd": 0.015811388301,
+      "min": 0.8,
+      "max": 0.84
+     }
+    },
+    "rows": [
+     {
+      "reading": "overall_score",
+      "a": 0.875,
+      "b": 0.82,
+      "delta": -0.055,
+      "margin": 0.04808943987,
+      "verdict": "moved"
+     }
+    ]
+   }
+  },
+  {
+   "id": "s05",
+   "note": "two single runs: nothing is judged",
+   "a": [
+    {
+     "overall_score": 0.8
+    }
+   ],
+   "b": [
+    {
+     "overall_score": 0.6
+    }
+   ],
+   "python": {
+    "summary_a": {
+     "overall_score": {
+      "n": 1,
+      "mean": 0.8,
+      "sd": null,
+      "min": 0.8,
+      "max": 0.8
+     }
+    },
+    "summary_b": {
+     "overall_score": {
+      "n": 1,
+      "mean": 0.6,
+      "sd": null,
+      "min": 0.6,
+      "max": 0.6
+     }
+    },
+    "rows": [
+     {
+      "reading": "overall_score",
+      "a": 0.8,
+      "b": 0.6,
+      "delta": -0.2,
+      "margin": null,
+      "verdict": "spread unknown"
+     }
+    ]
+   }
+  },
+  {
+   "id": "s06",
+   "note": "two seeds a side: still no spread, nothing judged",
+   "a": [
+    {
+     "overall_score": 0.8
+    },
+    {
+     "overall_score": 0.82
+    }
+   ],
+   "b": [
+    {
+     "overall_score": 0.6
+    },
+    {
+     "overall_score": 0.61
+    }
+   ],
+   "python": {
+    "summary_a": {
+     "overall_score": {
+      "n": 2,
+      "mean": 0.81,
+      "sd": 0.014142135624,
+      "min": 0.8,
+      "max": 0.82
+     }
+    },
+    "summary_b": {
+     "overall_score": {
+      "n": 2,
+      "mean": 0.605,
+      "sd": 0.007071067812,
+      "min": 0.6,
+      "max": 0.61
+     }
+    },
+    "rows": [
+     {
+      "reading": "overall_score",
+      "a": 0.81,
+      "b": 0.605,
+      "delta": -0.205,
+      "margin": null,
+      "verdict": "spread unknown"
+     }
+    ]
+   }
+  },
+  {
+   "id": "s07",
+   "note": "readings on one side only: spread unknown, with no delta",
+   "a": [
+    {
+     "overall_score": 0.8,
+     "privacy_score": 0.9
+    },
+    {
+     "overall_score": 0.82,
+     "privacy_score": 0.91
+    },
+    {
+     "overall_score": 0.81,
+     "privacy_score": 0.92
+    }
+   ],
+   "b": [
+    {
+     "overall_score": 0.79,
+     "integrity_score": 1.0
+    },
+    {
+     "overall_score": 0.83,
+     "integrity_score": 1.0
+    },
+    {
+     "overall_score": 0.8,
+     "integrity_score": 1.0
+    }
+   ],
+   "python": {
+    "summary_a": {
+     "overall_score": {
+      "n": 3,
+      "mean": 0.81,
+      "sd": 0.01,
+      "min": 0.8,
+      "max": 0.82
+     },
+     "privacy_score": {
+      "n": 3,
+      "mean": 0.91,
+      "sd": 0.01,
+      "min": 0.9,
+      "max": 0.92
+     }
+    },
+    "summary_b": {
+     "integrity_score": {
+      "n": 3,
+      "mean": 1.0,
+      "sd": 0.0,
+      "min": 1.0,
+      "max": 1.0
+     },
+     "overall_score": {
+      "n": 3,
+      "mean": 0.806666666667,
+      "sd": 0.020816659995,
+      "min": 0.79,
+      "max": 0.83
+     }
+    },
+    "rows": [
+     {
+      "reading": "integrity_score",
+      "a": null,
+      "b": 1.0,
+      "delta": null,
+      "margin": null,
+      "verdict": "spread unknown"
+     },
+     {
+      "reading": "overall_score",
+      "a": 0.81,
+      "b": 0.806666666667,
+      "delta": -0.003333333333,
+      "margin": 0.04348296568,
+      "verdict": "within noise"
+     },
+     {
+      "reading": "privacy_score",
+      "a": 0.91,
+      "b": null,
+      "delta": null,
+      "margin": null,
+      "verdict": "spread unknown"
+     }
+    ]
+   }
+  },
+  {
+   "id": "s08",
+   "note": "no variance on either side: a margin of 0, so any delta has moved",
+   "a": [
+    {
+     "integrity_score": 1.0,
+     "metrics_fail": 2
+    },
+    {
+     "integrity_score": 1.0,
+     "metrics_fail": 2
+    },
+    {
+     "integrity_score": 1.0,
+     "metrics_fail": 2
+    }
+   ],
+   "b": [
+    {
+     "integrity_score": 1.0,
+     "metrics_fail": 3
+    },
+    {
+     "integrity_score": 1.0,
+     "metrics_fail": 3
+    },
+    {
+     "integrity_score": 1.0,
+     "metrics_fail": 3
+    }
+   ],
+   "python": {
+    "summary_a": {
+     "integrity_score": {
+      "n": 3,
+      "mean": 1.0,
+      "sd": 0.0,
+      "min": 1.0,
+      "max": 1.0
+     },
+     "metrics_fail": {
+      "n": 3,
+      "mean": 2.0,
+      "sd": 0.0,
+      "min": 2.0,
+      "max": 2.0
+     }
+    },
+    "summary_b": {
+     "integrity_score": {
+      "n": 3,
+      "mean": 1.0,
+      "sd": 0.0,
+      "min": 1.0,
+      "max": 1.0
+     },
+     "metrics_fail": {
+      "n": 3,
+      "mean": 3.0,
+      "sd": 0.0,
+      "min": 3.0,
+      "max": 3.0
+     }
+    },
+    "rows": [
+     {
+      "reading": "integrity_score",
+      "a": 1.0,
+      "b": 1.0,
+      "delta": 0.0,
+      "margin": 0.0,
+      "verdict": "within noise"
+     },
+     {
+      "reading": "metrics_fail",
+      "a": 2.0,
+      "b": 3.0,
+      "delta": 1.0,
+      "margin": 0.0,
+      "verdict": "moved"
+     }
+    ]
+   }
+  },
+  {
+   "id": "s09",
+   "note": "a reading missing on one seed counts the seeds that have it",
+   "a": [
+    {
+     "privacy_score": 0.9
+    },
+    {},
+    {
+     "privacy_score": 0.92
+    },
+    {
+     "privacy_score": 0.91
+    }
+   ],
+   "b": [
+    {
+     "privacy_score": 0.8
+    },
+    {
+     "privacy_score": 0.82
+    },
+    {
+     "privacy_score": 0.81
+    },
+    {
+     "privacy_score": 0.83
+    }
+   ],
+   "python": {
+    "summary_a": {
+     "privacy_score": {
+      "n": 3,
+      "mean": 0.91,
+      "sd": 0.01,
+      "min": 0.9,
+      "max": 0.92
+     }
+    },
+    "summary_b": {
+     "privacy_score": {
+      "n": 4,
+      "mean": 0.815,
+      "sd": 0.012909944487,
+      "min": 0.8,
+      "max": 0.83
+     }
+    },
+    "rows": [
+     {
+      "reading": "privacy_score",
+      "a": 0.91,
+      "b": 0.815,
+      "delta": -0.095,
+      "margin": 0.02231711481,
+      "verdict": "moved"
+     }
+    ]
+   }
+  },
+  {
+   "id": "s10",
+   "note": "a dozen readings: the level is shared out, so each margin is wider than alone",
+   "a": [
+    {
+     "r00": 0.5,
+     "r01": 0.52,
+     "r02": 0.54,
+     "r03": 0.51,
+     "r04": 0.53,
+     "r05": 0.5,
+     "r06": 0.52,
+     "r07": 0.54,
+     "r08": 0.51,
+     "r09": 0.53,
+     "r10": 0.5,
+     "r11": 0.52
+    },
+    {
+     "r00": 0.53,
+     "r01": 0.5,
+     "r02": 0.52,
+     "r03": 0.54,
+     "r04": 0.51,
+     "r05": 0.53,
+     "r06": 0.5,
+     "r07": 0.52,
+     "r08": 0.54,
+     "r09": 0.51,
+     "r10": 0.53,
+     "r11": 0.5
+    },
+    {
+     "r00": 0.51,
+     "r01": 0.53,
+     "r02": 0.5,
+     "r03": 0.52,
+     "r04": 0.54,
+     "r05": 0.51,
+     "r06": 0.53,
+     "r07": 0.5,
+     "r08": 0.52,
+     "r09": 0.54,
+     "r10": 0.51,
+     "r11": 0.53
+    },
+    {
+     "r00": 0.54,
+     "r01": 0.51,
+     "r02": 0.53,
+     "r03": 0.5,
+     "r04": 0.52,
+     "r05": 0.54,
+     "r06": 0.51,
+     "r07": 0.53,
+     "r08": 0.5,
+     "r09": 0.52,
+     "r10": 0.54,
+     "r11": 0.51
+    },
+    {
+     "r00": 0.52,
+     "r01": 0.54,
+     "r02": 0.51,
+     "r03": 0.53,
+     "r04": 0.5,
+     "r05": 0.52,
+     "r06": 0.54,
+     "r07": 0.51,
+     "r08": 0.53,
+     "r09": 0.5,
+     "r10": 0.52,
+     "r11": 0.54
+    }
+   ],
+   "b": [
+    {
+     "r00": 0.5,
+     "r01": 0.5,
+     "r02": 0.5,
+     "r03": 0.53,
+     "r04": 0.5,
+     "r05": 0.5,
+     "r06": 0.5,
+     "r07": 0.5,
+     "r08": 0.5,
+     "r09": 0.5,
+     "r10": 0.5,
+     "r11": 0.5
+    },
+    {
+     "r00": 0.52,
+     "r01": 0.52,
+     "r02": 0.52,
+     "r03": 0.55,
+     "r04": 0.52,
+     "r05": 0.52,
+     "r06": 0.52,
+     "r07": 0.52,
+     "r08": 0.52,
+     "r09": 0.52,
+     "r10": 0.52,
+     "r11": 0.52
+    },
+    {
+     "r00": 0.54,
+     "r01": 0.54,
+     "r02": 0.54,
+     "r03": 0.5700000000000001,
+     "r04": 0.54,
+     "r05": 0.54,
+     "r06": 0.54,
+     "r07": 0.54,
+     "r08": 0.54,
+     "r09": 0.54,
+     "r10": 0.54,
+     "r11": 0.54
+    },
+    {
+     "r00": 0.51,
+     "r01": 0.51,
+     "r02": 0.51,
+     "r03": 0.54,
+     "r04": 0.51,
+     "r05": 0.51,
+     "r06": 0.51,
+     "r07": 0.51,
+     "r08": 0.51,
+     "r09": 0.51,
+     "r10": 0.51,
+     "r11": 0.51
+    },
+    {
+     "r00": 0.53,
+     "r01": 0.53,
+     "r02": 0.53,
+     "r03": 0.56,
+     "r04": 0.53,
+     "r05": 0.53,
+     "r06": 0.53,
+     "r07": 0.53,
+     "r08": 0.53,
+     "r09": 0.53,
+     "r10": 0.53,
+     "r11": 0.53
+    }
+   ],
+   "python": {
+    "summary_a": {
+     "r00": {
+      "n": 5,
+      "mean": 0.52,
+      "sd": 0.015811388301,
+      "min": 0.5,
+      "max": 0.54
+     },
+     "r01": {
+      "n": 5,
+      "mean": 0.52,
+      "sd": 0.015811388301,
+      "min": 0.5,
+      "max": 0.54
+     },
+     "r02": {
+      "n": 5,
+      "mean": 0.52,
+      "sd": 0.015811388301,
+      "min": 0.5,
+      "max": 0.54
+     },
+     "r03": {
+      "n": 5,
+      "mean": 0.52,
+      "sd": 0.015811388301,
+      "min": 0.5,
+      "max": 0.54
+     },
+     "r04": {
+      "n": 5,
+      "mean": 0.52,
+      "sd": 0.015811388301,
+      "min": 0.5,
+      "max": 0.54
+     },
+     "r05": {
+      "n": 5,
+      "mean": 0.52,
+      "sd": 0.015811388301,
+      "min": 0.5,
+      "max": 0.54
+     },
+     "r06": {
+      "n": 5,
+      "mean": 0.52,
+      "sd": 0.015811388301,
+      "min": 0.5,
+      "max": 0.54
+     },
+     "r07": {
+      "n": 5,
+      "mean": 0.52,
+      "sd": 0.015811388301,
+      "min": 0.5,
+      "max": 0.54
+     },
+     "r08": {
+      "n": 5,
+      "mean": 0.52,
+      "sd": 0.015811388301,
+      "min": 0.5,
+      "max": 0.54
+     },
+     "r09": {
+      "n": 5,
+      "mean": 0.52,
+      "sd": 0.015811388301,
+      "min": 0.5,
+      "max": 0.54
+     },
+     "r10": {
+      "n": 5,
+      "mean": 0.52,
+      "sd": 0.015811388301,
+      "min": 0.5,
+      "max": 0.54
+     },
+     "r11": {
+      "n": 5,
+      "mean": 0.52,
+      "sd": 0.015811388301,
+      "min": 0.5,
+      "max": 0.54
+     }
+    },
+    "summary_b": {
+     "r00": {
+      "n": 5,
+      "mean": 0.52,
+      "sd": 0.015811388301,
+      "min": 0.5,
+      "max": 0.54
+     },
+     "r01": {
+      "n": 5,
+      "mean": 0.52,
+      "sd": 0.015811388301,
+      "min": 0.5,
+      "max": 0.54
+     },
+     "r02": {
+      "n": 5,
+      "mean": 0.52,
+      "sd": 0.015811388301,
+      "min": 0.5,
+      "max": 0.54
+     },
+     "r03": {
+      "n": 5,
+      "mean": 0.55,
+      "sd": 0.015811388301,
+      "min": 0.53,
+      "max": 0.5700000000000001
+     },
+     "r04": {
+      "n": 5,
+      "mean": 0.52,
+      "sd": 0.015811388301,
+      "min": 0.5,
+      "max": 0.54
+     },
+     "r05": {
+      "n": 5,
+      "mean": 0.52,
+      "sd": 0.015811388301,
+      "min": 0.5,
+      "max": 0.54
+     },
+     "r06": {
+      "n": 5,
+      "mean": 0.52,
+      "sd": 0.015811388301,
+      "min": 0.5,
+      "max": 0.54
+     },
+     "r07": {
+      "n": 5,
+      "mean": 0.52,
+      "sd": 0.015811388301,
+      "min": 0.5,
+      "max": 0.54
+     },
+     "r08": {
+      "n": 5,
+      "mean": 0.52,
+      "sd": 0.015811388301,
+      "min": 0.5,
+      "max": 0.54
+     },
+     "r09": {
+      "n": 5,
+      "mean": 0.52,
+      "sd": 0.015811388301,
+      "min": 0.5,
+      "max": 0.54
+     },
+     "r10": {
+      "n": 5,
+      "mean": 0.52,
+      "sd": 0.015811388301,
+      "min": 0.5,
+      "max": 0.54
+     },
+     "r11": {
+      "n": 5,
+      "mean": 0.52,
+      "sd": 0.015811388301,
+      "min": 0.5,
+      "max": 0.54
+     }
+    },
+    "rows": [
+     {
+      "reading": "r00",
+      "a": 0.52,
+      "b": 0.52,
+      "delta": 0.0,
+      "margin": 0.03961773391,
+      "verdict": "within noise"
+     },
+     {
+      "reading": "r01",
+      "a": 0.52,
+      "b": 0.52,
+      "delta": 0.0,
+      "margin": 0.03961773391,
+      "verdict": "within noise"
+     },
+     {
+      "reading": "r02",
+      "a": 0.52,
+      "b": 0.52,
+      "delta": 0.0,
+      "margin": 0.03961773391,
+      "verdict": "within noise"
+     },
+     {
+      "reading": "r03",
+      "a": 0.52,
+      "b": 0.55,
+      "delta": 0.03,
+      "margin": 0.03961773391,
+      "verdict": "within noise"
+     },
+     {
+      "reading": "r04",
+      "a": 0.52,
+      "b": 0.52,
+      "delta": 0.0,
+      "margin": 0.03961773391,
+      "verdict": "within noise"
+     },
+     {
+      "reading": "r05",
+      "a": 0.52,
+      "b": 0.52,
+      "delta": 0.0,
+      "margin": 0.03961773391,
+      "verdict": "within noise"
+     },
+     {
+      "reading": "r06",
+      "a": 0.52,
+      "b": 0.52,
+      "delta": 0.0,
+      "margin": 0.03961773391,
+      "verdict": "within noise"
+     },
+     {
+      "reading": "r07",
+      "a": 0.52,
+      "b": 0.52,
+      "delta": 0.0,
+      "margin": 0.03961773391,
+      "verdict": "within noise"
+     },
+     {
+      "reading": "r08",
+      "a": 0.52,
+      "b": 0.52,
+      "delta": 0.0,
+      "margin": 0.03961773391,
+      "verdict": "within noise"
+     },
+     {
+      "reading": "r09",
+      "a": 0.52,
+      "b": 0.52,
+      "delta": 0.0,
+      "margin": 0.03961773391,
+      "verdict": "within noise"
+     },
+     {
+      "reading": "r10",
+      "a": 0.52,
+      "b": 0.52,
+      "delta": 0.0,
+      "margin": 0.03961773391,
+      "verdict": "within noise"
+     },
+     {
+      "reading": "r11",
+      "a": 0.52,
+      "b": 0.52,
+      "delta": 0.0,
+      "margin": 0.03961773391,
+      "verdict": "within noise"
+     }
+    ]
+   }
+  }
+ ]
+}

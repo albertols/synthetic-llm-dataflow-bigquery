@@ -15,8 +15,9 @@
 resolution order, `params_source`, fallbacks and the registry filters.
 
 Design: docs/DESIGN.md §4 Relational generation;
-§7 Validation and the dead-letter queue; §8 Configuration
-(ADR 0043, 0044, 0045).
+§7 Validation and the dead-letter queue; §8 Configuration;
+§11 Evaluation (sdfb-evaluation)
+(ADR 0043, 0044, 0045, 0051).
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ from sdfb_evaluation.context.gcp import DataflowJobs, JobNotFoundError
 from sdfb_evaluation.context.launch import (
     LaunchContext,
     RunRecord,
+    column_routes,
     job_record,
     resolve_launch,
 )
@@ -98,6 +100,38 @@ def _resolve(session, bq, **kwargs):
 # --------------------------------------------------------------------------
 # typed filters
 # --------------------------------------------------------------------------
+def test_a_tables_column_routes_are_read_from_the_record():
+  """ADR 0051: `derived.generation_plan` holds, per landing table, how the
+  generation said it would produce each column; a snapshot without it, or
+  one that names other tables, has nothing to say."""
+  snapshot = {
+      "derived": {
+          "generation_plan": {
+              "p.land.shops": {
+                  "street": "freetext_llm_pool",
+                  "status": "categorical"
+              }
+          }
+      }
+  }
+  assert column_routes(snapshot, "p.land.shops") == {
+      "street": "freetext_llm_pool",
+      "status": "categorical"
+  }
+  # The legacy `project:dataset.table` spelling names the same table.
+  assert column_routes(snapshot,
+                       "p:land.shops")["street"] == ("freetext_llm_pool")
+  assert not column_routes(snapshot, "p.land.other")
+  for silent in (None, {}, {
+      "derived": {}
+  }, {
+      "derived": {
+          "generation_plan": 3
+      }
+  }):
+    assert not column_routes(silent, "p.land.shops")
+
+
 def test_typed_filters_mapping(fixture_data):
   ctx = LaunchContext.from_sources(
       job=None,

@@ -19,6 +19,7 @@ import type {
   RelationshipModel,
   RunFilterParsed,
   SourceStats,
+  Sweep,
   TrendPoint,
   TrendQueryParsed,
   ValidationRun,
@@ -97,6 +98,8 @@ export interface DataProvider {
   evaluationRecord(id: string, ctx?: QueryContext): Promise<GenerationRecord | null>;
   metricTrend(q: TrendQueryParsed, ctx?: QueryContext): Promise<TrendPoint[]>;
   compare(ids: string[], ctx?: QueryContext): Promise<Comparison>;
+  /** Seed sweeps: registry rows that differ only in their seed, grouped (shared.ts `buildSweeps`). */
+  sweeps(ctx?: QueryContext): Promise<Sweep[]>;
   runs(q: RunFilterParsed, ctx?: QueryContext): Promise<ValidationRun[]>;
   dlqSummary(runIds: string[], ctx?: QueryContext): Promise<DlqSummary[]>;
   /** null when no stats exist for the table. */

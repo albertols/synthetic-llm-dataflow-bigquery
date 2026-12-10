@@ -14,7 +14,11 @@
 """The evaluation plan (`sdfb_evaluation.context.plan` / `.budget`): column
 kinds and routing, the one-scan planning SQL, census budgets, pairs, the
 encoding digest, `build_plan` over an invented thelook launch, and the
-registry seed checked against the frozen schema file."""
+registry seed checked against the frozen schema file.
+
+Design: docs/DESIGN.md §11 Evaluation (sdfb-evaluation)
+(ADR 0051).
+"""
 
 from __future__ import annotations
 
@@ -468,6 +472,55 @@ def test_string_routing():
       "mid": ColumnKind.CATEGORICAL,
       "mid_long": ColumnKind.TEXT,
       "all_null": ColumnKind.CATEGORICAL,
+      "keyed": ColumnKind.IDENTIFIER,
+  }
+
+
+def test_a_column_the_generation_asked_a_model_for_is_text():
+  """ADR 0051: the cardinality rule reads a source column of up to 1,000
+  values as a closed list. Where the generation recorded that it asked a
+  model for the column, it is text: its landed values are not drawn from
+  that list. Every other route, and a key, is read as before."""
+  names = ("pooled_low", "pooled_mid", "sampled", "keyed")
+  cols = kinds_from_schema([{
+      "name": n,
+      "type": "STRING"
+  } for n in names],
+                           keys={"keyed"})
+  n = 10_000
+  stats = {
+      "rows": n,
+      "columns": {
+          "pooled_low": _string_stats(60, n, 6.0),
+          "pooled_mid": _string_stats(3_000, n, 8.0),
+          "sampled": _string_stats(60, n, 6.0),
+          "keyed": _string_stats(60, n, 6.0),
+      }
+  }
+  routes = {
+      "pooled_low": "freetext_llm_pool",
+      "pooled_mid": "freetext_llm_pool",
+      "sampled": "categorical",
+      "keyed": "freetext_llm_pool",
+  }
+
+  def kinds(**kwargs):
+    return {
+        c.name: c.kind
+        for c in apply_planning(cols, stats, stats, budget=BIG, **kwargs)
+    }
+
+  assert kinds(routes=routes) == {
+      "pooled_low": ColumnKind.TEXT,
+      "pooled_mid": ColumnKind.TEXT,
+      "sampled": ColumnKind.CATEGORICAL,
+      "keyed": ColumnKind.IDENTIFIER,
+  }
+  # A launch that recorded no plan is read from the statistics alone.
+  assert kinds() == kinds(routes={}) == {
+      "pooled_low": ColumnKind.CATEGORICAL,
+      "pooled_mid": ColumnKind.CATEGORICAL,
+      "sampled": ColumnKind.CATEGORICAL,
       "keyed": ColumnKind.IDENTIFIER,
   }
 

@@ -384,9 +384,12 @@ def _side_plan(side: Side, child: TablePlan, parent: TablePlan, edge: Edge,
                max_keys: int) -> SidePlan:
   """One side of an edge whose parent is planned (module docstring)."""
   source = side is Side.SOURCE
-  child_rate = _rate(
+  # Between two tables of a closed sample the files hold the whole relation
+  # of the parent rows kept: their rates do not bias orphans or fan-out.
+  closed = child.closed_sample and parent.closed_sample
+  child_rate = 1.0 if closed else _rate(
       child.sample_rate_source if source else child.sample_rate_synthetic)
-  parent_rate = _rate(
+  parent_rate = 1.0 if closed else _rate(
       parent.sample_rate_source if source else parent.sample_rate_synthetic)
   rows = parent.rows_source if source else parent.rows_synthetic
   read: float | None = None

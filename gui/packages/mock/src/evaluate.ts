@@ -117,7 +117,7 @@ export interface TableResult {
   columnDistances: number[];
 }
 
-interface Reading {
+export interface Reading {
   column?: ColumnDef;
   column2?: string;
   edge?: string;
@@ -195,7 +195,15 @@ export class TableEvaluator {
   constructor(readonly ctx: TableContext) {}
 
   metric(id: MetricId, reading: Reading): EvaluationMetricsRow {
-    const catalogue: CatalogueMetric = catalogueById[id];
+    return this.metricOf(catalogueById[id], reading);
+  }
+
+  /**
+   * A metric row scored by an explicit catalogue entry: one this build's catalogue does not hold yet (the rule
+   * metrics of catalogue 1.1.0, rules.ts) is scored exactly as `metric` scores a known one.
+   */
+  metricOf(catalogue: CatalogueMetric, reading: Reading): EvaluationMetricsRow {
+    const id = catalogue.id;
     // Staged (storyline): this metric arrives without its noise input, as from a producer that
     // did not record it — the scorer keeps a WARN/FAIL and says the check was unavailable.
     const gap = this.ctx.spec.staged?.withoutNoiseInput === id && !catalogue.uses_ci_bound;

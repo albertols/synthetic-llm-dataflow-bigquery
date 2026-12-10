@@ -1,4 +1,7 @@
-/** `GET /api/evaluations` (the filtered list) and `GET /api/facets` (filter options and headline counts). */
+/**
+ * `GET /api/evaluations` (the filtered list), `GET /api/facets` (filter options and headline counts) and
+ * `GET /api/sweeps` (runs that differ only in their seed, grouped: shared.ts `buildSweeps`).
+ */
 import { evaluationFilterSchema } from "@synthetic-platform/contracts";
 import type { FastifyPluginAsync } from "fastify";
 
@@ -12,6 +15,12 @@ export const evaluationsRoutes: FastifyPluginAsync<RouteOptions> = (app, { provi
     const page = await provider.listEvaluations(q, ctx);
     stamp(reply, provider, ctx);
     return page;
+  });
+  app.get("/api/sweeps", async (_request, reply) => {
+    const ctx = newContext();
+    const sweeps = await provider.sweeps(ctx);
+    stamp(reply, provider, ctx);
+    return { sweeps };
   });
   app.get("/api/facets", async (_request, reply) => {
     const ctx = newContext();

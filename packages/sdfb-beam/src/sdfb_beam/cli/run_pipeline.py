@@ -36,9 +36,9 @@ REFs:
 
 Design: docs/DESIGN.md §2 Engines; §3 Serving; §4 Relational generation;
 §5 Fidelity; §6 Throughput; §7 Validation and the dead-letter queue;
-§8 Configuration
+§8 Configuration; §11 Evaluation (sdfb-evaluation)
 (ADR 0019, 0022, 0023, 0024, 0027, 0028, 0029, 0030, 0031, 0032, 0034, 0035,
-0036, 0037, 0038, 0039, 0043, 0044, 0045, 0046, 0047, 0050).
+0036, 0037, 0038, 0039, 0043, 0044, 0045, 0046, 0047, 0050, 0051).
 """
 
 # Heavy or optional dependencies are imported lazily, where they are used.
@@ -119,8 +119,9 @@ from sdfb_core.contracts.row_projection import (
     projection_banner,
     projection_warnings,
 )
+from sdfb_core.engines import get_engine
 from sdfb_core.engines.b1_rag.profile import profile_columns
-from sdfb_core.engines.base import escalating_temperatures
+from sdfb_core.engines.base import GenerationContext, escalating_temperatures
 from sdfb_core.engines.candidate_keys import (
     CANDIDATE_KEY_TOLERANCE,
     CandidateKeyEncoder,
@@ -218,6 +219,7 @@ from sdfb_beam.pipeline import (
     TableSpec,
     build_pipeline,
     build_relational_pipeline,
+    generation_context,
 )
 from sdfb_beam.pools.store import BigQueryFreeTextPoolStore
 from sdfb_beam.rag.store import BigQueryChunkStore
@@ -1091,17 +1093,53 @@ def beam_block(options: PipelineOptions, runner: str) -> dict[str, Any]:
   }
 
 
-def finish_record(base: RecordBase,
-                  options: PipelineOptions,
-                  *,
-                  runner: str,
-                  batch: Mapping[str, Any] | None = None) -> LaunchRecord:
+def launch_plans(specs: Sequence[TableSpec]) -> dict[str, dict[str, str]]:
+  """Landing table → how its engine will generate each column (ADR 0051).
+
+    Asked of a throwaway engine instance with the context the job's workers
+    will be set up with: profiling the reference sample, no model, no store.
+    It is what tells the evaluator and the GUI which columns a model wrote,
+    so it goes into the record. An engine that does not say, or a plan that
+    cannot be built, leaves the table out and never costs the launch."""
+  plans: dict[str, dict[str, str]] = {}
+  for spec in specs:
+    try:
+      engine = get_engine(spec.config.engine_name)()
+      plan = engine.plan_columns(
+          generation_context(spec.config, spec.reference_rows))
+    except Exception as exc:  # pylint: disable=broad-exception-caught
+      log_milestone(
+          "generation_plan_unrecorded",
+          level=logging.WARNING,
+          table=spec.config.landing_table,
+          error=f"{type(exc).__name__}: {exc}",
+      )
+      continue
+    if plan:
+      plans[spec.config.landing_table] = plan
+  return plans
+
+
+def finish_record(
+    base: RecordBase,
+    options: PipelineOptions,
+    *,
+    runner: str,
+    batch: Mapping[str, Any] | None = None,
+    plans: Mapping[str, Mapping[str, str]] | None = None) -> LaunchRecord:
   """One Dataflow job's record, built just before its graph: `launched_at`
-    is now, `job_name` the one the job runs under (Ruling 2, 3)."""
+    is now, `job_name` the one the job runs under (Ruling 2, 3). `plans` are
+    the job's tables' column plans (`launch_plans`), recorded as
+    `derived.generation_plan` when any engine gave one."""
   beam_ = beam_block(options, runner)
+  derived = dict(base.derived)
+  if plans:
+    derived["generation_plan"] = {
+        table: dict(plan) for table, plan in sorted(plans.items())
+    }
   snapshot = build_snapshot(
       base.resolution,
-      derived=base.derived,
+      derived=derived,
       thresholds=base.thresholds,
       relationships=base.relationships,
       beam=beam_,
@@ -3373,6 +3411,27 @@ class SourceStats:
   source_distinct: dict[str, int]
 
 
+def stats_plan(args, table_schema, reference_rows, relations,
+               config) -> dict[str, str]:
+  """The engine's column plan for the source-stats rows (ADR 0051): the
+    same hook `launch_plans` asks, from what is known when the statistics
+    are computed (the foreign keys of the declared model, the launch's
+    switches). Empty when the engine does not say or cannot be asked."""
+  try:
+    return get_engine(args.engine)().plan_columns(
+        GenerationContext(
+            table_schema=table_schema,
+            reference_rows=reference_rows,
+            generator_config=config,
+            freetext_expansion=args.freetext_expansion,
+            prompt_constraints=args.prompt_constraints == "on",
+            fk_edges=[{
+                "cols": list(edge.cols)
+            } for edge in (relations.fk if relations else ())]))
+  except Exception:  # pylint: disable=broad-exception-caught
+    return {}
+
+
 def compute_source_stats(args, table_schema, reference_rows,
                          relations) -> SourceStats | None:
   """The stats `_emit_source_stats` writes, computed and not written: a
@@ -3381,7 +3440,12 @@ def compute_source_stats(args, table_schema, reference_rows,
     return None
   config = config_of(args)
   stats = profile_source_table(
-      table_schema, reference_rows, relations=relations, config=config)
+      table_schema,
+      reference_rows,
+      relations=relations,
+      config=config,
+      generation_plan=stats_plan(args, table_schema, reference_rows, relations,
+                                 config))
   source_distinct: dict[str, int] = {}
   if args.source_stats == "exact":
     from sdfb_beam.io.exact_stats import compute_exact_stats
@@ -4519,7 +4583,8 @@ def _run_one_table(
                                 record_base,
                                 options,
                                 runner=runner,
-                                batch=getattr(args, "_record_batch", None)))
+                                batch=getattr(args, "_record_batch", None),
+                                plans=launch_plans([spec])))
 
   with beam.Pipeline(options=options) as p:
     result = build_pipeline(
@@ -4898,7 +4963,8 @@ def _run_relational_job(
         record_base,
         options,
         runner=runner,
-        batch=getattr(args, "_record_batch", None))
+        batch=getattr(args, "_record_batch", None),
+        plans=launch_plans(specs))
     specs = attach_record(specs, record)
   # A skipped table's row carries the record its batch's rows carry.
   skipped_kwargs: dict[str, Any] = ({

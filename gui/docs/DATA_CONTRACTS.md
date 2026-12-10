@@ -43,6 +43,7 @@ exporters in `scripts/gui/` write the JSON that `gen.mjs` then types.
 | `sdfb_core.rag` (`HashingEmbedder`, `serialize_row`, retrieval)                                                                         | `export_golden_fixtures.py` | `generated/golden/{hashing_embedder,great_serialize,retrieval}.json` | test fixtures, imported as JSON by the golden tests                                                                                     |
 | `sdfb_evaluation.scoring`, over the cases in `export_scoring_golden.py`                                                                 | `export_golden_fixtures.py` | `generated/golden/scoring.json`                                      | test fixtures ([scoring parity](ARCHITECTURE.md#scoring-parity-python--typescript))                                                     |
 | `sdfb_evaluation.report.render.compare`, over the pairs in `export_compare_golden.py`                                                   | `export_golden_fixtures.py` | `generated/golden/compare.json`                                      | test fixtures ([compare parity](ARCHITECTURE.md#compare-parity-python--typescript))                                                     |
+| `scripts/local/sweeps.py` (`summarise`, `margin`, `compare`, `critical`), over the cases in `export_sweep_golden.py`                    | `export_golden_fixtures.py` | `generated/golden/sweeps.json`                                       | test fixtures (`packages/stats/src/sweeps.golden.test.ts`)                                                                              |
 | every input above                                                                                                                       | `gen.mjs`                   | `generated/manifest.json`                                            | the sha256 of each input, so a hand edit of an exported file is drift too                                                               |
 
 The API contract (`src/api.ts`), the payload parsers (`src/payloads.ts`) and
@@ -62,7 +63,7 @@ be followed there by hand.
 | Core concepts (`src/concepts/core.ts`)                        | G0a   | **done** — noise floor, baseline, score, status, family, data source, the seven levels                   |
 | Tab concepts (`src/concepts/<tab>.ts`)                        | G1–G4 | one file per tab                                                                                         |
 | Generated zod from BigQuery JSON schemas                      | G0b   | **done** — `generated/schemas.ts`: 10 tables, `vocabularies`, `bqTables` field metadata, `bqViews`       |
-| Catalogue → typed catalogue + `metric:<id>` concepts          | G0b   | **done** — `generated/catalogue.ts` (79 metrics); `src/concepts/catalogue.ts` hands them to the registry |
+| Catalogue → typed catalogue + `metric:<id>` concepts          | G0b   | **done** — `generated/catalogue.ts` (81 metrics); `src/concepts/catalogue.ts` hands them to the registry |
 | `knobs.json` (values from code, `source: path:line`)          | G0b   | **done** — `scripts/gui/export_knobs.py`; typed as `generated/knobs.ts`                                  |
 | `relationships.json` (the committed sample models)            | G0b   | **done** — `export_knobs.py`; typed as `generated/relationships.ts`; `parseEdge` in `src/relational.ts`  |
 | `dlq_rules.json` (rule → error_type, step, stage, severity)   | G0b   | **done** — `export_knobs.py`; typed as `generated/dlqRules.ts` (`dlqRuleById`)                           |
@@ -161,6 +162,7 @@ What it shows today:
 | `retrieval.json`        | `retrieve_centroid_top_k` (pure index), `retrieve_kcenter_k`               | `centroidTopK`, `kcenter`, `kcenterRotate`, `selectSeedExamples`           | the picks, exactly (duplicates and a collapsed matrix)           |
 | `scoring.json`          | `sdfb_evaluation.scoring` (`to_metric_row`, roll-ups, headline counts)     | `scoreRow`, `scoreValue`, `statusFor`, `aggregateScores`, `headlineCounts` | status, score and detail notes exactly; scores to 1e-12 relative |
 | `compare.json`          | `sdfb_evaluation.report.render.compare` (`_delta`, `_noise`, `_direction`) | `diffMetric`, `noiseOf` (apps/web `lib/compare.ts`)                        | the verdict of every pair, and what its delta was judged against |
+| `sweeps.json`           | `scripts/local/sweeps.py` (`summarise`, `margin`, `compare`, `critical`)   | `summarise`, `margin`, `compareSweeps`, `tCritical` (`sweeps.ts`)          | n, min, max and verdicts exactly; means 1e-12; margins 1e-9      |
 
 `compare.json` holds pairs of metric rows with the verdict `sdfb-eval compare`
 (`sdfb_evaluation.report.render.compare`) gives each; the compare view's
@@ -382,6 +384,59 @@ block, nothing is trusted: a `beam` that is not an object, or a region that is
 not a non-empty string, is no region, and with no region the job id is shown
 as text, never as a console URL without its location.
 
+## The engine's route (ADR 0051)
+
+A launch records, per landing table, how its engine produced each column:
+the snapshot's `derived.generation_plan` (`{"<project.dataset.table>":
+{"<column>": "<route>"}}`). `src/routes.ts` (zod-free) reads it tolerantly
+(`parseGenerationPlan`, `columnRoutes`, the Python `column_routes`, `:` and `.`
+one landing table) and names the two disagreements with the evaluator's kind
+that change the scores (`routeDisagreement`: `pool_scored_categorical`,
+`text_not_from_pool`). The run view reads the registry row's
+`generation_params` when it is the snapshot, else the record route's
+`generation_plan`, which `buildGenerationRecord` unions over every row's
+snapshot (one per batch job). A launch with no plan has none: only the kind
+is shown. A column routed to `freetext_llm_pool` looks its pool up through
+`/api/rag/pools` by the table's `reference_digest`, the snapshot's
+`derived.cache_keys.freetext_pools` (else the launch's `model_uri`) and the
+column (`features/evaluation/lib/pools.ts`).
+
+## Seed sweeps
+
+`GET /api/sweeps` → `{ sweeps: Sweep[] }` (`sweepSchema`, `src/api.ts`),
+grouped by `buildSweeps` (`apps/server/src/providers/shared.ts`) from the rows
+of `evaluations.sweepCandidates`, the same in mock mode: runs whose engine,
+generator version, sorted table names, rows requested and sha256 of
+`generation_params` without the seed agree. For a snapshot that is its
+`values` without `generation.seed` (its other blocks name the Dataflow job,
+which differs per launch); for flat parameters, all of them but `seed`. A
+`derived` seed, or no parameters, stays single; one run per seed (the
+newest evaluation of it); two seeds or more. `generator_config_digest`
+includes the seed, so every run keeps its own. The views read the registry's
+headline columns of each run (`SWEEP_READINGS`) and compare two sweeps with
+`compareSweeps` (`packages/stats`, pinned to `scripts/local/sweeps.py` by
+`golden/sweeps.json`).
+
+## Rules within a row (ADR 0051 D3)
+
+`pair.rule_violation_rate` (one row per rule the source sample obeys:
+`column_name` / `column_name_2` its first two columns, `value` the share of
+landed rows it applies to that break it, `baseline_value` the source's own
+share, a Wilson CI, `detail` `{rule, rule_detail, columns, rule_id, support,
+chance, broken, source_rows, synthetic_rows}`) and `table.rule_violation_max`
+(`detail` `{rules, rules_counted, rules_broken, rule, rule_id, columns}`), as
+`beam/privacy.py::_rule_rows` writes them under catalogue 1.1.0 (81 metrics).
+Two rules can share their first two columns, so a rule row is keyed by its
+`detail.rule_id`: the compare route's `metricKey` appends it (as
+`sdfb-eval compare` does) and the run view's `RulesPanel` lists one line per
+rule id (`features/evaluation/lib/rules.ts`, which reads no catalogue). A
+table whose source obeys no rule has neither metric; a failed sample gives
+`table.rule_violation_max` alone, not evaluated with its reason; a rule that
+applies to no landed row is a not-evaluated pair row. In the mock
+(`rules.ts`) every evaluation under 1.1.0 (from `eval-0011`) discovers the
+`ordered` rules of `orders` (created ≤ shipped ≤ delivered) on its source
+sample and counts them on the generated rows.
+
 ## Key checks with nothing to check
 
 `src/applicability.ts` holds the evaluator's two reasons, verbatim
@@ -543,7 +598,7 @@ Fetched rows are cached in memory (LRU) and never persisted.
   `expired` (`eval-0007`, users) and `contaminated` (`eval-0030`,
   order_items) come with warnings (SUCCEEDED_WITH_WARNINGS). b2 runs keep
   joint structure (pair metrics pass more often) but interpolate through 11
-  deciles. The catalogue moves 0.9.0 → 1.0.0 at `eval-0011` and the
+  deciles. The catalogue moves 0.9.0 → 1.1.0 (this build's, with the rules within a row) at `eval-0011` and the
   evaluator 0.1.0 → 0.2.0 at `eval-0021` (which changes
   `encoding_plan_digest`), so comparisons across either are flagged not
   comparable, with the reason.
@@ -575,7 +630,7 @@ Fetched rows are cached in memory (LRU) and never persisted.
   `source_table` and five `num_rows` overrides — generated as 112 tables in 12
   batch jobs (`<base>-bNN-MM-<table>`, one snapshot per job with its `batch`
   block), evaluated once by the chained evaluation whose registry row lists
-  the twelve `generation_job_ids`; so the mock holds 43 evaluations. As a
+  the twelve `generation_job_ids`; with the sweeps launches below the mock holds 60 evaluations. As a
   `--run_id` evaluation writes it, that row has no generation job name,
   region or window and every table's scope is `manual`; each snapshot's
   `beam` block carries the region (`europe-west3`), which the batch-job links
@@ -592,6 +647,19 @@ Fetched rows are cached in memory (LRU) and never persisted.
   its disabled tables. `mock.forest.test.ts` holds the shape, and the forest
   test of `e2e/evaluation.spec.ts` reads it through the views
   (`forest-view.test.tsx` uses its own fixture, `forestDetail`).
+- **The sweeps launches** (`sweeps.ts`, `eval-0044` … `eval-0060`): single
+  tables at 1,000,000 rows, each record-backed (the registry row's
+  `generation_params` is the snapshot, `params_source = validation_runs`):
+  `b1_rag` seeds 1–5 on master and on a branch whose pools copy the reference
+  (two sweeps that differ on privacy), `b2_library` seeds 1–3, one run each of
+  `b3_diffusion` and `b4_great` (engines of other branches: `Engine` is any
+  string), `eval-0059` whose evaluator (0.1.0) scored the model-written
+  `city` and `first_name` as categorical (`scoredAs`: the disagreement flag,
+  adherence failing), and `eval-0060`, `orders` alone (the rules within a
+  row, with no other table around). Dated before `eval-0039`, so the storyline's
+  latest stays what it was. The storyline's launches from `eval-0021` record
+  their `generation_plan` (`record.ts`, `mockRoute`); `freetext_expansion:
+all` (`eval-0028`) routes free text to `shape_expansion`.
 - **Computation** (`evaluate.ts`): profiles are counts drawn at the stated n
   from the generated rows' distributions; every metric is a `packages/stats`
   function of those profiles (KS bracket, PIT-W1, TVD, JSD, PSI, rate-ratio

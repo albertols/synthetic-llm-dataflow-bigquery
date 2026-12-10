@@ -543,10 +543,10 @@ and an entry in the ledger, `runs/local_history/<RUN>/` (below).
 | Dependence between columns | of the column pairs that depend on each other in the source, how many the landed rows lost, and how many it invented | lost and invented near 0 |
 | the readings of a table | `table.corr_max_delta`, `table.detection_auc`, `row.null_pattern_tvd`, the copying tests, each with the evaluator's baseline | `pass`, close to the baseline |
 | Partitions | how the rows spread over the days of the partition column, both sides | share distance near 0, the largest partition as large as the source's |
-| Rules | within-row rules the source obeys (an ordered pair, columns NULL together, a value that fixes another, a calendar part of a timestamp), and the share of landed rows that break each | 0, or the source's own exception rate |
+| Rules | within-row rules the source obeys (an ordered pair, columns NULL together, a value that fixes another, a calendar part of a timestamp), and the share of landed rows that break each: the evaluator's `pair.rule_violation_rate` rows | 0, or the source's own exception rate (the row's baseline) |
 | Column metrics | the `column.*` and `field.*` metrics that fail, with their columns | none |
 
-The partition and rule blocks are the loop's own (`scripts/local/row_checks.py`): counts the evaluator's catalogue does not hold. A rule is listed only when columns paired at random would not obey it too.
+The partition block is the loop's own (`scripts/local/row_checks.py`): a count the evaluator's catalogue does not hold. The rules are the evaluator's ([ADR 0051](adr/0051-column-routes-on-record.md) D3), so a Dataflow run's evaluation has them too: discovered on a simple random sample of at most `--detection_sample_rows` source rows (50,000 by default; every row of a smaller table), counted on as many landed rows, over the content columns (no key column). A rule is listed only when columns paired at random would not obey it too; the scoreboard's lines and reading names are the ones the loop's own count had, so sweeps kept from before compare line by line. `table.rule_violation_max` is the worst rule, graded (warn at 0.02, fail at 0.05).
 
 **Long series of runs.** The emulator keeps every query result (§10). The loop reads the source side of an export once per table content and keeps it in `runs/local_loop/_sources/`; `--fresh` resets the stack and reseeds the source before the launch, which costs a few seconds and is the way to run a dozen in a row. A run prints the emulator's own note when results have piled up.
 
@@ -646,7 +646,7 @@ The evaluator's offline mode holds both sides in memory, and the emulator keeps 
 - each side goes to the evaluator as a uniform sample of that many rows. The source's is the first rows in the launch's own row-hash order, so the reference sample and its holdout are still its first rows; the evaluation says it was sampled, with the tables' true counts and the rate;
 - the partition spread is counted over both whole tables by SQL, and printed beside the sample's readings.
 
-A relational launch is never sampled: rows sampled table by table would lose the parents their children point at. Its tables go to the evaluator whole, so its size is bounded by the evaluator's memory and not by the emulator.
+A relational launch is never sampled table by table: the rows would lose the parents their children point at. Its tables go to the evaluator whole, so its size is bounded by the evaluator's memory, unless `--eval_roots N` asks for a **closed sample**: `N` rows of each root table a side (the first in the launch's own ranking) and every row that hangs from them. Orphans and fan-out read as on the whole tables. What a closed sample cannot give is the reference panel of a child table (its kept rows are not the launch's sample of that table), so the tests that compare the reference sample with held-out rows are left out for child tables, and for a root that kept fewer rows than twice `--reference_rows`; the evaluation says so. A table with two parents in the launch is refused.
 
 ```bash
 uv run python scripts/local/loop.py run --table trips --source_dataset nyc_taxi --fresh \
@@ -654,13 +654,25 @@ uv run python scripts/local/loop.py run --table trips --source_dataset nyc_taxi 
 uv run python scripts/local/loop.py run --table order_items --source_dataset thelook_ecommerce \
     --relationships config/relationships/gcp_public_fk_example.yaml --fresh \
     --users 20000 --num_rows 20000 -- --client_type=fake              # the public tables at 20,000 users
+uv run python scripts/local/loop.py run --table transactions --source_dataset payments \
+    --relationships scripts/local/relationships/open_payments.yaml --fresh --keep_pools \
+    --source_rows 0 --num_rows 2300 --eval_roots 300                  # every card seeded, about a million payments, 300 cards a side evaluated
 ```
 
 | Flag | With `--fresh`, on | Does |
 |---|---|---|
 | `--source_rows N` | a skew scenario (`nyc_taxi`) | rebuilds the scenario at `N` rows, up to every trip in the two public files |
 | `--users N` | the public tables (`thelook_ecommerce`) | reloads the referentially closed subset at `N` users; 0 is every row |
+| `--source_rows N` | an open dataset | seeds `N` rows of its root table and what hangs from them; 0 is every row |
 | `--eval_rows N` | any single table | the evaluation sample per side (0: always whole) |
+| `--eval_roots N` | a relational launch | a closed sample of `N` root rows a side (0: whole) |
+| `--keep_pools` | any table | saves the free-text pools before the reset and puts them back after it |
+
+**Pools across a reset.** A reset empties the pool store, so the next launch asks the model for every pool again. `--keep_pools` (or `scripts/local/pools.py save | restore | list`) keeps them under `runs/local_loop/_pools/` and loads back the ones the fresh store lacks. A pool is found only under its own key (reference digest, model, column, target, settings), so a launch whose source or settings differ builds its own. The scoreboard says how many were put back: such a launch is not a cold one.
+
+**Text a model wrote, at scale.** A pool is a fixed number of values whatever the rows asked for, and the evaluator reads a sample. So for each column the launch's record routes to the model, the scoreboard counts both whole tables by SQL: the distinct values in the source and landed, the landed rows that share a value on average, and the share of the most frequent one. The launch's pools go to the evaluator with the rows (`freetext_pools` in the fixture), so `field.pool_memorization_lift` is evaluated locally as on BigQuery.
+
+**One measurement at a time.** `loop.py` and `run_local.py` take a machine-wide lock (`~/.cache/sdfb-local/run.lock`, `scripts/local/runlock.py`) for as long as they use the stack. A second run, from this checkout or from another git worktree, waits and says for whom; the steps a run starts itself do not wait for it.
 
 Each run's scoreboard and ledger entry record the seconds of every step, the emulator's peak memory and the peak memory of the pipeline's and the evaluator's processes. What the emulators carry, rung by rung, and why a million rows needed loads in parts, is in [the scale write-up](designs/2026-12-03-local-loop-at-scale.md); the headline numbers are in §12.
 

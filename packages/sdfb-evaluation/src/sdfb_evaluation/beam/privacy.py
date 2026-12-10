@@ -14,9 +14,11 @@
 """Nearest-neighbour privacy and detection over deterministic samples:
 `row.dcr_train_holdout_share`, `row.dcr_p5_ratio`, `row.nndr_p5_ratio`,
 `row.density`, `row.coverage`, `table.detection_auc` and
-`table.pmse_ratio`, their profiles and their row flags. The maths is
-`stats.privacy` and `stats.detection`; this module samples, fans the
-Gower search out and assembles the rows.
+`table.pmse_ratio`, their profiles and their row flags; and, on the same
+detection samples, the rules the source obeys within a row
+(`pair.rule_violation_rate`, `table.rule_violation_max`). The maths is
+`stats.privacy`, `stats.detection` and `stats.rules`; this module
+samples, fans the Gower search out and assembles the rows.
 
     EncodedBatch (every table, every side) ─ Partition(table) ─► per table:
       SamplePartsFn   priority = SplitMix64(row_hash, salt); rows under the
@@ -26,10 +28,15 @@ Gower search out and assembles the rows.
         │                                    detection sample rows), with
         │                                    every key's exact multiplicity
         ├─► RowSample per side (simple random rows, ≤ detection_sample_rows)
-        │     ─► ToDict ─► DetectionFn ◄── PanelInputs (AsSingleton)
-        │     ONE element, so one worker: featurize ─► c2st_auc (DeLong)
-        │     ─► pmse_ratio ─► table.detection_auc, table.pmse_ratio,
-        │     roc_curve, detectable flags
+        │     ─► ToDict ─┬► DetectionFn ◄── PanelInputs (AsSingleton)
+        │                │  ONE element, so one worker: featurize ─►
+        │                │  c2st_auc (DeLong) ─► pmse_ratio ─►
+        │                │  table.detection_auc, table.pmse_ratio,
+        │                │  roc_curve, detectable flags
+        │                └► RulesFn   the same element: rules discovered
+        │                   on the source view, counted on the synthetic
+        │                   view ─► pair.rule_violation_rate,
+        │                   table.rule_violation_max
         ├─► density RowSample (synthetic; systematic PPS, min(|R|, n_syn)
         │     rows) ──────────────────────────────────────────────┐ AsDict
         └─► nn_records (synthetic: priority order, weight = multiplicity,
@@ -197,6 +204,25 @@ Flags carry keys only, never an attribute value (D6, R64/R68):
 (the membership convention; NULL for a table with neither). At most
 `row_flags_top_k` of each.
 
+Rules within a row (ADR 0051 D3) read the two detection views as they
+arrive, before detection thins them to equal n: `stats.rules.discover`
+over the SOURCE view (a simple random sample of min(source rows read,
+`detection_sample_rows`) rows, 50,000 by default, every row of a smaller
+table), `stats.rules.violations` over the SYNTHETIC view (the same size
+rule) and, for the row's baseline, over the source view itself. A rule
+reads the table's content columns of a scalar type (every column but its
+primary-key, identity and foreign-key columns, which the membership pass
+leaves out of a row's content too; FK columns are not in the sample at
+all). One `pair.rule_violation_rate` row per rule: the rule's first two
+columns in `column` / `column_2`, its kind, part, every column and its
+`label` (`rule_id`, unique within the table: two rules can share their
+first two columns) in `detail`; then one `table.rule_violation_max` row,
+the worst counted rule. A table whose source obeys no rule writes neither;
+a source view that is empty, or a sampling failure, writes only
+`table.rule_violation_max`, not_evaluated with the reason (whether the
+source obeys a rule is unknown). These rows are not `OWNED_METRIC_IDS`:
+a table that failed on the driver has no rule to list.
+
 Sampled mode (Ruling R72). Every metric here is a sample estimate
 (`method = sample`; `sample_rate` = the share of the synthetic table the
 metric saw, the sampled-mode read rate included). None needs every row
@@ -222,8 +248,8 @@ for systematic PPS sampling.
 
 Design: docs/designs/2026-07-07-evaluation-framework-design.md
 
-Design: docs/DESIGN.md §5 Fidelity
-(ADR 0026).
+Design: docs/DESIGN.md §5 Fidelity; §11 Evaluation (sdfb-evaluation)
+(ADR 0026, 0051).
 """
 
 from __future__ import annotations
@@ -252,6 +278,7 @@ from sdfb_evaluation.beam.membership import (
 from sdfb_evaluation.canonical import NULL_CODE, hash64, hashed_label
 from sdfb_evaluation.catalogue import load_catalogue
 from sdfb_evaluation.sampling.reservoir import BottomK
+from sdfb_evaluation.stats import rules
 from sdfb_evaluation.stats.detection import (
     DetectionColumn,
     c2st_auc,
@@ -268,6 +295,7 @@ from sdfb_evaluation.stats.privacy import (
     nndr,
     summarize_nn,
 )
+from sdfb_evaluation.stats.noise import wilson_interval
 from sdfb_evaluation.stats.shapes import shape_of
 from sdfb_evaluation.types import (
     ColumnKind,
@@ -293,6 +321,7 @@ __all__ = [
     "OWNED_METRIC_IDS",
     "PPS_LABEL",
     "PRIVACY_METRIC_IDS",
+    "RULE_METRIC_IDS",
     "TABLE_ERRORS",
     "UNVERIFIED_REASON",
     "WORKER_ERRORS",
@@ -321,6 +350,8 @@ __all__ = [
     "privacy_block",
     "privacy_outputs",
     "row_sample",
+    "rule_columns",
+    "rules_block",
     "sample_parts",
     "sample_priority",
 ]
@@ -337,6 +368,11 @@ DETECTION_METRIC_IDS: tuple[str, ...] = (
     "table.pmse_ratio",
 )
 OWNED_METRIC_IDS: tuple[str, ...] = PRIVACY_METRIC_IDS + DETECTION_METRIC_IDS
+# Not owned: a table that failed on the driver has no rule to list.
+RULE_METRIC_IDS: tuple[str, ...] = (
+    "pair.rule_violation_rate",
+    "table.rule_violation_max",
+)
 
 NEAREST_RECORD, DETECTABLE = "nearest_record", "detectable"
 MIN_PANEL_ROWS = 2000  # R and H each: below it the tails are too thin
@@ -448,7 +484,9 @@ class PrivacySpec:  # pylint: disable=too-many-instance-attributes  # one field 
   non-nested column, plus the flag handle); `cells` says where each is
   read in an `EncodedBatch` (`(block, index)`); `handle` is the flag
   handle (the PK, else the identity); `limits` are the (source,
-  synthetic) prefilter priorities (None: keep every row).
+  synthetic) prefilter priorities (None: keep every row);
+  `rule_columns` the `(name, BigQuery type, kind)` of the columns the
+  within-row rules read (`rule_columns`).
   """
   table: str
   encoding_plan_digest: str
@@ -465,6 +503,7 @@ class PrivacySpec:  # pylint: disable=too-many-instance-attributes  # one field 
   seed: int
   rate_source: float = 1.0
   rate_synthetic: float = 1.0
+  rule_columns: tuple[tuple[str, str, str], ...] = ()
 
   @property
   def sample_k(self) -> int:
@@ -515,7 +554,21 @@ class PrivacySpec:  # pylint: disable=too-many-instance-attributes  # one field 
                     k, _keys_bound(rows_synthetic, distinct_synthetic))),
         seed=hash64(_SEED_LABEL, salt) % _SEED_MODULUS,
         rate_source=_rate(table.sample_rate_source),
-        rate_synthetic=_rate(table.sample_rate_synthetic))
+        rate_synthetic=_rate(table.sample_rate_synthetic),
+        rule_columns=rule_columns(table, layout, columns))
+
+
+def rule_columns(table: TablePlan, layout: BatchLayout,
+                 sampled: Sequence[str]) -> tuple[tuple[str, str, str], ...]:
+  """`(name, BigQuery type, kind)` of the columns the within-row rules
+  read, in plan order: the content columns (`layout.nonkey_columns`: no
+  primary-key, identity or foreign-key column) a sampled row carries,
+  of a scalar type (`stats.rules.SCALAR_TYPES`, never REPEATED)."""
+  content = frozenset(layout.nonkey_columns) & frozenset(sampled)
+  return tuple((c.name, c.bq_type.upper(), str(c.kind))
+               for c in table.columns
+               if c.name in content and c.mode != "REPEATED" and
+               c.bq_type.upper() in rules.SCALAR_TYPES)
 
 
 def _distinct_bounds(table: TablePlan) -> tuple[int | None, int | None]:
@@ -1647,6 +1700,138 @@ def _detectable_flags(spec: PrivacySpec, synthetic: RowSample,
 
 
 # --------------------------------------------------------------------------
+# the rules block
+# --------------------------------------------------------------------------
+_RULE_RATE, _RULE_MAX = RULE_METRIC_IDS
+_NO_BOTH = "no landed row holds both columns of the rule"
+_NO_MAPPED = ("no landed row holds a value of the first column that the "
+              "source sample holds (the rule maps only the source's values)")
+_NO_RULE_COUNTED = "no rule of the source applies to any landed row"
+
+
+def _rule_cells(spec: PrivacySpec,
+                view: RowSample | None) -> dict[str, list[Any]]:
+  """A view's rows as the rules' columns (every sampled row, a key
+  repeated by its hits)."""
+  position = {name: i for i, name in enumerate(spec.sample_columns)}
+  payloads = view.expanded()[0] if view is not None else []
+  return {
+      name: [payload[position[name]] for payload in payloads]
+      for name, _, _ in spec.rule_columns
+  }
+
+
+def _uncounted(rule: rules.Rule, synthetic: RowSample) -> str:
+  """Why a rule has no landed row to count."""
+  if not synthetic.size:
+    return _empty_sample(_SYNTHETIC, synthetic.rows)
+  return _NO_MAPPED if rule.kind == rules.DETERMINES else _NO_BOTH
+
+
+def rules_block(spec: PrivacySpec, views: Mapping[str, RowSample],
+                failure: str | None) -> _Block:
+  """The within-row rules of one table (module docstring): one
+  `pair.rule_violation_rate` row per rule its source view obeys and the
+  table's `table.rule_violation_max`; nothing when the source obeys no
+  rule; `table.rule_violation_max` alone, not_evaluated with the reason,
+  when there is no source view to discover rules on (a sampling failure,
+  no source row) or a data error stops it (`WORKER_ERRORS`; a
+  `MemoryError` is raised). `views` are the sides' `detection_view`s."""
+  source = views.get(_SOURCE)
+  synthetic = views.get(_SYNTHETIC) or RowSample((), 0, 0, 0)
+  reason = failure
+  if reason is None and (source is None or not source.entries):
+    reason = _empty_sample(_SOURCE, source.rows if source else 0)
+  if reason is None and not spec.rule_columns:
+    return _Block()
+  if reason is not None or source is None:
+    return _Block(_skipped(spec, (_RULE_MAX,), reason or _NO_SOURCE))
+  try:
+    return _rule_rows(spec, source, synthetic)
+  except WORKER_ERRORS as exc:
+    return _Block(_skipped(spec, (_RULE_MAX,), _failure("rules", exc)))
+
+
+def _rule_rows(spec: PrivacySpec, source: RowSample,
+               synthetic: RowSample) -> _Block:
+  src = _rule_cells(spec, source)
+  found = rules.discover(src, {name: bq for name, bq, _ in spec.rule_columns})
+  if not found:
+    return _Block()
+  syn = _rule_cells(spec, synthetic)
+  kinds = {name: kind for name, _, kind in spec.rule_columns}
+  sizes = {"source_rows": source.size, "synthetic_rows": synthetic.size}
+  share = _share_seen(spec, synthetic.size, synthetic.rows)
+  e = _Emitter(spec, _mode_detail(spec))
+  counted: list[tuple[rules.Rule, rules.Tally, rules.Tally]] = []
+  for rule in found:
+    tally = rules.violations(rule, src, syn)
+    own = rules.violations(rule, src, src)
+    detail = {
+        "rule": rule.kind,
+        "rule_detail": rule.detail,
+        "columns": list(rule.columns),
+        "rule_id": rule.label,
+        "support": rule.support,
+        "chance": rule.chance,
+        "broken": tally.broken,
+        **sizes,
+    }
+    scope = {
+        "column": rule.columns[0],
+        "column_2": rule.columns[1],
+        "column_kind": kinds[rule.columns[0]],
+        "n_source": own.applies,
+        "n_synthetic": tally.applies,
+        "sample_rate": share,
+    }
+    if tally.rate is None:
+      e.skip(_RULE_RATE, _uncounted(rule, synthetic), detail=detail, **scope)
+      continue
+    low, high = wilson_interval(tally.broken, tally.applies)
+    e.value(
+        _RULE_RATE,
+        tally.rate,
+        baseline_value=own.rate,
+        source_value=own.rate,
+        synthetic_value=tally.rate,
+        ci_low=low,
+        ci_high=high,
+        detail=detail,
+        **scope)
+    counted.append((rule, tally, own))
+  summary = {
+      "rules": len(found),
+      "rules_counted": len(counted),
+      "rules_broken": sum(tally.broken > 0 for _, tally, _ in counted),
+      **sizes,
+  }
+  if not counted:
+    e.skip(_RULE_MAX, _NO_RULE_COUNTED, detail=summary, sample_rate=share)
+    return _Block(e.rows)
+  # The first of the worst, in discovery order.
+  worst, tally, own = max(counted, key=lambda item: item[1].rate or 0.0)
+  low, high = wilson_interval(tally.broken, tally.applies)
+  e.value(
+      _RULE_MAX,
+      tally.rate,
+      baseline_value=own.rate,
+      source_value=own.rate,
+      synthetic_value=tally.rate,
+      ci_low=low,
+      ci_high=high,
+      n_source=own.applies,
+      n_synthetic=tally.applies,
+      sample_rate=share,
+      detail={
+          **summary, "rule": worst.kind,
+          "rule_id": worst.label,
+          "columns": list(worst.columns)
+      })
+  return _Block(e.rows)
+
+
+# --------------------------------------------------------------------------
 # in process (the reference implementation the Beam path is held to)
 # --------------------------------------------------------------------------
 @dataclass(frozen=True)
@@ -1657,7 +1842,8 @@ class PrivacyResult:
 
 
 def _ordered(metrics: Iterable[MetricValue]) -> list[MetricValue]:
-  order = {metric_id: i for i, metric_id in enumerate(OWNED_METRIC_IDS)}
+  ids = OWNED_METRIC_IDS + RULE_METRIC_IDS
+  order = {metric_id: i for i, metric_id in enumerate(ids)}
   return sorted(metrics, key=lambda mv: order[mv.metric_id])
 
 
@@ -1701,10 +1887,12 @@ def privacy_outputs(table: TablePlan,
   except WORKER_ERRORS as exc:
     failure = _failure("privacy", exc)
   samples = {side: combine.extract_output(acc) for side, acc in accs.items()}
-  detection = detection_block(spec, inputs, {
+  views = {
       side: detection_view(spec, side, sample)
       for side, sample in samples.items()
-  }, failure)
+  }
+  detection = detection_block(spec, inputs, views, failure)
+  ruled = rules_block(spec, views, failure)
   cache: list[NNIndex] = []
 
   def index_fn() -> NNIndex:
@@ -1726,8 +1914,8 @@ def privacy_outputs(table: TablePlan,
   nearest = privacy_block(spec, inputs, index_fn, merged, density, label_key,
                           nn_failure)
   return PrivacyResult(
-      _ordered([*nearest.metrics,
-                *detection.metrics]), [*nearest.profiles, *detection.profiles],
+      _ordered([*nearest.metrics, *detection.metrics,
+                *ruled.metrics]), [*nearest.profiles, *detection.profiles],
       [*nearest.flags, *detection.flags])
 
 
@@ -1833,6 +2021,21 @@ class _DetectionFn(beam.DoFn):
     block = detection_block(self._spec, inputs, element,
                             _first_reason(failures, frozenset({_TABLE})))
     yield from _tagged(block)
+
+
+class _RulesFn(beam.DoFn):
+  """Both detection views of a table (the detection element) → the rules
+  block's rows (metrics only)."""
+
+  def __init__(self, spec: PrivacySpec):
+    super().__init__()
+    self._spec = spec
+
+  def process(self, element: Mapping[str, RowSample],
+              failures: Sequence[tuple[str, str]]) -> Iterator[Any]:
+    block = rules_block(self._spec, element,
+                        _first_reason(failures, frozenset({_TABLE})))
+    yield from block.metrics
 
 
 def _tagged(block: _Block) -> Iterator[Any]:
@@ -1975,14 +2178,18 @@ class Privacy(beam.PTransform):
         | f"FlattenParts[{name}]" >> beam.Flatten()
         |
         f"Sample[{name}]" >> beam.CombinePerKey(SampleCombineFn(spec.sample_k)))
-    detection = (
+    views = (
         samples
         | f"DetectionViews[{name}]" >> beam.Map(_detection_view_of, spec)
-        | f"Views[{name}]" >> beam.combiners.ToDict()
+        | f"Views[{name}]" >> beam.combiners.ToDict())
+    detection = (
+        views
         | f"Detection[{name}]" >> beam.ParDo(
             _DetectionFn(spec), side_input, beam.pvalue.AsList(
                 sampled[_FAILED])).with_outputs(
                     _PROFILES, _FLAGS, main=_METRICS))
+    ruled = views | f"Rules[{name}]" >> beam.ParDo(
+        _RulesFn(spec), beam.pvalue.AsList(sampled[_FAILED]))
     shared = Shared()
     searched = (
         samples
@@ -2005,7 +2212,7 @@ class Privacy(beam.PTransform):
             beam.pvalue.AsSingleton(self._label_key), beam.pvalue.AsDict(
                 density), beam.pvalue.AsList(failures)).with_outputs(
                     _PROFILES, _FLAGS, main=_METRICS))
-    merged_metrics = ((nearest[_METRICS], detection[_METRICS])
+    merged_metrics = ((nearest[_METRICS], detection[_METRICS], ruled)
                       | f"Metrics[{name}]" >> beam.Flatten())
     merged_profiles = ((nearest[_PROFILES], detection[_PROFILES])
                        | f"Profiles[{name}]" >> beam.Flatten())
