@@ -209,6 +209,20 @@ def client_note(pipeline_argv: list[str], installed: bool | None = None) -> str:
           "--all-packages --group dev --extra local)")
 
 
+def allow_two_openmp_runtimes(platform: str = sys.platform) -> None:
+  """Let torch and faiss load in one process on macOS.
+
+    The real embedder (`--embedder_uri`, the `embedding` extra) loads torch
+    beside faiss, and on macOS each wheel brings its own OpenMP runtime: the
+    second to initialise aborts the process ("OMP: Error #15"). The variable
+    lets it in, unless the caller already set it. Local development only: a
+    Linux worker's wheels do not clash, and the index is searched on one
+    thread either way (`rag/index.py`).
+    """
+  if platform == "darwin":
+    os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
+
+
 def main(argv: list[str] | None = None) -> int:
   """Install the shims and hand over to the pipeline's own `main`."""
   args, passthrough = parse_args(sys.argv[1:] if argv is None else argv)
@@ -224,6 +238,7 @@ def launch(args: argparse.Namespace, pipeline_argv: list[str]) -> int:
   # The config file, the weights and the relationships folder are all named
   # relative to the repository root.
   os.chdir(REPO)
+  allow_two_openmp_runtimes()
   emulator_shims.install()
   emulator_shims.require_running()
   from google.cloud import bigquery  # pylint: disable=import-outside-toplevel

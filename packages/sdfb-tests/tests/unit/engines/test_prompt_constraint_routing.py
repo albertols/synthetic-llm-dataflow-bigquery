@@ -19,7 +19,7 @@ derived length hint suppression, guided-decoding pattern override, and the
 non-STRING unsupported warning.
 
 Design: docs/DESIGN.md §5 Fidelity
-(ADR 0024).
+(ADR 0024, 0050).
 """
 
 # Test module: pytest fixtures and white-box access are intentional.
@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import logging
 
+from sdfb_core.config.model import DEFAULT_CONFIG
 from sdfb_core.contracts.schema import TableSchema
 from sdfb_core.engines.b1_rag.engine import B1RagEngine
 from sdfb_core.engines.b1_rag.profile import ColumnKind, profile_columns
@@ -82,6 +83,49 @@ class TestB1Routing:
       prof = profile_columns(_schema("INT64", _ROUTE_LLM), rows)["COL"]
     assert prof.kind is ColumnKind.NUMERIC
     assert "prompt_constraint_route_unsupported" in caplog.text
+
+
+class TestShortCodes:
+  """ADR 0050 (revised): a column of very short values is a code. A pool
+  may hold no source value, and what a model writes for a house number are
+  the source's own, so such a column is sampled, not asked."""
+
+  @staticmethod
+  def _rows(count: int = 400) -> list[dict]:
+    # 90 house numbers, some of them rare: more values than the categorical
+    # ceiling of 50, and not a closed list.
+    # One row in twenty holds a number seen once, so the list is not closed.
+    return [{
+        "COL": str(100 + i) if i % 20 == 0 else str(1 + (i * 7) % 90)
+    } for i in range(count)]
+
+  def test_a_short_code_is_sampled_not_asked(self, caplog) -> None:
+    with caplog.at_level(logging.INFO, logger="sdfb.milestone"):
+      prof = profile_columns(_schema("STRING", ""), self._rows())["COL"]
+    assert prof.kind is ColumnKind.CATEGORICAL
+    assert "short_code_column" in caplog.text
+
+  def test_switched_off_it_is_asked_as_before(self) -> None:
+    config = DEFAULT_CONFIG.model_copy(
+        update={
+            "free_text":
+                DEFAULT_CONFIG.free_text.model_copy(
+                    update={"code_max_mean_len": 0})
+        })
+    prof = profile_columns(
+        _schema("STRING", ""), self._rows(), config=config)["COL"]
+    assert prof.kind is ColumnKind.FREE_TEXT
+
+  def test_a_clause_that_asks_for_the_model_still_gets_it(self) -> None:
+    prof = profile_columns(_schema("STRING", _ROUTE_LLM), self._rows())["COL"]
+    assert prof.kind is ColumnKind.FREE_TEXT
+
+  def test_longer_values_are_not_codes(self) -> None:
+    rows = [{
+        "COL": f"Linden walk by the old market, house {i}"
+    } for i in range(120)]
+    prof = profile_columns(_schema("STRING", ""), rows)["COL"]
+    assert prof.kind is ColumnKind.FREE_TEXT
 
 
 class TestB1ConstraintFields:

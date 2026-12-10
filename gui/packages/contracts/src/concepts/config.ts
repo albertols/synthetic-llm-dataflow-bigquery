@@ -71,6 +71,10 @@ export const ADRS: Readonly<Record<string, { file: string; title: string }>> = {
     title: "A local Apple Silicon stack: the production client over vllm-metal, BigQuery and GCS emulators",
   },
   "0048": { file: "0048-row-coherent-sampling.md", title: "The columns of a row are drawn together" },
+  "0050": {
+    file: "0050-llm-requests-sized-and-observable.md",
+    title: "Pool rounds sized from what is missing; server flags",
+  },
   "0051": {
     file: "0051-column-routes-on-record.md",
     title: "A generation records how it produced each column, and the evaluation reads it",
@@ -366,7 +370,7 @@ const statsConcepts: Concept[] = [
         url: blob("docs/adr/0033-pool-ladder-integrity-at-scale.md", 58),
         kind: "adr",
       },
-      code("_pool_target (b1 engine)", "packages/sdfb-core/src/sdfb_core/engines/b1_rag/engine.py", 1786),
+      code("_pool_target (b1 engine)", "packages/sdfb-core/src/sdfb_core/engines/b1_rag/engine.py", 1801),
       P.hurlbert,
       doc("Source-table stats — why two tiers", STATS_DOC),
     ],
