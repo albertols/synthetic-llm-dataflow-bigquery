@@ -10,6 +10,19 @@ Measured numbers behind these releases live in [`docs/releases/`](docs/releases/
 
 ### 🚀 Added
 
+### 🔧 Changed
+
+### ⚡ Performance
+
+### 🐛 Fixed
+
+### 🗑️ Removed
+
+### 📗 Docs
+
+## [v0.12.0] — 2026-12-10
+
+### 🚀 Added
 - **The local loop asks the model** ([ADR 0050](docs/adr/0050-llm-requests-sized-and-observable.md) D1; [`docs/LOCAL_STACK.md`](docs/LOCAL_STACK.md) §4): `scripts/local/text_scenarios.py` builds two scenarios from the public `thelook` rows already on disk, `thelook_text.catalog` (one column the model writes, one the constraint router samples from its pattern, an order between two amounts that a copula keeps only as correlation) and `thelook_text.people` (four columns the model writes at once). `seed_emulators.py --text NAME|all` loads them and provisions their landing tables empty and described, which is where a launch reads every `llm_prompt_constraint` from. `loop.py run --fresh` seeds a text scenario like a skew scenario; `-- --model_uri=<directory>` runs a launch, a loop run or a sweep on other weights.
 - **`freetext_pool_built` says what a ladder asked for and kept** (ADR 0050 D2): `rounds`, `lists`, `lists_max`, `asked`, `parsed`, `llm_values`, `copies`, `echoes` and `yield` (kept over asked), in every launch log. `scripts/local/pool_ladder.py` measures one cold pool build per value of `free_text.pool_parallel_choices`, sampling the model server's own metrics while the launch runs (peak KV-cache usage, requests waiting, preemptions, tokens) and reading the variety of the pool that landed.
 - **Retrieval measured with the real embedder**, and `scripts/local/pool_ladder.py --seeds`: which eight examples would seed each column's pool prompt, per embedder and `--pool_seed_strategy`, without a launch. On the loop's catalogue, seeds that span the column (`kcenter`) keep more of what the model writes than the default `centroid` with either embedder, and which embedder chose them does not show ([the design document](docs/designs/2026-12-04-llm-requests-b1.md) §12). The default is unchanged; `--pool_seed_strategy` is a launch flag.
@@ -18,7 +31,6 @@ Measured numbers behind these releases live in [`docs/releases/`](docs/releases/
 - **`serving.vllm_server_args`** (default `language-model-only`, see **Changed**; ADR 0050 D4): flags for the vLLM server's command line that have no key of their own, written `flag` or `flag=value` without the dashes (`language-model-only gpu-memory-utilization=0.92`), read and checked when the config is. A pinned memory share replaces the one the client derives from the free VRAM. `scripts/local/serve_llm.py --server_args` (and `stack.sh llm --server_args`) starts the local server with them.
 
 ### 🔧 Changed
-
 - **Two more defaults move** ([ADR 0050](docs/adr/0050-llm-requests-sized-and-observable.md), revision of 2026-12-04), on the local loop's evidence and **not yet run on Dataflow**:
   - `free_text.pool_max_sequences` is `24` (was unset): a pool round asks for what the pool still misses, under an allowance of 24 sequences shared by the ladders running at once. Pools fill in fewer round trips and are less varied. The first launch builds its pools again, under a suffixed key; `pool_max_sequences: null` in a config file gives the fixed rounds and the stored pools back.
   - `serving.vllm_server_args` is `language-model-only` (was empty): a multimodal checkpoint is served for text alone; a text-only one ignores the flag (vLLM 0.21 to 0.34, read from its source).
@@ -27,17 +39,11 @@ Measured numbers behind these releases live in [`docs/releases/`](docs/releases/
 - `scripts/local/pool_ladder.py --lists N` measures rounds of exactly `N` lists: it switches the allowance off unless `--set free_text.pool_max_sequences=…` gives one.
 - The taxi scenarios' landing tables are provisioned empty and described by the seed step, like the text scenarios': the descriptions the sources carried had never reached a launch, which reads them from the landing table. No generated row changes; the model's row-relation proposals now see them.
 
-### ⚡ Performance
-
 ### 🐛 Fixed
-
 - **Two tests no longer assume the checkout is this repository.** `test_ci_gates.py` skips its two checks of the real CI workflow when `.github/workflows/ci.yml` is absent, and the local stack's store check compares the stores only with the tables provisioned in their own datasets of `config/bq_schema/`, so a copy synced from here that keeps its own CI or its own landing-table schemas stays green. Tests only: nothing a launch runs changes.
 - **A model that samples with top-k/top-p starts on the worker again** (`VLLMModelClient`): Gemma 4 sent vLLM's sampler to FlashInfer, whose kernel is compiled at first use and needs `nvcc`, which the runtime image does not carry. Every server start loaded the weights and then exited in the kernel warmup (`Could not find nvcc`), and the launch failed after an hour of retries. Without a CUDA toolkit the client now starts the server with `VLLM_USE_FLASHINFER_SAMPLER=0` (vLLM's own sampler) unless the environment already sets it. The sampling rules are unchanged; Qwen on T4 never took this path.
 
-### 🗑️ Removed
-
 ### 📗 Docs
-
 - [What `b1_rag` asks the model, and what a request costs](docs/designs/2026-12-04-llm-requests-b1.md): the pool ladder at several request sizes on two models, one column and four at once; what a pool cannot keep; the model's row-relation proposals on a table where they can matter; a server flag measured at start. ADR 0050.
 
 ## [v0.11.0] — 2026-12-05
