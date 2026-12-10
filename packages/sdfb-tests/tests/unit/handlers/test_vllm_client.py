@@ -462,6 +462,7 @@ def _fresh_server_registry(monkeypatch):
 
   monkeypatch.setattr(mod, "_SERVER_REFS", {})
   monkeypatch.setattr(mod, "_PARKED_SERVERS", {})
+  monkeypatch.setattr(mod, "_DROPPED_SERVER_FLAGS", {})
 
 
 def test_concurrent_setup_spawns_exactly_one_server(monkeypatch):
@@ -1350,6 +1351,56 @@ def test_spawn_env_never_clobbers_an_explicit_alloc_conf(monkeypatch):
   c = VLLMModelClient(model_uri="/local-ssd/model")
   c._spawn_server()
   assert captured["env"]["PYTORCH_CUDA_ALLOC_CONF"] == "max_split_size_mb:64"
+
+
+def _spawn_env(monkeypatch, *, toolkit: bool) -> dict:
+  from sdfb_beam.handlers import vllm_client as mod
+
+  captured = {}
+
+  def _fake_popen(cmd, env=None, **kwargs):
+    captured["env"] = env
+    return mock.Mock()
+
+  monkeypatch.setattr("subprocess.Popen", _fake_popen)
+  monkeypatch.setattr(mod, "_cuda_toolkit_present", lambda env: toolkit)
+  VLLMModelClient(model_uri="/local-ssd/model")._spawn_server()
+  return captured["env"]
+
+
+def test_spawn_env_turns_the_flashinfer_sampler_off_without_nvcc(monkeypatch):
+  # Gemma 4's top-k/top-p reached FlashInfer's sampler, whose JIT build
+  # found no nvcc in the image, and every spawn exited.
+  monkeypatch.delenv("VLLM_USE_FLASHINFER_SAMPLER", raising=False)
+  assert _spawn_env(
+      monkeypatch, toolkit=False)["VLLM_USE_FLASHINFER_SAMPLER"] == "0"
+
+
+def test_spawn_env_keeps_the_flashinfer_sampler_with_a_toolkit(monkeypatch):
+  monkeypatch.delenv("VLLM_USE_FLASHINFER_SAMPLER", raising=False)
+  assert "VLLM_USE_FLASHINFER_SAMPLER" not in _spawn_env(
+      monkeypatch, toolkit=True)
+
+
+def test_spawn_env_never_clobbers_an_explicit_sampler_choice(monkeypatch):
+  monkeypatch.setenv("VLLM_USE_FLASHINFER_SAMPLER", "1")
+  assert _spawn_env(
+      monkeypatch, toolkit=False)["VLLM_USE_FLASHINFER_SAMPLER"] == "1"
+
+
+def test_cuda_toolkit_present_reads_cuda_home(tmp_path):
+  import os
+
+  from sdfb_beam.handlers import vllm_client as mod
+
+  (tmp_path / "bin").mkdir()
+  (tmp_path / "bin" / "nvcc").write_text("")
+  assert mod._cuda_toolkit_present({"CUDA_HOME": str(tmp_path), "PATH": ""})
+  if not os.path.exists("/usr/local/cuda/bin/nvcc"):
+    assert not mod._cuda_toolkit_present({
+        "CUDA_HOME": str(tmp_path / "none"),
+        "PATH": ""
+    })
 
 
 def test_kv_bytes_per_token_matches_qwen3_4b_geometry():

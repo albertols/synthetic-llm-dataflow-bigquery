@@ -33,7 +33,7 @@ where NumPy is used and deferred-imported.
 REF: spec §2 fidelity primitives; ADR 0013 distribution-estimator spine.
 
 Design: docs/DESIGN.md §2 Engines; §5 Fidelity; §8 Configuration
-(ADR 0013, 0022, 0023, 0024, 0028, 0043, 0048).
+(ADR 0013, 0022, 0023, 0024, 0028, 0043, 0048, 0050).
 """
 
 # Heavy or optional dependencies are imported lazily, where they are used.
@@ -61,6 +61,7 @@ from sdfb_core.engines.text_shapes import (
     build_shape_mix,
     detect_identifier_shape,
     detect_temporal_format,
+    shape_mix_is_identifier_like,
 )
 from sdfb_core.observability import log_milestone
 
@@ -563,6 +564,27 @@ def _profile_string(
           constraint_length=c_length,
           constraint_families=c_families,
       )
+    shape_mix = build_shape_mix(mix_rows, top_k=_SHAPE_MIX_TOP_K)
+    if _short_code(
+        mean_len,
+        routing.code_max_mean_len,
+        shape_mix,
+        asked=force_llm or bool(constraint)):
+      # A code, not text (ADR 0050, revised): what a model can write for a
+      # house number or a floor are the source's own values, and a pool may
+      # hold none of them. It is sampled from its observed values.
+      log_milestone(
+          "short_code_column",
+          column=col.name,
+          distinct=len(distinct),
+          mean_len=round(mean_len, 2),
+      )
+      return _profile_categorical(
+          col,
+          with_empties if with_empties is not None else non_null,
+          nullable,
+          null_fraction,
+      )
     # Cap the seed pool — exemplars condition the LLM, they aren't the bulk.
     examples = tuple(distinct[:64])
     return ColumnProfile(
@@ -577,7 +599,7 @@ def _profile_string(
         # engine must not fold observed values into the generated pool.
         is_unique_valued=unique_valued,
         observed_values=tuple(strings),
-        shape_mix=build_shape_mix(mix_rows, top_k=_SHAPE_MIX_TOP_K),
+        shape_mix=shape_mix,
         head_values=head_values,
         llm_prompt_constraint=constraint,
         constraint_pattern=c_pattern,
@@ -593,6 +615,21 @@ def _profile_string(
       nullable,
       null_fraction,
   )
+
+
+def _short_code(mean_len: float, max_mean_len: int,
+                shape_mix: RelaxedShapes | None, *, asked: bool) -> bool:
+  """True for a column the model would be asked for and should not be: its
+    values average at most `max_mean_len` characters (0: the rule is off),
+    no clause of its own asks for it (`asked`), and no shape route takes it
+    first. A date, a fixed-alphabet identifier and a code whose shape mix
+    can be expanded never reach the model (they are generated from their
+    shape, and may be new); what is left is short and enumerable, a house
+    number or a floor, and a pool may hold none of the source's values
+    (ADR 0023), which are the only ones a model can write for it."""
+  if asked or not 0 < mean_len <= max_mean_len:
+    return False
+  return not shape_mix_is_identifier_like(shape_mix)
 
 
 def _closed_vocabulary(strings: list[str], unseen_mass: float | None) -> bool:

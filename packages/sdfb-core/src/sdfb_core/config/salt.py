@@ -26,7 +26,7 @@ every such key, so the new default takes a suffix and a file that sets the
 old value finds the old rows (ADR 0043 D8, revised 2026-12-04).
 
 Design: docs/DESIGN.md §5 Fidelity; §8 Configuration
-(ADR 0043, 0048).
+(ADR 0043, 0048, 0050).
 """
 from __future__ import annotations
 
@@ -44,6 +44,10 @@ from sdfb_core.config.model import DEFAULT_CONFIG, GeneratorConfig, value_of
 BUILT_UNDER: dict[str, object] = {
     # off until 2026-12-04 (ADR 0048 D1, revised)
     "free_text.closed_vocabulary_unseen_mass": None,
+    # unset until 2026-12-04 (ADR 0050 D5, revised)
+    "free_text.pool_max_sequences": None,
+    # off until 2026-12-06 (ADR 0050, revised)
+    "free_text.code_max_mean_len": 0,
 }
 
 

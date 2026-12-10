@@ -42,6 +42,7 @@ export type GeneratorKnobId =
   | "free_text_pool_max"
   | "pool_values_per_call"
   | "pool_parallel_choices"
+  | "pool_max_sequences"
   | "pool_stagnation_window"
   | "pool_stagnation_min_novel"
   | "pool_format_collapse_rounds"
@@ -51,6 +52,7 @@ export type GeneratorKnobId =
   | "free_text_min_mean_len"
   | "free_text_max_categories"
   | "closed_vocabulary_unseen_mass"
+  | "code_max_mean_len"
   | "freetext_expansion"
   | "pool_seed_strategy"
   | "prompt_constraints"
@@ -81,6 +83,7 @@ export type GeneratorKnobId =
   | "client_type"
   | "vllm_dtype"
   | "vllm_max_model_len"
+  | "vllm_server_args"
   | "autoscaling"
   | "initial_workers"
   | "gpu"
@@ -320,6 +323,13 @@ export const generatorGuides: Readonly<Record<GeneratorKnobId, GeneratedGuide>> 
       }
     ]
   },
+  "pool_max_sequences": {
+    "purpose": "The most completions the pool ladders may have on the model server at once. Set, a round asks for what the pool still misses at the yield seen so far, not for a fixed count.",
+    "up": "A pool fills in one or two round trips; more of the KV cache is held while it does.",
+    "down": "Smaller rounds and more round trips; below the ladders running at once times the parallel choices, it narrows them too.",
+    "tip": "Change it in a config file (--config_uri), from the KV-cache peak the server reports under load (vllm:kv_cache_usage_perc; scripts/local/pool_ladder.py prints it per setting). A ladder's share is this number over the ladders running at once; 24 kept four columns free of preemption on the local server. A pool filled in fewer rounds is less varied.",
+    "formula": "n_r = \\min\\left(c,\\ \\max\\left(n,\\ \\left\\lceil 1.1\\,\\frac{T - |P|}{v\\,\\hat{y}} \\right\\rceil\\right)\\right)"
+  },
   "pool_stagnation_window": {
     "purpose": "Once every escalation level has run, this many consecutive low-yield attempts end a pool ladder.",
     "up": "Ladders keep trying longer against decaying yield.",
@@ -381,6 +391,12 @@ export const generatorGuides: Readonly<Record<GeneratorKnobId, GeneratedGuide>> 
         "url": "https://doi.org/10.1093/biomet/40.3-4.237"
       }
     ]
+  },
+  "code_max_mean_len": {
+    "purpose": "A string column whose values average at most this many characters is a code, not text. It is sampled from its observed values and never asked of the model.",
+    "up": "More short columns (a house number, a floor, a unit) keep their own values.",
+    "down": "0: a short column of more than free_text_max_categories values is asked of the model, whose pool may hold no source value.",
+    "tip": "Change it in a config file (--config_uri). A model asked for values of a short code writes the source's own, every one is refused as a copy, and the pool is filled from the shape fallback or the launch fails (FreeTextEmptyYieldError). A launch logs short_code_column for each column it keeps. A column whose clause says route llm is still asked."
   },
   "freetext_expansion": {
     "purpose": "The shape-preserving expander after pool draws: off (pool draws only), identifiers (code-like columns expand from their shape mix) or all.",
@@ -551,6 +567,19 @@ export const generatorGuides: Readonly<Record<GeneratorKnobId, GeneratedGuide>> 
     "purpose": "vLLM's --max-model-len cap; without it the KV cache is sized for the checkpoint's native context.",
     "up": "Longer prompts fit, and the KV cache takes more VRAM (262k native context killed a T4 at startup).",
     "down": "Less VRAM for KV; 8,192 already dwarfs the synthesis prompts."
+  },
+  "vllm_server_args": {
+    "purpose": "Flags added to the vLLM server's command line, written flag or flag=value without the leading dashes and separated by spaces.",
+    "up": "language-model-only (default) serves a multimodal checkpoint for text alone; gpu-memory-utilization=0.92 pins the share of the card.",
+    "down": "Empty: the command the client builds alone, its memory share derived from the free VRAM and capped at 0.85.",
+    "tip": "Change it in a config file (--config_uri). The model, host, port, dtype and context length have keys or belong to the client, and are refused here. A text-only checkpoint ignores language-model-only. A server that exits at start with these flags is started once more without them, and the worker log says so (vllm_server_args_dropped).",
+    "refs": [
+      {
+        "kind": "doc",
+        "label": "vLLM serve arguments",
+        "url": "https://docs.vllm.ai/en/stable/cli/serve/"
+      }
+    ]
   },
   "autoscaling": {
     "purpose": "Fleet sizing: auto (pinned when --initial_workers is set), fixed (pinned, workers required) or throughput (Dataflow scales).",
