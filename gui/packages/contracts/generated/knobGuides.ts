@@ -74,6 +74,7 @@ export type GeneratorKnobId =
   | "lora_rank"
   | "row_temperature"
   | "sequences_per_request"
+  | "record_guide"
   | "env"
   | "uniqueness_mode"
   | "driven_uniqueness_mode"
@@ -522,6 +523,11 @@ export const generatorGuides: Readonly<Record<GeneratorKnobId, GeneratedGuide>> 
     "purpose": "How many completions one generation request keeps in flight on the model server.",
     "up": "A fuller server batch and more rows a second, until the server's KV cache is full and requests queue.",
     "down": "Less memory on the server and a slower launch."
+  },
+  "record_guide": {
+    "purpose": "Whether the model server holds each completion to one record of the table's own shape (schema), every column once and a category of the reference sample where a column has few, or lets the model write as it was taught (off).",
+    "up": "schema: every completion is a record with known categories, so a wide table or a fit cut short still lands its rows; one record a request, and a category is the sample's whatever the model would have written.",
+    "down": "off: completions as NeMo samples them, several records each; right for an adapter fitted long enough to write the table by itself."
   },
   "env": {
     "purpose": "The threshold tier (dev, uat, prd) that selects the BLOCKER ratio a run may reach before it fails.",

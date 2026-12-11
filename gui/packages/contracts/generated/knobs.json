@@ -1149,6 +1149,25 @@
       "docs": []
     },
     {
+      "id": "record_guide",
+      "channel": "nemo",
+      "group": "Rows (b5)",
+      "label": "Record guide",
+      "value": "off",
+      "unit": null,
+      "settable_via": [
+        "config"
+      ],
+      "config_key": "nemo.record_guide",
+      "comment": "Whether the server holds each completion to one record of the table's own shape (schema) or lets the model write as it was taught (off).",
+      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:468",
+      "source_token": "record_guide",
+      "related_adrs": [
+        "0054"
+      ],
+      "docs": []
+    },
+    {
       "id": "env",
       "channel": "guardrails",
       "group": "Gate",
@@ -1164,7 +1183,7 @@
       "cli_flag": "--env",
       "flex_param": "env",
       "help": "Environment tier selecting thresholds (dev|uat|prd)",
-      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:471",
+      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:474",
       "source_token": "env",
       "related_adrs": [],
       "docs": []
@@ -1192,7 +1211,7 @@
         "streaming"
       ],
       "help": "exact = divert every duplicate to the DLQ behind ONE full-row shuffle barrier (default; PK/identity resolved from key-only groups, ADR 0034). exact_chained = the pre-ADR-0034 three-barrier chain (row digest -> PK -> identity), kept for A/B runs. streaming = land rows as they are generated and MEASURE the duplicate rate instead of removing it, so no GroupByKey barrier sits between generation and BigQuery. In streaming mode duplicate rows LAND — the run is still marked FAILED_BLOCKER, so re-run with --write_disposition=overwrite.",
-      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:472",
+      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:475",
       "source_token": "uniqueness_mode",
       "related_adrs": [
         "0034"
@@ -1222,7 +1241,7 @@
         "streaming"
       ],
       "help": "Uniqueness mode for a DRIVEN child without identity columns (ADR 0036): its PK is unique by construction, so `streaming` measures duplicates without the landing-path barrier.",
-      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:473",
+      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:476",
       "source_token": "driven_uniqueness_mode",
       "related_adrs": [
         "0036"
@@ -1252,7 +1271,7 @@
         "overwrite"
       ],
       "help": "Landing-table write mode. append = WRITE_APPEND (default, today's behavior); overwrite = WRITE_TRUNCATE (FILE_LOADS-compatible). DLQ, validation_runs and rag_chunks always append.",
-      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:474",
+      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:477",
       "source_token": "write_disposition",
       "related_adrs": [],
       "docs": []
@@ -1269,7 +1288,7 @@
       ],
       "config_key": "guardrails.repeat_share_tolerance",
       "comment": "Absolute tolerance between the SOURCE key-repeat share and the one the landing table lands with (ADR 0038 §5).  The copy is faithful BY CONSTRUCTION — every parent key draws its child count from the same measured histogram — so the only spread is sampling: the per-key draw converges at O(1/sqrt(keys)) (well under half a point at the 52k keys of the 2026-09-12 launch), plus the derived row count's rounding and, on an orphan-heavy source, the fact that the child copies the MATCHED share's distribution rather than the whole source's. Five points is loose enough to survive all three and tight enough that a structural break is unmissable: a fan-out capped to one child lands ~0.00 and a doubled one ~0.75, both far outside.",
-      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:488",
+      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:491",
       "source_token": "repeat_share_tolerance",
       "related_adrs": [
         "0038"
@@ -1294,7 +1313,7 @@
       "composer_param": "generate_fk_relationships",
       "flex_param": "generate_fk_relationships",
       "help": "true (default): declared relationships are honored — a launch expands to the table's whole FK component (parents first) and children sample landed parent keys; tables with no declared relationships behave exactly as false (zero friction). false: isolated generation — declared edges ignored LOUDLY, FK columns use marginals. ADR 0029.",
-      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:494",
+      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:497",
       "source_token": "generate_fk_relationships",
       "related_adrs": [
         "0029"
@@ -1320,7 +1339,7 @@
       "composer_default": "{{SDFB_RELATIONSHIPS_URI}}",
       "flex_param": "relationships_uri",
       "help": "Where the relational models live (ADR 0032): a folder or a single YAML file, local or gs://. Default: the config/relationships folder packaged in the image. Point it at gs://... to change PK/FK without rebuilding — this is the ONLY source of relational truth; table descriptions are never read for it.",
-      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:495",
+      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:498",
       "source_token": "relationships_uri",
       "related_adrs": [
         "0032"
@@ -1351,7 +1370,7 @@
         "sequential_jobs"
       ],
       "help": "How a multi-table plan executes (ADR 0030). single_job (default): every planned table in ONE Dataflow job — one worker fleet, one vLLM ignition, in-DAG FK key handoff. sequential_jobs: one job per table, parents first (fallback / debugging).",
-      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:496",
+      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:499",
       "source_token": "multi_table_mode",
       "related_adrs": [
         "0030"
@@ -1378,7 +1397,7 @@
         "stop"
       ],
       "help": "What a MEASURED contradiction between the relationship model and the SOURCE does (ADR 0038). adjust (default) = drop the declared `pk:` the full-source fan-out proves is not a key, announce it in the MODEL ADJUSTED banner, emit the effective model as YAML, and carry on — the landing table then reproduces the source's key-repeat share, and that table's pk.duplicate stops counting toward the BLOCKER gate. stop = refuse the launch, exactly as before ADR 0038. Model SELF-contradictions (unknown columns, two `drives: true` edges, an ambiguous role) and the ADR 0035 capacity gate stop under BOTH settings.",
-      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:497",
+      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:500",
       "source_token": "on_model_conflict",
       "related_adrs": [
         "0035",
@@ -1402,7 +1421,7 @@
       "cli_flag": "--fk_candidate_cap",
       "flex_param": "fk_candidate_cap",
       "help": "ADR 0037: Top-M candidates kept per SHARED value on a CONDITIONAL edge (an edge sharing columns with the driving edge — a diamond branch). A hot shared key never carries more than M parent candidates into a request; the engine wraps only when a key's fan-out outruns the list it was handed. Raising it widens the per-key choice and LOWERS keys_per_batch to keep a request under ~100k candidate values.",
-      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:498",
+      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:501",
       "source_token": "fk_candidate_cap",
       "related_adrs": [
         "0037"
@@ -1423,7 +1442,7 @@
       ],
       "config_key": "relational.fk_key_sample_floor",
       "comment": "The ADR 0030 side-input cap: a child samples at most this many parent key tuples unless its PK needs more; `io/fk_pools` defaults to it too.",
-      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:504",
+      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:507",
       "source_token": "fk_key_sample_floor",
       "related_adrs": [
         "0030",
@@ -1443,7 +1462,7 @@
       ],
       "config_key": "relational.fk_key_sample_ceiling",
       "comment": "Largest side input this sizing will ask for. 1M single-column string keys is ~40 MB pickled / ~130 MB live per SDK process; beyond it the scaling answer is the co-partitioned join (ADR 0031 escape hatch).",
-      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:508",
+      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:511",
       "source_token": "fk_key_sample_ceiling",
       "related_adrs": [
         "0031",
@@ -1463,7 +1482,7 @@
       ],
       "config_key": "relational.fk_key_sample_margin",
       "comment": "Capacity / num_rows target: at 10x, expected duplicates are ~4.8%.",
-      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:510",
+      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:513",
       "source_token": "fk_key_sample_margin",
       "related_adrs": [
         "0035"
@@ -1482,7 +1501,7 @@
       ],
       "config_key": "relational.max_conditional_values_per_request",
       "comment": "ADR 0037 §7 — a fan-out request carries `keys_per_batch * M` candidate tuples per conditional edge; `keys_per_batch` is lowered so the whole request stays under this many values, whatever the cap is set to.",
-      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:514",
+      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:517",
       "source_token": "max_conditional_values_per_request",
       "related_adrs": [
         "0037"
@@ -1512,7 +1531,7 @@
         "vllm_local"
       ],
       "comment": "vllm_local (ADR 0047) is the Apple Silicon development client; the Flex template's own parameter check does not accept it.",
-      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:541",
+      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:544",
       "source_token": "client_type",
       "related_adrs": [
         "0014",
@@ -1544,7 +1563,7 @@
       ],
       "help": "vLLM --dtype. Unset (the default) derives it from --gpu: t4 -> float16, l4 -> bfloat16; a value given here wins. auto = checkpoint dtype (bf16 for Gemma/Qwen). float16 is REQUIRED on T4 for fp16-safe bf16 checkpoints (Qwen); refused for gemma-family models (fp16 Gemma emits empty output)",
       "comment": "None = derived from gpu (DTYPE_OF_GPU); an explicit value wins.",
-      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:544",
+      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:547",
       "source_token": "vllm_dtype",
       "related_adrs": [
         "0014"
@@ -1569,7 +1588,7 @@
       "composer_param": "vllm_max_model_len",
       "flex_param": "vllm_max_model_len",
       "help": "vLLM --max-model-len cap. Without it vLLM sizes the KV cache for the checkpoint's NATIVE context (Qwen3-2507: 262K → 36GiB KV, kills the T4 EngineCore at startup). 8192 fits every registry model/GPU pairing and dwarfs the synthesis prompts. Empty = no cap (native context).",
-      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:545",
+      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:548",
       "source_token": "vllm_max_model_len",
       "related_adrs": [],
       "docs": []
@@ -1586,7 +1605,7 @@
       ],
       "config_key": "serving.vllm_server_args",
       "comment": "ADR 0050: flags for the server's command line that have no key of their own (`server_flags` reads them). A file key: a flag belongs to one model on one GPU, which is what an environment's file describes.",
-      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:549",
+      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:552",
       "source_token": "vllm_server_args",
       "related_adrs": [
         "0050"
@@ -1616,7 +1635,7 @@
         "fixed"
       ],
       "help": "auto (default) = a fleet sized by --initial_workers stays that size (THROUGHPUT_BASED with min = max = that size, so it also drains to 0 at the end), otherwise Dataflow's THROUGHPUT_BASED. fixed = same pin, and --initial_workers is required. throughput = always let Dataflow scale (the 2026-09-07/08 multi runs lost ~4 min per job to mid-job scale-downs between the parent and child stages, ADR 0034 D9).",
-      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:550",
+      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:553",
       "source_token": "autoscaling",
       "related_adrs": [
         "0034"
@@ -1641,7 +1660,7 @@
       "composer_param": "initial_workers",
       "flex_param": "initial_workers",
       "help": "Initial Dataflow worker count (ADR 0034). Empty = Dataflow's own default: the 2026-08-29 R6 pair started on 2 workers and autoscaled to 4 only ~4 min into the first generate stage, so C_TABLE ran 8 min at a quarter of its steady-state rate. A scale run starts at its max_num_workers. Pinned from the launcher like disk_size_gb; an explicit Beam --num_workers on the launch wins.",
-      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:551",
+      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:554",
       "source_token": "initial_workers",
       "related_adrs": [
         "0034"
@@ -1673,7 +1692,7 @@
       ],
       "help": "The workers' GPU profile (default l4). The Composer DAG picks the worker machine from it; the launcher derives --vllm_dtype from it when that is unset (ADR 0043).",
       "comment": "The launch's GPU, worker topology and launcher VM: the Composer DAG turns them into the Flex launch's machine, experiments and launcher machine type; the launcher derives vllm_dtype from gpu and records all three.",
-      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:556",
+      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:559",
       "source_token": "gpu",
       "related_adrs": [
         "0043"
@@ -1702,7 +1721,7 @@
         "single"
       ],
       "help": "Worker SDK-container topology of a vLLM launch (default multi, ADR 0034). The Composer DAG turns it into the launch's experiments; a direct launch passes Beam's experiments itself, and this value is only recorded.",
-      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:557",
+      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:560",
       "source_token": "sdk_containers",
       "related_adrs": [
         "0034"
@@ -1727,7 +1746,7 @@
       "composer_param": "launcher_machine_type",
       "flex_param": "launcher_machine_type",
       "help": "Machine type of the Flex Template launcher VM (default e2-standard-8). The Composer DAG launches with it; a direct launch only records it.",
-      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:558",
+      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:561",
       "source_token": "launcher_machine_type",
       "related_adrs": [],
       "docs": []
@@ -2243,7 +2262,7 @@
       "composer_param": "identity_cols",
       "flex_param": "identity_cols",
       "help": "Comma-separated per-row-unique columns synthesized fresh each row (PK/UUID); never sampled from reference data",
-      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:499",
+      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:502",
       "source_token": "identity_cols",
       "related_adrs": [],
       "docs": []
@@ -2266,7 +2285,7 @@
       "composer_param": "pk_cols",
       "flex_param": "pk_cols",
       "help": "Comma-separated declared primary-key columns; duplicate PK tuples divert to the DLQ (rule_id=pk.duplicate, BLOCKER). Empty disables.",
-      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:500",
+      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:503",
       "source_token": "pk_cols",
       "related_adrs": [],
       "docs": []
@@ -2289,7 +2308,7 @@
       "composer_param": "fk_parent_landing",
       "flex_param": "fk_parent_landing",
       "help": "EXPERT OVERRIDE only (ADR 0029): parents are assumed landed in the --landing_table dataset and this derives automatically. Set it only when parents land in a DIFFERENT project.dataset.",
-      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:501",
+      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:504",
       "source_token": "fk_parent_landing",
       "related_adrs": [
         "0029"
@@ -2313,7 +2332,7 @@
       "flex_param": "model_uri",
       "required": true,
       "help": "gs://<bucket>/synthetic/models/<family>/<model>/<version>/",
-      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:542",
+      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:545",
       "source_token": "model_uri",
       "related_adrs": [],
       "docs": []
@@ -2334,7 +2353,7 @@
       "cli_flag": "--thresholds_uri",
       "flex_param": "thresholds_uri",
       "help": "gs:// or local path to thresholds.yml",
-      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:475",
+      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:478",
       "source_token": "thresholds_uri",
       "related_adrs": [],
       "docs": []
@@ -2367,7 +2386,7 @@
       "settable_via": [
         "constant"
       ],
-      "source": "packages/sdfb-core/src/sdfb_core/engines/base.py:229",
+      "source": "packages/sdfb-core/src/sdfb_core/engines/base.py:238",
       "source_token": "max_retries",
       "related_adrs": [],
       "docs": []
@@ -2850,7 +2869,7 @@
       "code_does": "b1 uses it only to blend temporal draws (anchored vs uniform); numeric and categorical draws and every free-text pool ignore it. b2 maps it to a categorical sampling temperature 2(1 - s) and an LLM temperature 1.3 - 1.2 s.",
       "evidence": [
         {
-          "source": "packages/sdfb-core/src/sdfb_core/engines/base.py:221",
+          "source": "packages/sdfb-core/src/sdfb_core/engines/base.py:230",
           "role": "docs",
           "excerpt": "B.1 maps it to a retrieval-vs-perturbation balance"
         },
@@ -4049,7 +4068,7 @@
     }
   ],
   "exported_from": {
-    "commit": "ba50d7809ed3df2d6a46182f7c23f6999a3dfc16",
+    "commit": "6fa7b47c5f19104c7efe57fa9fff56f5ff0df10f",
     "dirty": []
   }
 }
