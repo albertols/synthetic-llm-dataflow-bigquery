@@ -135,6 +135,7 @@ Import direction is **strict**: `sdfb-beam` depends on `sdfb-core`, never the ot
 - `reference-data.md` — live BQ SELECT + canonical provenance digest
 - `gpu-dockerfile.md` — L4 + vLLM custom-container recipe
 - `evaluation-framework/SKILL.md` — running and reading `sdfb-eval`, extending the metric catalogue
+- `nemo-engine.md` — `b5_nemo_safe_synthesizer`: where each part lives, what the generator and `packages/sdfb-nemo` must agree on, bumping NeMo, reading a failed launch
 - `gcp-project-ops.md` / `gcp-e2e-run.md` / `gcp-cost-audit.md` — personal-GCP E2E layer (bootstrap/run/cost; see `public_cloud/deploy/gcp/`)
 
 `.claude/agents/` — bounded sub-agent definitions (use the `Agent` tool with `subagent_type` matching the file's `name:`). Each agent owns one concern; do not let them sprawl.

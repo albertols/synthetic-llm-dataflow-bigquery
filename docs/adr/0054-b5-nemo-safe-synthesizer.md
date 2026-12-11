@@ -210,6 +210,6 @@ Closed by tests on this branch:
 Open:
 
 1. The local campaign against the stored sweeps of the other engines, with copy readings for both modes of D11.
-2. The worker image builds, and its vLLM serves an NSS adapter (rank-stabilised LoRA) over `/v1/completions` on a CUDA machine.
+2. The worker image builds, and its vLLM serves an NSS adapter (rank-stabilised LoRA) over `/v1/completions` on a CUDA machine. Read from the source of the image's vLLM release and not yet run: [`vllm/lora/peft_helper.py` at v0.26.0](https://github.com/vllm-project/vllm/blob/v0.26.0/vllm/lora/peft_helper.py) accepts `use_rslora`, drops the configuration keys it does not know (a newer PEFT writes many) and refuses only DoRA, a bias and `modules_to_save`, none of which NSS's adapter has; [`vllm/config/lora.py`](https://github.com/vllm-project/vllm/blob/v0.26.0/vllm/config/lora.py) allows every rank `nemo.lora_rank` offers.
 3. A fit on CUDA at each precision: bfloat16 (L4, A100) and float16 with the adapter in float32 (T4); the memory rule of D12 (`nemo_fit_shrunk`) on a GPU that needs it.
 4. A Dataflow launch on GPU workers: one table, then a relational model, with `nemo_fit_published` once per table and a second launch that fits nothing (tiers `B5S0`, `B5T4`, `B5T4w` of `public_cloud/deploy/gcp/tiers.yaml`).
