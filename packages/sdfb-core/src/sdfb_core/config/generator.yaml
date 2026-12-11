@@ -583,7 +583,8 @@ nemo:
   # prompt; the memory of a training step grows with the length. · ↓ Shorter
   # sequences that fit a smaller GPU and a smaller served context, at more
   # steps for the same records.
-  # null = as many as the served context holds, at most NeMo's ten
+  # null = as many as the served context holds, at most NeMo's ten; halved
+  # when the GPU runs out of memory
   records_per_example: null
 
   # LoRA rank — The rank of the adapter the fit trains (NeMo's lora_r); the

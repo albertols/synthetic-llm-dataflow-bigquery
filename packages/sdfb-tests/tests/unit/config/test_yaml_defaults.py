@@ -213,7 +213,7 @@ _CODE_MAX_MEAN_LEN_KEY_LINES = 8
 # comments and value for text_columns, fit_records, fit_seconds_cap,
 # records_per_example, lora_rank, row_temperature and sequences_per_request.
 _NEMO_SECTION_FRAME_LINES = 5
-_NEMO_KEYS_LINES = 8 + 9 + 9 + 7 + 10 + 6 + 6 + 7
+_NEMO_KEYS_LINES = 8 + 9 + 9 + 7 + 11 + 6 + 6 + 7
 # ADR 0054 also names its engine in generation.engine's purpose and the a100
 # profile in serving.gpu's ↑ line: one more comment line each.
 _B5_ENGINE_AND_A100_LINES = 2

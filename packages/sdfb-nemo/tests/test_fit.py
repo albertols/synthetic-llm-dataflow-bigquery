@@ -213,3 +213,82 @@ def test_nemos_families_are_the_ones_the_generator_checks_for():
   assert family_of(
       "models/smollm3-3b/v1") is ModelMetadata._resolve_model_class(  # pylint: disable=protected-access
           "SmolLM3")
+
+
+def test_under_float16_the_trained_parameters_stay_float32():
+  import torch
+
+  from sdfb_nemo.backend import keep_trainable_in_float32
+
+  model = torch.nn.Sequential(torch.nn.Linear(4, 4), torch.nn.Linear(4, 2))
+  model = model.to(torch.float16)
+  for parameter in model[0].parameters():
+    parameter.requires_grad = False
+  trained = list(model[1].parameters())
+  optimizer = torch.optim.AdamW(trained)
+
+  assert keep_trainable_in_float32(model) == 2
+
+  assert {p.dtype for p in model[0].parameters()} == {torch.float16}
+  assert {p.dtype for p in model[1].parameters()} == {torch.float32}
+  # The optimizer was built before the cast and holds the same objects.
+  held = optimizer.param_groups[0]["params"]
+  assert all(a is b for a, b in zip(held, trained, strict=True))
+  assert keep_trainable_in_float32(model) == 0
+
+
+def test_running_out_of_memory_is_told_from_other_errors():
+  import torch
+
+  from sdfb_nemo.backend import is_out_of_memory
+
+  assert is_out_of_memory(torch.OutOfMemoryError("CUDA out of memory."))
+  assert is_out_of_memory(
+      RuntimeError("MPS backend out of memory (MPS allocated: 4.74 GiB)"))
+  assert not is_out_of_memory(RuntimeError("shape mismatch"))
+  assert not is_out_of_memory(FileNotFoundError("out of memory"))
+
+
+def test_a_fit_that_runs_out_of_memory_starts_again_with_shorter_examples(
+    job, monkeypatch, capsys):
+  from sdfb_nemo import fit as fitting
+
+  guards.apply()
+  real, asked = fitting._train, []  # pylint: disable=protected-access
+
+  def train(*args, per_example, **kwargs):
+    asked.append(per_example)
+    if len(asked) < 3:
+      raise RuntimeError("MPS backend out of memory")
+    return real(*args, per_example=per_example, **kwargs)
+
+  monkeypatch.setattr(fitting, "_train", train)
+
+  manifest = fitting.fit(job)
+
+  # Ten records an example, then five, then two: the manifest says what the
+  # adapter was trained with, which is what a completion then holds.
+  assert asked == [10, 5, 2]
+  assert manifest["records_per_example"] == 2
+  assert manifest["fit"]["status"] == "fitted"
+  shrunk = [
+      e for e in _events(capsys.readouterr().out)
+      if e["event"] == "nemo_fit_shrunk"
+  ]
+  assert [(e["was"], e["records_per_example"]) for e in shrunk] == [(10, 5),
+                                                                    (5, 2)]
+
+
+def test_a_number_the_launch_fixed_is_not_shrunk(job, monkeypatch):
+  from sdfb_nemo import fit as fitting
+
+  guards.apply()
+  job["spec"]["records_per_example"] = 4
+
+  def train(*_args, **_kwargs):
+    raise RuntimeError("MPS backend out of memory")
+
+  monkeypatch.setattr(fitting, "_train", train)
+
+  with pytest.raises(RuntimeError, match="out of memory"):
+    fitting.fit(job)

@@ -546,6 +546,31 @@ def test_refused_records_are_made_up_for_by_more_completions():
   assert client.call_count > 1
 
 
+def test_a_later_batch_asks_once_for_what_an_earlier_one_learned():
+  ctx = _fitted_ctx()
+  plan = plan_fit(ctx)
+  pool = [frame.encode_row(row, plan.columns) for row in ctx.reference_rows]
+  client = _HalfValid(pool)
+  engine = B5NemoSafeSynthesizerEngine()
+  engine.setup(client, ctx)
+
+  first = list(engine.generate_batch(12, GenerationConfig(seed=5)))
+  requests_of_first = client.call_count
+  second = list(engine.generate_batch(12, GenerationConfig(seed=6)))
+
+  # The first batch believed every record and had to ask again; the second
+  # sized its request from the share the first one saw.
+  assert len(first) == len(second) == 12
+  assert requests_of_first > 1
+  assert client.call_count - requests_of_first == 1
+  # The rows do not depend on what was learned: a fresh engine, which asks
+  # in more requests, writes the same second batch.
+  fresh = B5NemoSafeSynthesizerEngine()
+  fresh.setup(_HalfValid(pool), ctx)
+  again = list(fresh.generate_batch(12, GenerationConfig(seed=6)))
+  assert [r.model_dump() for r in again] == [r.model_dump() for r in second]
+
+
 def test_a_table_with_no_adapter_fails_when_asked_for_rows_not_before():
   ctx = _ctx()  # no adapter store
   engine = B5NemoSafeSynthesizerEngine()

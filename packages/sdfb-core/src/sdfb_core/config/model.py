@@ -452,7 +452,8 @@ class NemoSettings(_Section):
   fit_seconds_cap: int = _const(ge=1)
   # Records in a training example, hence in a completion (NeMo's
   # max_sequences_per_example). None = as many as the served context holds,
-  # at most NeMo's ten.
+  # at most NeMo's ten, halved by the fit itself when the GPU runs out of
+  # memory; a number set here is never changed.
   records_per_example: int | None = _const(ge=1)
   # The adapter's rank, which the model server is started with as its
   # --max-lora-rank. Its text reads as the number: a flag carries every

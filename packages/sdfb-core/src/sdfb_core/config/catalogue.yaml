@@ -669,7 +669,7 @@ settings:
     down: Shorter sequences that fit a smaller GPU and a smaller served context, at more steps for the same
       records.
     unit: records
-    null_means: as many as the served context holds, at most NeMo's ten
+    null_means: as many as the served context holds, at most NeMo's ten; halved when the GPU runs out of memory
     adrs:
     - '0054'
   nemo.lora_rank:

@@ -68,3 +68,7 @@ TEMPLATE_PATH="gs://${DATAFLOW_BUCKET}/templates/sdfb-${IMAGE_TAG}-template.json
 # Model layout per docs/MODEL_LAYOUT.md — the only two staged models (spec §Models).
 MODEL_URI="gs://${MODELS_BUCKET}/synthetic/models/qwen3/4b-instruct-2507/v1/"
 EMBEDDER_URI="gs://${MODELS_BUCKET}/synthetic/models/embedders/bge-small-en-v1.5/v1/"
+# The base model b5_nemo_safe_synthesizer fine-tunes (ADR 0054), staged by
+# 05b_stage_nemo_model.sh. NeMo picks its prompt template from the family
+# named in the path.
+NEMO_MODEL_URI="gs://${MODELS_BUCKET}/synthetic/models/smollm3/3b/v1/"

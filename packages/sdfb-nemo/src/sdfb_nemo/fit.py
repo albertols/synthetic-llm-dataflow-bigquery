@@ -68,7 +68,9 @@ from sdfb_nemo.backend import (
     STOPPED_BY_SECONDS,
     FitWatch,
     fit_backend,
+    is_out_of_memory,
     python_version,
+    release_memory,
     say,
 )
 from sdfb_nemo.device import CUDA, Device, choose
@@ -90,6 +92,9 @@ _ADAPTER_FILES = (
     "dataset_schema.json",
 )
 _PANDAS_DTYPE = {"int": "Int64", "bool": "boolean", "float": "float64"}
+# A second attempt after running out of memory gets at least this long,
+# however much of the cap the first one used.
+_MIN_ATTEMPT_SECONDS = 120.0
 
 
 class UnfittableError(Exception):
@@ -192,6 +197,78 @@ def _token_counts(frame: pd.DataFrame, tokenizer: Any) -> list[int]:
   return [len(ids) for ids in encoded]
 
 
+def _train(
+    job: dict[str, Any],
+    frame: pd.DataFrame,
+    family: type[ModelMetadata],
+    model_path: Path,
+    workdir: Workdir,
+    *,
+    context: int,
+    per_example: int,
+    device: Device,
+    seconds_cap: float,
+) -> tuple[Any, Any, FitWatch]:
+  """One attempt: NeMo's data processing and training with ``per_example``
+    records an example. Returns the synthesizer, the backend and the watch."""
+  spec = job["spec"]
+  overrides: dict[str, Any] = {
+      "training.pretrained_model":
+          str(model_path),
+      "training.lora_r":
+          int(spec["lora_rank"]),
+      "training.rope_scaling_factor":
+          1,
+      "data.holdout":
+          0,
+      "data.max_sequences_per_example":
+          per_example,
+      "data.random_state":
+          int(spec["seed"]),
+      "replace_pii":
+          None,
+      "evaluation.enabled":
+          False,
+      "emit_telemetry":
+          False,
+      "preflight.disabled_checks": [
+          *_PREFLIGHT_OFF,
+          *(() if device.kind == CUDA else _PREFLIGHT_OFF_WITHOUT_CUDA)
+      ],
+  }
+  if spec.get("fit_records"):
+    overrides["training.num_input_records_to_sample"] = int(spec["fit_records"])
+  params = SafeSynthesizerParameters.from_params(**overrides)
+  synthesizer = SafeSynthesizer(
+      config=params, workdir=workdir,
+      emit_telemetry=False).with_data_source(frame)
+  # `process_data` builds the family's metadata from the config unless one
+  # is there already: this one carries the served context.
+  synthesizer._llm_metadata = _metadata(  # pylint: disable=protected-access
+      family, model_path, workdir, context, per_example)
+  synthesizer.process_data()
+
+  watch = FitWatch(
+      device,
+      seconds_cap=seconds_cap,
+      heartbeat_seconds=float(job.get("heartbeat_seconds", 30)))
+  # What `SafeSynthesizer.train()` does, with this job's backend class.
+  backend = fit_backend(device, int(spec["seed"]))(
+      params=synthesizer._nss_config,  # pylint: disable=protected-access
+      model_metadata=synthesizer._llm_metadata,  # pylint: disable=protected-access
+      training_dataset=Dataset.from_pandas(synthesizer._training_df),  # pylint: disable=protected-access
+      action_executor=None,
+      verbose_logging=True,
+      maybe_split_dataset=True,
+      artifact_path=None,
+      workdir=workdir,
+      callbacks=[watch],
+  )
+  backend.load_model()
+  backend.train()
+  return synthesizer, backend, watch
+
+
 def fit(job: dict[str, Any]) -> dict[str, Any]:
   """Run the fit ``job`` describes and return the manifest it left."""
   spec = job["spec"]
@@ -246,66 +323,52 @@ def fit(job: dict[str, Any]) -> dict[str, Any]:
       record_tokens_max=max(counts),
       records_per_example=per_example)
 
-  overrides: dict[str, Any] = {
-      "training.pretrained_model":
-          str(model_path),
-      "training.lora_r":
-          int(spec["lora_rank"]),
-      "training.rope_scaling_factor":
-          1,
-      "data.holdout":
-          0,
-      "data.max_sequences_per_example":
-          per_example,
-      "data.random_state":
-          int(spec["seed"]),
-      "replace_pii":
-          None,
-      "evaluation.enabled":
-          False,
-      "emit_telemetry":
-          False,
-      "preflight.disabled_checks": [
-          *_PREFLIGHT_OFF,
-          *(() if device.kind == CUDA else _PREFLIGHT_OFF_WITHOUT_CUDA)
-      ],
-  }
-  if spec.get("fit_records"):
-    overrides["training.num_input_records_to_sample"] = int(spec["fit_records"])
-  params = SafeSynthesizerParameters.from_params(**overrides)
-  synthesizer = SafeSynthesizer(
-      config=params, workdir=workdir,
-      emit_telemetry=False).with_data_source(frame)
-  # `process_data` builds the family's metadata from the config unless one
-  # is there already: this one carries the served context.
-  synthesizer._llm_metadata = _metadata(  # pylint: disable=protected-access
-      family, model_path, workdir, context, per_example)
-  synthesizer.process_data()
-
-  watch = FitWatch(
-      device,
-      seconds_cap=float(spec["fit_seconds_cap"]),
-      heartbeat_seconds=float(job.get("heartbeat_seconds", 30)))
-  # What `SafeSynthesizer.train()` does, with this job's backend class.
-  backend = fit_backend(device, int(spec["seed"]))(
-      params=synthesizer._nss_config,  # pylint: disable=protected-access
-      model_metadata=synthesizer._llm_metadata,  # pylint: disable=protected-access
-      training_dataset=Dataset.from_pandas(synthesizer._training_df),  # pylint: disable=protected-access
-      action_executor=None,
-      verbose_logging=True,
-      maybe_split_dataset=True,
-      artifact_path=None,
-      workdir=workdir,
-      callbacks=[watch],
-  )
+  # As many records an example as the context holds, and then as the
+  # accelerator's memory holds: a fit that runs out of it starts again with
+  # half as many, unless the launch fixed the number itself.
   started = time.monotonic()
-  backend.load_model()
-  backend.train()
+  attempt = 0
+  while True:
+    attempt += 1
+    smaller = max(1, per_example // 2)
+    try:
+      synthesizer, backend, watch = _train(
+          job,
+          frame,
+          family,
+          model_path,
+          Workdir(
+              base_path=work_dir,
+              config_name=f"sdfb-{attempt}",
+              dataset_name=job["key"]),
+          context=context,
+          per_example=per_example,
+          device=device,
+          seconds_cap=max(
+              _MIN_ATTEMPT_SECONDS,
+              float(spec["fit_seconds_cap"]) - (time.monotonic() - started)))
+      break
+    except Exception as error:  # pylint: disable=broad-exception-caught
+      shrinkable = (
+          is_out_of_memory(error) and per_example > 1 and
+          not spec.get("records_per_example"))
+      if not shrinkable:
+        raise
+    # Outside the handler: the failed attempt's model is no longer held by
+    # a traceback when its memory is given back.
+    say("nemo_fit_shrunk",
+        key=job["key"],
+        attempt=attempt,
+        records_per_example=smaller,
+        was=per_example,
+        reason="out of accelerator memory")
+    per_example = smaller
+    release_memory(device)
   seconds = time.monotonic() - started
 
   manifest = _manifest(job, device, synthesizer, backend, watch, seconds,
                        counts, columns)
-  adapter = Path(workdir.adapter_path)
+  adapter = Path(backend.workdir.adapter_path)
   for name in _ADAPTER_FILES:
     shutil.copyfile(adapter / name, out_dir / name)
   (out_dir / MANIFEST_NAME).write_text(

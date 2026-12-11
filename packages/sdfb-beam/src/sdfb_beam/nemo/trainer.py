@@ -125,8 +125,11 @@ class SubprocessTrainer:
             "key": plan.spec.key(),
             "spec": plan.spec.model_dump(mode="json"),
             "rows_path": str(rows_path),
-            "base_model_dir": base_model_dir,
-            "out_dir": out_dir,
+            # The fit runs in its scratch directory: a model named
+            # relative to this process's (a checkout's `models/...`) is
+            # resolved here.
+            "base_model_dir": str(Path(base_model_dir).resolve()),
+            "out_dir": str(Path(out_dir).resolve()),
             "work_dir": str(scratch / "nemo"),
             "device": self.device,
             "heartbeat_seconds": self.heartbeat_seconds,

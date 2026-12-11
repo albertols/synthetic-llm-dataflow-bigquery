@@ -87,3 +87,17 @@ tiers:
            # cross-process vLLM spawn mutex keeps one server per worker)
     params: {num_rows: "10000000", batch_size: "10000", initial_workers: "4", autoscaling: fixed, sdk_containers: multi}
     job: {max_workers: "4", num_workers: "4", sdk_containers: multi}
+  B5S0:    # b5_nemo_safe_synthesizer CPU smoke (ADR 0054): fake client and fake
+           # trainer. The fit branch, its gate, the adapter store under the
+           # job's temp location and the BQ write path, with no GPU and no model
+    params: {engine: b5_nemo_safe_synthesizer, client_type: fake, gpu: "", sdk_containers: "", vllm_dtype: "", vllm_max_model_len: "", embedder_uri: "", batch_size: "256"}
+    job: {machine_type: e2-standard-8, accelerator: ""}
+  B5T4:    # b5 on the project's T4: SmolLM3-3B (05b_stage_nemo_model.sh) is
+           # fine-tuned once in the job, in float16, and served with its
+           # adapter. Workers run the NeMo image (06b_build_nemo_image.sh).
+           # The served context is halved: a T4 has no room to train on
+           # 8k-token examples beside a 3B model
+    params: {engine: b5_nemo_safe_synthesizer, model_uri: "gs://{MODELS_BUCKET}/synthetic/models/smollm3/3b/v1/", embedder_uri: "", batch_size: "256", num_rows: "500", vllm_max_model_len: "4096"}
+  B5T4w:   # identical rerun of B5T4: the adapter is found again and nothing is
+           # fitted (nemo_fit_cached), so the job is generation only
+    params: {engine: b5_nemo_safe_synthesizer, model_uri: "gs://{MODELS_BUCKET}/synthetic/models/smollm3/3b/v1/", embedder_uri: "", batch_size: "256", num_rows: "500", vllm_max_model_len: "4096"}

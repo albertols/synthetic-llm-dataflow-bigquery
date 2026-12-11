@@ -127,6 +127,22 @@ def test_the_fit_is_given_the_rows_as_the_model_is_taught_them(
   assert "NeMo says something" in (scratch / "fit.log").read_text()
 
 
+def test_a_model_named_relative_to_the_launch_is_found_from_the_scratch(
+    plan, rows, scratch, tmp_path, monkeypatch):
+  # The local stack names its weights relative to the repository, and the
+  # fit runs in a directory of its own.
+  (tmp_path / "models" / "tiny").mkdir(parents=True)
+  monkeypatch.chdir(tmp_path)
+
+  status = SubprocessTrainer(device="cpu").fit(
+      plan, rows, "out", base_model_dir="models/tiny", scratch_dir=str(scratch))
+
+  assert status == FITTED
+  seen = json.loads((tmp_path / "out" / "seen.json").read_text())
+  assert seen["job"]["base_model_dir"] == str(
+      (tmp_path / "models" / "tiny").resolve())
+
+
 def test_an_unfittable_table_is_an_answer_not_a_failure(plan, rows, scratch,
                                                         tmp_path, monkeypatch,
                                                         caplog):

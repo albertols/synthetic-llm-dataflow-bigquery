@@ -124,6 +124,8 @@ class B5NemoSafeSynthesizerEngine(B2LibraryEngine):
     self._client: TextCompletionClient | None = None
     self._served = ""
     self._key = ""
+    # (sequences, records drawn, records valid) over this table's batches.
+    self._tally: tuple[int, int, int] = (0, 0, 0)
     self._plan_ready = False
 
   # -- lifecycle ----------------------------------------------------------
@@ -153,6 +155,7 @@ class B5NemoSafeSynthesizerEngine(B2LibraryEngine):
     self._client = None
     self._served = ""
     self._key = ""
+    self._tally = (0, 0, 0)
     self._plan_ready = False
     super().teardown()
 
@@ -345,8 +348,15 @@ class B5NemoSafeSynthesizerEngine(B2LibraryEngine):
     drawn = valid = sequences = cut = 0
     per_sequence = float(max(1, manifest.records_per_example))
     most = math.ceil(n * _MAX_DRAWS_PER_ROW / per_sequence)
+    # What earlier batches saw sizes this batch's first request, so one
+    # request usually suffices and the server decodes it all together. The
+    # rows do not depend on it: they are the first ``n`` valid records in
+    # seed order, however the seeds were split into requests.
+    seen_share, seen_per_sequence = self._seen()
+    if seen_per_sequence:
+      per_sequence = seen_per_sequence
     while len(rows) < n and sequences < most:
-      share = max(valid / drawn if drawn else 1.0, _MIN_VALID_SHARE)
+      share = max(valid / drawn if drawn else seen_share, _MIN_VALID_SHARE)
       if sequences and drawn:
         per_sequence = max(drawn / sequences, 1.0)
       ask = math.ceil((n - len(rows)) / (share * per_sequence))
@@ -380,6 +390,7 @@ class B5NemoSafeSynthesizerEngine(B2LibraryEngine):
             reasons[reason] += 1
     rows = rows[:n]
     short = n - len(rows)
+    self._note(sequences, drawn, valid)
     log_milestone(
         "nemo_sampled",
         level=logging.WARNING if short else logging.INFO,
@@ -394,6 +405,20 @@ class B5NemoSafeSynthesizerEngine(B2LibraryEngine):
         reasons=json.dumps(dict(reasons.most_common()), separators=(",", ":")),
     )
     return rows
+
+  def _seen(self) -> tuple[float, float]:
+    """The valid share and the records a sequence that earlier batches of
+        this table saw: ``(1.0, 0.0)`` before any (0 = no estimate yet)."""
+    sequences, drawn, valid = self._tally
+    if not sequences or not drawn:
+      return 1.0, 0.0
+    return valid / drawn, max(drawn / sequences, 1.0)
+
+  def _note(self, sequences: int, drawn: int, valid: int) -> None:
+    # One tuple, replaced whole: threads of a process share the engine, and
+    # a batch lost from the tally only makes the next request a little off.
+    seen = self._tally
+    self._tally = (seen[0] + sequences, seen[1] + drawn, seen[2] + valid)
 
   def _refused_by_model(self, values: Mapping[str, object],
                         template: Mapping[str, object]) -> str | None:

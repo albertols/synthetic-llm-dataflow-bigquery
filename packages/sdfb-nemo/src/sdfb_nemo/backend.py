@@ -21,9 +21,11 @@ hold (CUDA with accelerated bfloat16). `fit_backend` subclasses it for:
                     job's seed
     a watch         a wall-clock cap, a heartbeat line for the caller's log,
                     and the loss curve for the manifest
-    other devices   float16 below CUDA capability 8.0; on Metal and the CPU,
-                    PyTorch's own AdamW instead of the paged bitsandbytes
-                    one, an explicit device map and no CUDA memory map
+    other devices   float16 below CUDA capability 8.0, with the adapter kept
+                    in float32 (`keep_trainable_in_float32`); on Metal and
+                    the CPU, PyTorch's own AdamW instead of the paged
+                    bitsandbytes one, an explicit device map and no CUDA
+                    memory map
 
 The methods overridden are not ones upstream calls public. `OVERRIDES` names
 them, `check_overrides` refuses to run against a release that lacks one, and
@@ -35,6 +37,7 @@ Design: docs/DESIGN.md §2 Engines
 
 from __future__ import annotations
 
+import gc
 import json
 import sys
 import time
@@ -78,6 +81,43 @@ def say(event: str, **fields: Any) -> None:
   print(json.dumps({"event": event, **fields}), flush=True)
 
 
+def keep_trainable_in_float32(model: Any) -> int:
+  """Cast the trainable parameters that are float16 to float32; return how
+    many were.
+
+    Under float16 (a GPU without accelerated bfloat16, a T4) the base model
+    is loaded as halves, and so are the adapter's weights. The trainer's
+    gradient scaler refuses to unscale half-precision gradients, so the
+    parameters that are trained stay in float32 and the forward pass runs
+    under autocast; the frozen ones stay as loaded. The parameter objects
+    are kept, so an optimizer already built on them still holds them.
+    """
+  cast = 0
+  for parameter in model.parameters():
+    if parameter.requires_grad and parameter.dtype == torch.float16:
+      parameter.data = parameter.data.float()
+      cast += 1
+  return cast
+
+
+def is_out_of_memory(error: BaseException) -> bool:
+  """Whether ``error`` is the accelerator running out of memory: CUDA's own
+    exception, or Metal's RuntimeError that says so."""
+  if isinstance(error, torch.OutOfMemoryError):
+    return True
+  return isinstance(error,
+                    RuntimeError) and "out of memory" in str(error).lower()
+
+
+def release_memory(device: Device) -> None:
+  """Give the accelerator's cached memory back before a second attempt."""
+  gc.collect()
+  if device.kind == CUDA:
+    torch.cuda.empty_cache()
+  elif device.kind == MPS:
+    torch.mps.empty_cache()
+
+
 class FitWatch(TrainerCallback):
   """The fit's clock: a cap, a heartbeat and the loss curve."""
 
@@ -94,16 +134,22 @@ class FitWatch(TrainerCallback):
     self.stopped_by = STOPPED_BY_RECORDS
     self.peak_memory_gb: float | None = None
 
-  def on_train_begin(self, args, state, control, **kwargs):
+  def on_train_begin(self, args, state, control, model=None, **kwargs):
     del args, control, kwargs
+    if self.started:
+      return  # NeMo's trainer announces the start to each callback twice
     self.started = self.last_beat = time.monotonic()
     self.max_steps = int(state.max_steps)
     if self.device.kind == CUDA:
       torch.cuda.reset_peak_memory_stats()
+    cast = 0
+    if self.device.precision == FP16 and model is not None:
+      cast = keep_trainable_in_float32(model)
     say("nemo_fit_begin",
         steps=self.max_steps,
         device=self.device.name,
-        precision=self.device.precision)
+        precision=self.device.precision,
+        float32_parameters=cast)
 
   def on_log(self, args, state, control, logs=None, **kwargs):
     del args, state, control, kwargs
@@ -206,6 +252,9 @@ __all__ = [
     "FitWatch",
     "check_overrides",
     "fit_backend",
+    "is_out_of_memory",
+    "keep_trainable_in_float32",
     "python_version",
+    "release_memory",
     "say",
 ]
