@@ -186,9 +186,9 @@ class TextCompletionClient(Protocol):
 
     `b5_nemo_safe_synthesizer` samples rows from a base model through a LoRA
     adapter the server was started with: no chat template, one continuation
-    per seed, held to a JSON Schema only when the caller gives one. It is a second Protocol, so `ModelClient` and
-    the engines that need nothing else are unchanged; an engine narrows with
-    `isinstance`.
+    per seed, held to a JSON Schema only when the caller gives one. It is a
+    second Protocol, so `ModelClient` and the engines that need nothing else
+    are unchanged; an engine narrows with `isinstance`.
 
     Real implementations: `sdfb_beam.handlers.vllm_client.VLLMModelClient`
     and its local subclass. Test implementation: `FakeModelClient`.
