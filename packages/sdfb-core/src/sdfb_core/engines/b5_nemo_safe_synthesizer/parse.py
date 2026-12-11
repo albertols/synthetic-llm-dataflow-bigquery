@@ -50,6 +50,7 @@ from __future__ import annotations
 
 import decimal
 import json
+import math
 from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
@@ -229,9 +230,12 @@ def record_schema(checks: Sequence[ColumnCheck]) -> dict[str, object]:
     It says what `refusal` checks as far as a schema says it: every column
     once, in the order the model was taught; each value of its column's
     JSON kind, or null where the column is NULLABLE; a category of the
-    reference sample where the column has a domain. Ranges are not in it
-    (not every guide enforces a number's bounds), nor what the table's
-    record model checks: `refusal` and the record model still decide.
+    reference sample where the column has a domain; a number inside the
+    reference sample's range. The first guided launch had the categories
+    without the ranges, and lost nearly every record of a wide table to two
+    number columns (2026-12-12). What a schema does not say (a decimal or a
+    timestamp written as text, what the table's record model checks) is
+    still `refusal`'s and the record model's.
     """
   properties: dict[str, object] = {}
   for check in checks:
@@ -243,17 +247,37 @@ def record_schema(checks: Sequence[ColumnCheck]) -> dict[str, object]:
       if column.nullable:
         values.append(None)
       properties[column.name] = {"enum": values}
-    else:
-      kind = _JSON_TYPE[column.wire]
-      properties[column.name] = {
-          "type": [kind, "null"] if column.nullable else kind
-      }
+      continue
+    value: dict[str, object] = {"type": _JSON_TYPE[column.wire]}
+    value.update(_bounds(check))
+    properties[column.name] = ({
+        "anyOf": [value, {
+            "type": "null"
+        }]
+    } if column.nullable else value)
   return {
       "type": "object",
       "properties": properties,
       "required": [check.column.name for check in checks],
       "additionalProperties": False,
   }
+
+
+def _bounds(check: ColumnCheck) -> dict[str, object]:
+  """`minimum` and `maximum` of a number column, as `refusal` holds them:
+    whole numbers for an integer column, so the guide allows no integer the
+    range check refuses."""
+  wire = check.column.wire
+  if wire not in (WIRE_INT, WIRE_FLOAT):
+    return {}
+  bounds: dict[str, object] = {}
+  if check.minimum is not None:
+    bounds["minimum"] = (
+        math.ceil(check.minimum) if wire == WIRE_INT else check.minimum)
+  if check.maximum is not None:
+    bounds["maximum"] = (
+        math.floor(check.maximum) if wire == WIRE_INT else check.maximum)
+  return bounds
 
 
 def whole_numbers(record: Mapping[str, object],

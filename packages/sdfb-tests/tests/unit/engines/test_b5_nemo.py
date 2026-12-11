@@ -582,10 +582,25 @@ def test_the_record_schema_says_what_the_checks_check():
   # A category of the sample; null only where the column is NULLABLE.
   assert properties["status"] == {"enum": ["open", "paid", "void"]}
   assert properties["shipped"] == {"enum": [False, True, None]}
-  # Otherwise the column's JSON kind: a number's range is not a schema's.
-  assert properties["quantity"] == {"type": ["integer", "null"]}
-  assert properties["ratio"] == {"type": ["number", "null"]}
-  assert properties["amount"] == {"type": ["string", "null"]}
+  # A number inside the sample's range, whole bounds for an integer; null
+  # beside it where the column is NULLABLE.
+  null = {"type": "null"}
+  assert properties["quantity"] == {
+      "anyOf": [{
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4
+      }, null]
+  }
+  assert properties["ratio"] == {
+      "anyOf": [{
+          "type": "number",
+          "minimum": 0.0,
+          "maximum": 2.0
+      }, null]
+  }
+  # A decimal travels as text: its range is `refusal`'s, not the schema's.
+  assert properties["amount"] == {"anyOf": [{"type": "string"}, null]}
   # What the schema allows, the checks accept.
   checks = parse.column_checks(columns, profiles)
   for row in ctx.reference_rows[:20]:
