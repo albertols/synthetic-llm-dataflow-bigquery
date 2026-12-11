@@ -463,6 +463,9 @@ class NemoSettings(_Section):
   row_temperature: float = _const(gt=0.0)
   # Completions one request keeps in flight on the server.
   sequences_per_request: int = _const(ge=1)
+  # Whether the server holds each completion to one record of the table's
+  # own shape (schema) or lets the model write as it was taught (off).
+  record_guide: Annotated[Literal["off", "schema"], _OFF] = _const()
 
 
 class GuardrailSettings(_Section):

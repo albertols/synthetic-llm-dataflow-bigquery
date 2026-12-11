@@ -56,6 +56,7 @@ from sdfb_core.engines.b5_nemo_safe_synthesizer.frame import (
     WIRE_BOOL,
     WIRE_FLOAT,
     WIRE_INT,
+    WIRE_STR,
     ModelColumn,
     wire_value,
 )
@@ -194,6 +195,48 @@ def column_checks(
   return checks
 
 
+_JSON_TYPE = {
+    WIRE_STR: "string",
+    WIRE_INT: "integer",
+    WIRE_FLOAT: "number",
+    WIRE_BOOL: "boolean",
+}
+
+
+def record_schema(checks: Sequence[ColumnCheck]) -> dict[str, object]:
+  """The JSON Schema of one record, for a server that can hold a completion
+    to a schema (`nemo.record_guide: schema`).
+
+    It says what `refusal` checks as far as a schema says it: every column
+    once, in the order the model was taught; each value of its column's
+    JSON kind, or null where the column is NULLABLE; a category of the
+    reference sample where the column has a domain. Ranges are not in it
+    (not every guide enforces a number's bounds), nor what the table's
+    record model checks: `refusal` and the record model still decide.
+    """
+  properties: dict[str, object] = {}
+  for check in checks:
+    column = check.column
+    if check.domain is not None:
+      # A fixed order: the schema's text is what a server caches a guide by.
+      values: list[object] = sorted(
+          check.domain, key=lambda value: (type(value).__name__, str(value)))
+      if column.nullable:
+        values.append(None)
+      properties[column.name] = {"enum": values}
+    else:
+      kind = _JSON_TYPE[column.wire]
+      properties[column.name] = {
+          "type": [kind, "null"] if column.nullable else kind
+      }
+  return {
+      "type": "object",
+      "properties": properties,
+      "required": [check.column.name for check in checks],
+      "additionalProperties": False,
+  }
+
+
 def whole_numbers(record: Mapping[str, object],
                   columns: Sequence[ModelColumn]) -> dict[str, object]:
   """``record`` with an integer column's value as an integer where the
@@ -267,6 +310,7 @@ __all__ = [
     "ColumnCheck",
     "column_checks",
     "parse_completion",
+    "record_schema",
     "refusal",
     "whole_numbers",
 ]

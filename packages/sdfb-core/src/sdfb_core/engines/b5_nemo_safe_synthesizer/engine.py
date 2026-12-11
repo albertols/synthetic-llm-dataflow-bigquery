@@ -74,6 +74,7 @@ from sdfb_core.engines.b5_nemo_safe_synthesizer.parse import (
     ColumnCheck,
     column_checks,
     parse_completion,
+    record_schema,
     refusal,
     whole_numbers,
 )
@@ -94,6 +95,10 @@ _MAX_DRAWS_PER_ROW = 4
 # The valid share a redraw is sized for is never assumed below this.
 _MIN_VALID_SHARE = 0.25
 RECORD_MODEL = "record_model"
+# `nemo.record_guide`: each completion held to one record's JSON Schema.
+RECORD_GUIDE_SCHEMA = "schema"
+# A guided record's token budget, over the longest record the fit saw.
+_GUIDED_TOKEN_MARGIN = 1.25
 # A reason of the sampling loop's own: a completion request that failed.
 REQUEST_ERROR = "request_error"
 
@@ -126,6 +131,10 @@ class B5NemoSafeSynthesizerEngine(B2LibraryEngine):
     self._checks: list[ColumnCheck] = []
     # The manifest's columns this engine knows, the ones it checks.
     self._known: tuple[ModelColumn, ...] = ()
+    # The record's JSON Schema when `nemo.record_guide` is `schema`, and the
+    # token budget of one guided record.
+    self._guide: dict[str, object] | None = None
+    self._guided_tokens = 0
     self._columns: tuple[ModelColumn, ...] = ()
     self._client: TextCompletionClient | None = None
     self._served = ""
@@ -158,6 +167,8 @@ class B5NemoSafeSynthesizerEngine(B2LibraryEngine):
     self._names = ()
     self._checks = []
     self._known = ()
+    self._guide = None
+    self._guided_tokens = 0
     self._columns = ()
     self._client = None
     self._served = ""
@@ -242,6 +253,14 @@ class B5NemoSafeSynthesizerEngine(B2LibraryEngine):
     known = [by_name[name] for name in self._names if name in by_name]
     self._known = tuple(known)
     self._checks = column_checks(known, self._profiles)
+    if ctx.generator_config.nemo.record_guide == RECORD_GUIDE_SCHEMA:
+      self._guide = record_schema(self._checks)
+      # One record's budget: the longest the fit saw and a margin, inside
+      # the budget of a whole completion. A record cut short is drawn again.
+      longest = manifest.fit.tokens_per_record_max or math.ceil(
+          manifest.max_tokens / max(1, manifest.records_per_example))
+      self._guided_tokens = min(manifest.max_tokens,
+                                math.ceil(longest * _GUIDED_TOKEN_MARGIN) + 16)
     self._columns = tuple(c for c in known if c.name not in claimed)
     written = {column.name for column in self._columns}
     # No pool is built for a text column the model writes.
@@ -354,18 +373,22 @@ class B5NemoSafeSynthesizerEngine(B2LibraryEngine):
     rows: list[dict[str, object]] = []
     reasons: Counter[str] = Counter()
     drawn = valid = sequences = cut = 0
-    per_sequence = float(max(1, manifest.records_per_example))
+    # Held to the record's schema, a completion is one record; left to the
+    # model, as many as a training example held.
+    guide = self._guide
+    per_sequence = 1.0 if guide else float(max(1, manifest.records_per_example))
+    max_tokens = self._guided_tokens if guide else manifest.max_tokens
     most = math.ceil(n * _MAX_DRAWS_PER_ROW / per_sequence)
     # What earlier batches saw sizes this batch's first request, so one
     # request usually suffices and the server decodes it all together. The
     # rows do not depend on it: they are the first ``n`` valid records in
     # seed order, however the seeds were split into requests.
     seen_share, seen_per_sequence = self._seen()
-    if seen_per_sequence:
+    if seen_per_sequence and not guide:
       per_sequence = seen_per_sequence
     while len(rows) < n and sequences < most:
       share = max(valid / drawn if drawn else seen_share, _MIN_VALID_SHARE)
-      if sequences and drawn:
+      if sequences and drawn and not guide:
         per_sequence = max(drawn / sequences, 1.0)
       ask = math.ceil((n - len(rows)) / (share * per_sequence))
       ask = max(1, min(ask, most - sequences))
@@ -373,11 +396,12 @@ class B5NemoSafeSynthesizerEngine(B2LibraryEngine):
           manifest.prompt,
           model=self._served,
           seeds=[rng.getrandbits(63) for _ in range(ask)],
-          max_tokens=manifest.max_tokens,
+          max_tokens=max_tokens,
           temperature=settings.row_temperature,
           top_p=manifest.top_p,
           repetition_penalty=manifest.repetition_penalty,
           max_in_flight=settings.sequences_per_request,
+          json_schema=guide,
       )
       sequences += ask
       for completion in completions:
@@ -415,6 +439,7 @@ class B5NemoSafeSynthesizerEngine(B2LibraryEngine):
         valid=valid,
         rejected=sum(reasons.values()),
         short=short,
+        guide=settings.record_guide,
         reasons=json.dumps(dict(reasons.most_common()), separators=(",", ":")),
     )
     return rows

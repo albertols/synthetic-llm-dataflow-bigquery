@@ -698,6 +698,19 @@ settings:
     down: Less memory on the server and a slower launch.
     adrs:
     - '0054'
+  nemo.record_guide:
+    label: Record guide
+    group: Rows (b5)
+    purpose: Whether the model server holds each completion to one record of the table's own shape (schema),
+      every column once and a category of the reference sample where a column has few, or lets the model
+      write as it was taught (off).
+    up: 'schema: every completion is a record with known categories, so a wide table or a fit cut short
+      still lands its rows; one record a request, and a category is the sample''s whatever the model would
+      have written.'
+    down: 'off: completions as NeMo samples them, several records each; right for an adapter fitted long
+      enough to write the table by itself.'
+    adrs:
+    - '0054'
   guardrails.env:
     label: Threshold tier
     group: Gate

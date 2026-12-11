@@ -1,11 +1,72 @@
 # `b5_nemo_safe_synthesizer` on the local stack: what a fine-tuned row model lands
 
-**Status:** EVIDENCE, first pass (2026-12-11). Every number is a reading on the Apple Silicon local stack ([ADR 0047](../adr/0047-local-macos-inference-and-emulators.md)): NeMo Safe Synthesizer fine-tuning on Metal, vllm-metal serving, BigQuery and GCS emulators. **Nothing here is a reading on CUDA or on Dataflow**, and none can be turned into one: a fit on this machine is a fraction of the one NVIDIA's recipe gives on its own hardware.
+**Status:** EVIDENCE (2026-12-11), the local campaign. Every number is a reading on the Apple Silicon local stack ([ADR 0047](../adr/0047-local-macos-inference-and-emulators.md)): NeMo Safe Synthesizer fine-tuning on Metal, vllm-metal serving, BigQuery and GCS emulators. **Nothing here is a reading on CUDA or on Dataflow**, and none can be turned into one: a fit on this machine is a fraction of the one NVIDIA's recipe gives on its own hardware.
 **Decision record:** [ADR 0054](../adr/0054-b5-nemo-safe-synthesizer.md) (what the engine is, the fit stage, what is open).
 **Reads beside:** [`2026-12-08-engines-compared.md`](2026-12-08-engines-compared.md), whose stored sweeps of the other engines are the comparison here, on its protocol and with its evaluator.
 **Regenerate:** `uv run --no-sync python3 scripts/doc/make_b5_nemo_figures.py` (figures), `--doc` (the tables below). Every number is typed once, in that script's `MEASURED` block.
 
-## 1. The one table measured against the other engines
+```mermaid
+flowchart LR
+  classDef beam  fill:#eb6834,color:#fff,stroke:#b44f26
+  classDef gpu   fill:#7a3fd1,color:#fff,stroke:#5a2f9d
+  classDef store fill:#2a78d6,color:#fff,stroke:#1d5599
+  classDef cpu   fill:#1baf7a,color:#fff,stroke:#127a55
+  classDef data  fill:#6b7280,color:#fff,stroke:#4b5563
+
+  S[("🗄️ source table<br/>emulator")]:::store --> F["🔀 FitAdapterDoFn<br/>one a table"]:::beam
+  F --> N["🧠 NeMo fit<br/>Metal, capped"]:::gpu
+  N --> A[("📄 adapter<br/>+ manifest")]:::store
+  A --> V["🧠 vllm-metal<br/>base + adapters"]:::gpu
+  K["⚙️ b2_library<br/>keys, fan-out"]:::cpu --> E["⚙️ b5 engine<br/>parse, check, refuse"]:::cpu
+  V <--> E
+  E --> L[("🗄️ landing tables")]:::store
+  L --> Q["⚙️ sdfb-eval<br/>offline"]:::cpu
+  Q --> R["📄 scoreboard"]:::data
+```
+
+What each launch below is: the unchanged launcher on `FnApiRunner`, a real fit in the DAG's fit stage, the production model client over a local server started with the fitted adapters, rows landed in the emulator, and the evaluator scoring them against the source.
+
+## 1. Which tables land
+
+![b5-nemo-tables](assets/b5-nemo-tables.png)
+
+**Claim: with every fit capped at fifteen minutes on this machine, the tables of 8 to 19 columns land every row asked, and the tables of 67 and 92 columns land none.** One launch a table or relational model, `nemo.fit_seconds_cap: 900`. The clock stops every fit here long before a pass over its examples (`fit_stopped_by=seconds` on all of them): a narrow table gets tens of optimizer steps, a wide one, whose record is over a thousand tokens, a dozen.
+
+<!-- launches:begin -->
+| table | launch | base model | columns the model writes | optimizer steps | fit | loss | lines written | accepted | rows landed of asked |
+|---|---|---|---:|---:|---:|---|---:|---:|---:|
+| `payments.transactions` | `b5-smoke-2 (run_local.py)` | TinyLlama 1.1B | 11 | 11 | 248 s | 0.90 → 0.70 | 607 | 385 (63 %) | 300 of 300 |
+| `payments.transactions` | `b5-smoke-3 (run_local.py)` | TinyLlama 1.1B | 11 | found | — | — | 492 | 308 (63 %) | 300 of 300 |
+| `payments.transactions` | `20261211T154908Z-transactions-b5_nemo_safe_synthesizer-b5-tiny` | TinyLlama 1.1B | 10 | 50 | 914 s | 0.90 → 0.53 | 5,035 | 4,832 (96 %) | 4,655 of 4,655 |
+| `nyc_taxi.trips` | `20261211T161640Z-trips-b5_nemo_safe_synthesizer-b5-tiny` | TinyLlama 1.1B | 19 | 26 | 928 s | 0.43 → 0.27 | 3,749 | 77 (2 %) | 77 of 1,024 |
+| `nyc_taxi.trips` | `20261211T165838Z-trips-b5_nemo_safe_synthesizer-b5-tiny` | TinyLlama 1.1B | 19 | 26 (found) | 928 s | 0.43 → 0.27 | 2,128 | 2,033 (96 %) | 2,000 of 2,000 |
+| `accidents_es.accidents` | `20261211T170852Z-people-b5_nemo_safe_synthesizer-b5-tiny` | TinyLlama 1.1B | 10 | 39 | 905 s | 0.87 → 0.46 | 348 | 173 (50 %) | 173 of 300 |
+| `accidents_es.people` | `20261211T170852Z-people-b5_nemo_safe_synthesizer-b5-tiny` | TinyLlama 1.1B | 8 | 83 | 911 s | 0.45 → 0.10 | 444 | 424 (95 %) | 415 of 415 |
+| `housing_es.certificates` | `20261211T192041Z-certificates-b5_nemo_safe_synthesizer-b5-smol` | SmolLM3 3B | 67 | 16 | 953 s | 0.89 → 0.63 | 1,873 | 0 (0 %) | 0 of 150 |
+| `mortgages.applications` | `20261211T183016Z-applications-b5_nemo_safe_synthesizer-b5-smol` | SmolLM3 3B | 92 | 13 | 916 s | 0.63 → 0.45 | 2,405 | 1 (0 %) | 1 of 150 |
+<!-- launches:end -->
+
+What is refused, by reason (`nemo_sampled`):
+
+<!-- refusals:begin -->
+| table | launch | lines refused | most frequent reasons |
+|---|---|---:|---|
+| `payments.transactions` | `b5-smoke-2 (run_local.py)` | 222 | `unknown_column` 64, `invalid_json` 44, `missing_column` 36, `truncated` 24, `range:user_id` 22, others 32 |
+| `payments.transactions` | `b5-smoke-3 (run_local.py)` | 184 | `invalid_json` 73, `range:user_id` 32, `domain:channel` 22, `truncated` 19, `unknown_column` 14, others 24 |
+| `payments.transactions` | `20261211T154908Z-transactions-b5_nemo_safe_synthesizer-b5-tiny` | 203 | `invalid_json` 109, `missing_column` 42, `range:amount` 16, `unknown_column` 16, `type:merchant_state` 10, others 10 |
+| `nyc_taxi.trips` | `20261211T161640Z-trips-b5_nemo_safe_synthesizer-b5-tiny` | 3,672 | `type:passenger_count` 3,581, `unknown_column` 40, `type:vendor_id` 17, `invalid_json` 9, `domain:vendor_id` 8, others 17 |
+| `nyc_taxi.trips` | `20261211T165838Z-trips-b5_nemo_safe_synthesizer-b5-tiny` | 95 | `type:vendor_id` 19, `unknown_column` 17, `record_model` 17, `domain:vendor_id` 11, `domain:rate_code` 4, others 27 |
+| `accidents_es.accidents` | `20261211T170852Z-people-b5_nemo_safe_synthesizer-b5-tiny` | 175 | `invalid_json` 85, `truncated` 52, `range:coordenada_x_utm` 19, `domain:distrito` 5, `domain:tipo_accidente` 5, others 9 |
+| `accidents_es.people` | `20261211T170852Z-people-b5_nemo_safe_synthesizer-b5-tiny` | 20 | `invalid_json` 10, `domain:tipo_persona` 3, `domain:rango_edad` 2, `domain:tipo_vehiculo` 1, `unknown_column` 1, others 3 |
+| `housing_es.certificates` | `20261211T192041Z-certificates-b5_nemo_safe_synthesizer-b5-smol` | 1,873 | `invalid_json` 1,131, `domain:comarca` 208, `domain:zona_climatica` 102, `unknown_column` 77, `domain:nom_provincia` 65, others 290 |
+| `mortgages.applications` | `20261211T183016Z-applications-b5_nemo_safe_synthesizer-b5-smol` | 2,404 | `invalid_json` 1,879, `missing_column` 168, `domain:derived_msa_md` 104, `truncated` 79, `unknown_column` 64, others 110 |
+<!-- refusals:end -->
+
+- **The narrow tables.** `people`, `transactions` and `trips` have nineteen lines accepted in twenty and land every row asked. The reasons name what is left: a handful of lines that are not the table's JSON, and values outside what the reference sample holds (`range:<column>`, `domain:<column>`), which the engine refuses by design, as `b2_library` never writes one.
+- **`accidents`: a short parent.** Its records are twice as long as `people`'s, so the same fifteen minutes were half as many steps, and one line in two is refused. The engine asks for at most four draws a row, sized on the records a full training example holds; these completions held fewer, so the batch came out short and said so (`nemo_sampled short=`). Its children were generated for the parents that landed (§3).
+- **The wide tables.** Nothing lands. What their adapters write is read in §5.
+
+## 2. The one table measured against the other engines
 
 ![b5-nemo-realism](assets/b5-nemo-realism.png)
 
@@ -27,64 +88,67 @@ How to read the row for b5, and what it does not say:
 - **The model invents merchants.** It writes more distinct `merchant_id` values than the source holds, so the rule that a merchant has one category breaks in most rows. Identifier-like columns are what a row model has least reason to get right, and they are candidates for `b2_library`'s side of the row.
 - **No copy was found.** No landed row equals a source row, and landed rows are as close to held-out source rows as to the rows the adapter was fitted on. That is one table and one adapter trained briefly: the copy readings matter more as fits get longer.
 
-## 2. What the model writes, and what the engine accepts
+## 3. Keys, in a relational launch
+
+**Claim: no relational launch landed a duplicate key or a child without its parent, including the one whose parent table came out short.** Keys are `b2_library`'s and the shared helpers', not the model's ([ADR 0054](../adr/0054-b5-nemo-safe-synthesizer.md) D6): a child's rows are generated from the keys its parent landed. Counted on the landed rows of each run's fixture:
+
+<!-- keys:begin -->
+| edge | parents landed | children landed | rows sharing a primary key | children without their parent | children a parent | in the source |
+|---|---:|---:|---:|---:|---:|---:|
+| cards → transactions | 12 | 4,655 | 0 | 0 | 387.90 | 438.20 |
+| accidents → people | 173 | 412 | 0 | 0 | 2.38 | 2.35 |
+<!-- keys:end -->
+
+The fan-out follows the source's, since the same code draws it for every engine.
+
+## 4. What the model writes, and what the engine accepts
 
 ![b5-nemo-records](assets/b5-nemo-records.png)
 
-**Claim: fifty optimizer steps take a narrow table from two accepted records in three to nearly all.** The engine checks each record against the table's own profile and record model and draws again what it refuses ([ADR 0054](../adr/0054-b5-nemo-safe-synthesizer.md) D7); no launch below came out short. The two bars are also the two settings of `nemo.fit_seconds_cap` that were run: four minutes and fifteen.
+**Claim: fifty optimizer steps take a narrow table from two accepted records in three to nearly all.** The engine checks each record against the table's own profile and record model and draws again what it refuses ([ADR 0054](../adr/0054-b5-nemo-safe-synthesizer.md) D7). The two bars are two settings of `nemo.fit_seconds_cap` on one table: four minutes and fifteen.
 
-<!-- launches:begin -->
-| launch | base model | columns the model writes | optimizer steps | fit | loss | records written | accepted | rows short |
-|---|---|---:|---:|---:|---|---:|---:|---:|
-| `b5-smoke-2 (run_local.py)` | TinyLlama 1.1B | 11 | 11 | 248 s | 0.90 → 0.70 | 607 | 385 (63 %) | 0 |
-| `b5-smoke-3 (run_local.py)` | TinyLlama 1.1B | 11 | found | — | — | 492 | 308 (63 %) | 0 |
-| `20261211T154908Z-transactions-b5_nemo_safe_synthesizer-b5-tiny` | TinyLlama 1.1B | 10 | 50 | 914 s | 0.90 → 0.53 | 5,035 | 4,832 (96 %) | 0 |
-<!-- launches:end -->
+`invalid_json`, `unknown_column` and `missing_column` are an adapter that has not finished learning the format, and they fall with training.
 
-What is refused, by reason (`nemo_sampled`):
+## 5. The wide tables
 
-<!-- refusals:begin -->
-| launch | reason | records |
-|---|---|---:|
-| `b5-smoke-2 (run_local.py)` | `unknown_column` | 64 |
-| `b5-smoke-2 (run_local.py)` | `invalid_json` | 44 |
-| `b5-smoke-2 (run_local.py)` | `missing_column` | 36 |
-| `b5-smoke-2 (run_local.py)` | `truncated` | 24 |
-| `b5-smoke-2 (run_local.py)` | `range:user_id` | 22 |
-| `b5-smoke-2 (run_local.py)` | `domain:channel` | 20 |
-| `b5-smoke-2 (run_local.py)` | `not_object` | 8 |
-| `b5-smoke-2 (run_local.py)` | `record_model` | 1 |
-| `b5-smoke-2 (run_local.py)` | `type:user_id` | 1 |
-| `b5-smoke-2 (run_local.py)` | `duplicate_column` | 1 |
-| `b5-smoke-2 (run_local.py)` | `type:zip` | 1 |
-| `b5-smoke-3 (run_local.py)` | `invalid_json` | 73 |
-| `b5-smoke-3 (run_local.py)` | `range:user_id` | 32 |
-| `b5-smoke-3 (run_local.py)` | `domain:channel` | 22 |
-| `b5-smoke-3 (run_local.py)` | `truncated` | 19 |
-| `b5-smoke-3 (run_local.py)` | `unknown_column` | 14 |
-| `b5-smoke-3 (run_local.py)` | `type:user_id` | 12 |
-| `b5-smoke-3 (run_local.py)` | `duplicate_column` | 12 |
-| `20261211T154908Z-transactions-b5_nemo_safe_synthesizer-b5-tiny` | `invalid_json` | 109 |
-| `20261211T154908Z-transactions-b5_nemo_safe_synthesizer-b5-tiny` | `missing_column` | 42 |
-| `20261211T154908Z-transactions-b5_nemo_safe_synthesizer-b5-tiny` | `range:amount` | 16 |
-| `20261211T154908Z-transactions-b5_nemo_safe_synthesizer-b5-tiny` | `unknown_column` | 16 |
-| `20261211T154908Z-transactions-b5_nemo_safe_synthesizer-b5-tiny` | `type:merchant_state` | 10 |
-| `20261211T154908Z-transactions-b5_nemo_safe_synthesizer-b5-tiny` | `domain:channel` | 6 |
-| `20261211T154908Z-transactions-b5_nemo_safe_synthesizer-b5-tiny` | `truncated` | 3 |
-| `20261211T154908Z-transactions-b5_nemo_safe_synthesizer-b5-tiny` | `record_model` | 1 |
-<!-- refusals:end -->
+**Claim: a wide table's adapter, after fifteen minutes of fit on this machine, has learnt the record's form and not its categories; held to the record's schema, the same adapter writes rows the engine accepts.** A scratch probe asked the server for sixteen completions of each wide adapter, as the engine does, and counted structure only:
 
-The reasons name what to do about them. `invalid_json`, `unknown_column` and `missing_column` are an adapter that has not finished learning the format, and they fall with training. `range:<column>` and `domain:<column>` are values outside what the reference sample holds: the engine refuses them by design, as `b2_library` never writes one.
+<!-- probes:begin -->
+| table | columns | optimizer steps | `nemo.record_guide` | requests | seconds | records with every column | of those, every category one its column has | categories one their column has |
+|---|---:|---:|---|---:|---:|---:|---:|---:|
+| `housing_es.certificates` | 67 | 16 | `off` | 16 | 150 | 29 | 0 | 418 of 739 (57 %) |
+| `housing_es.certificates` | 67 | 16 | `schema` | 16 | 60 | 15 | 14 | 398 of 399 (100 %) |
+| `mortgages.applications` | 92 | 13 | `off` | 16 | 174 | 8 | 0 | 237 of 439 (54 %) |
+<!-- probes:end -->
 
-## 3. What a launch costs
+- **The form is there.** Unguided, most lines are a JSON object with every one of the table's columns: what the spike saw (§8).
+- **The values are not.** In a complete record, about one low-cardinality value in two is not a category of its column: a five-digit code that is no code of the table, a label that is nearly one. A record of 67 columns has dozens of chances to hold one, and the engine refuses it at the first. That is what §1's `domain:<column>` counts are, and why no row landed.
+- **Held to a schema, they are.** The probe's guided row gave the server the schema NeMo itself derives for the table: for a column with few values, only those values. Nearly every request then returns a record whose categories are the column's, and in less time, since a completion is one record and not two with what the model writes after them. `nemo.record_guide: schema` ([ADR 0054](../adr/0054-b5-nemo-safe-synthesizer.md) D13) is that, with a schema the engine builds from its own checks.
+- **One completion in sixteen wanders.** On `applications`, one unguided completion wrote a record one key a line for 277 lines, which is most of that launch's `invalid_json` count. A guide rules that out too.
+
+What the guide does not do is choose well among the categories: that is the adapter's, and sixteen steps taught it little. Whether a guided wide row is a good row is the evaluator's reading on a guided launch, which this document does not have yet.
+
+## 6. What a launch costs
 
 ![b5-nemo-launch](assets/b5-nemo-launch.png)
 
 **Claim: a cold launch is mostly the fit; a launch that finds its adapter is generation only.** The adapter is stored under the hash of what decides it (the reference digest, the columns the model writes, the base model, the served context, the `nemo` keys), so the same launch again trains nothing. A seed is not part of that key: runs that differ only by seed sample one adapter.
 
-On the campaign's relational launch the fit was capped at fifteen minutes and the rows took ten: on this machine a narrow table lands several rows a second once the first request is sized from what earlier batches saw.
+A relational launch pays one capped fit a table before its first row, one after another on this machine, and then lands a narrow table at several rows a second.
 
-## 4. Before the engine: the feasibility spike
+## 7. What the campaign changed in the engine
+
+Three defects that no unit test had, each found by a launch on real data and fixed before the launches after it:
+
+| What a launch showed | Why | What changed |
+|---|---|---|
+| `trips`: one record in fifty accepted, nearly all refused as `type:passenger_count` (the first `nyc_taxi.trips` row of §1's tables) | NeMo teaches an integer column that has NULLs as floats (its example assembler builds a frame from each batch, where such a column is a float), so the model writes `3.0` | the engine reads an integer written as a float without a fraction as that integer, and still refuses `3.5` (ADR 0054 D7). The same adapter, sampled again: nineteen records in twenty accepted |
+| `accidents`: the first fit attempt stood still for its whole bound, forty-five minutes, with nothing in the log to say where; the second attempt trained | not known: the process left no trace | a fit that prints nothing for ten minutes is ended, and one that is ended writes each thread's frames first, which the stage logs (`nemo_fit_failed where=`); the fit says where it is inside an optimizer step too (D8) |
+| `people`: a column that is NULL in nearly every source row landed never NULL, and a classifier told every landed row from the source | a column of one value was left to `b2_library` as a constant, which copies the value into every row | one value in every row is a constant; one value in some rows and NULL in the others has two states, and the model writes it (D6) |
+
+A review of the paths only Dataflow exercises, run beside the campaign, found eight more in the failure handling (a process the fit left behind holding the stage, a failed fit failing the whole job, a remote launch with a local adapter directory, one failed request costing a whole batch, a shared model client released under siblings still generating): all fixed, each with a test, in ADR 0054 D8 and Consequences.
+
+## 8. Before the engine: the feasibility spike
 
 The question the plan put first was whether NeMo's recipe writes valid rows on a wide table at all, since the smaller row-writing recipe of [`b4_great`](2026-12-08-engines-compared.md) wrote valid rows up to about ten columns and none at 64. The spike ran NeMo's own training backend on Metal and served the adapter with vllm-metal, with scratch scripts and no engine code. "Well-formed" below is a JSON object with exactly the table's columns: the spike had none of the engine's typed checks.
 
@@ -95,11 +159,10 @@ The question the plan put first was whether NeMo's recipe writes valid rows on a
 | `mortgages.applications` | SmolLM3 3B | 99 | 1,464 | 2 | 22 | 1,812 s | 0.60 → 0.26 | 15.8 GB | 24 | 64.4 % | 0.12 |
 <!-- spike:end -->
 
-- **The wide table is a go**, on an adapter that saw under a tenth of one pass over its training examples.
-- **It is slow here.** A 99-column record is well over a thousand tokens, and a 3B model on Metal writes one valid wide row every several seconds. The campaign lands hundreds of wide rows on this machine, not thousands.
+- **It is slow here.** A 99-column record is well over a thousand tokens, and a 3B model on Metal writes one wide row every several seconds.
 - **Three things about Metal** went into the runtime: PyTorch's AdamW in place of the paged optimizer (it needs CUDA), an explicit device map, and the allocator's cache released after every micro-batch (without it the first wide fit ran out of memory at a few GiB of live tensors).
 
-## 5. What was learnt building it
+## 9. What was learnt building it
 
 | Finding | Where it went |
 |---|---|
@@ -113,29 +176,32 @@ The question the plan put first was whether NeMo's recipe writes valid rows on a
 | Asked in small rounds, the server decodes few completions at a time | a batch's first request is sized from the share earlier batches saw; the rows do not depend on it |
 | A training step's memory grows with the example's length, and NeMo's recipe assumes 40 GB | the fit halves the records an example by itself when the accelerator runs out (not yet run on CUDA) |
 
-## 6. What this does not say
+## 10. What this does not say
 
 - **Anything about a GPU.** Steps a minute, memory, the valid share an hour of fit reaches on an L4 or an A100: none is measured. The image has not been built, and the image's vLLM has not met a NeMo adapter (its source says it reads one: ADR 0054, Acceptance).
-- **Whether the wide tables land in the engine.** The spike's wide adapter was sampled outside the engine; the campaign's wide launches are the reading.
+- **That a wide table cannot land.** It did not land unguided inside fifteen minutes of fit on Metal; §5 says what that fit is short of, and what a guide does about it.
+- **What a guided wide row is worth.** §5 counts structure on sixteen requests; no guided launch has been scored yet.
 - **Free text.** `nemo.text_columns` has two settings ([ADR 0054](../adr/0054-b5-nemo-safe-synthesizer.md) D11) and neither has been compared on a table with model-written text.
 - **Seed spread for b5.** One run a table so far.
 
-## 7. Acceptance, keyed to what a launch logs
+## 11. Acceptance, keyed to what a launch logs
 
 | Reading | Where | Holds when |
 |---|---|---|
 | every table is fitted before any generates | `nemo_fit_published` or `nemo_fit_cached` for each table precedes the first `batch_start` | always |
 | a repeat launch trains nothing | `nemo_fit_cached` for every table, no `nemo_fit_begin` | same reference sample, base model and `nemo` settings |
 | no batch is padded | `nemo_sampled short=0`, or the shortfall named | `short` is the rows a batch could not get inside four draws a row |
-| keys by construction | `peek.py fk <model>`: no orphan, no duplicate key | every relational launch |
-| the model's rows are accepted | `valid / drawn` of `nemo_sampled` | above nine in ten on a narrow table after fifteen minutes of fit on this machine |
+| keys by construction | no duplicate primary key and no child without its parent among the landed rows (`peek.py fk <model>`) | every relational launch, a short parent included |
+| a fit that stands still is ended and says where | `nemo_fit_failed silent=True where=…`, then a second attempt | ten minutes without a line from the fit |
+| the model's rows are accepted | `valid / drawn` of `nemo_sampled` | above nine in ten on a table of up to 19 columns after fifteen minutes of fit on this machine |
 
-## 8. Figure provenance
+## 12. Figure provenance
 
 | Figure | File | Content | Source |
 |---|---|---|---|
+| tables | `assets/b5-nemo-tables.png` | per campaign table, by width: the lines the model wrote by fate, and the rows landed of those asked | sums of `nemo_sampled` over each launch; `nemo_ready` for the fit |
 | realism | `assets/b5-nemo-realism.png` | four of the evaluator's readings on `payments.transactions`, an engine a row | b5: the campaign run named in the launches table; others: stored five-seed sweeps (`b1-master`, `b2v2-copula`, `b3-fixed`) |
-| records | `assets/b5-nemo-records.png` | per launch, the records the model wrote by fate | sums of `nemo_sampled` over each launch |
+| records | `assets/b5-nemo-records.png` | two fits of one table, the records the model wrote by fate | sums of `nemo_sampled` over each launch |
 | launch | `assets/b5-nemo-launch.png` | a launch's seconds: fit, rows, the rest | `nemo_ready`, `batch_done` and the launch's first and last log lines |
 
-Palette: the engines-compared figures' hue per engine, plus one for b5, checked on each regeneration (OKLab separation between neighbours); every mark carries its value, and stacked parts have a legend. External sources are cited in [ADR 0054](../adr/0054-b5-nemo-safe-synthesizer.md).
+The probe of §5 is a scratch script, not in the repository: it prints counts and no text of a completion. The key counts of §3 are computed from the landed rows of each run's fixture (`runs/local_loop/<RUN>/fixture/`), not read from a log. Palette: the engines-compared figures' hue per engine, plus one for b5, checked on each regeneration (OKLab separation between neighbours); every mark carries its value, and stacked parts have a legend. External sources are cited in [ADR 0054](../adr/0054-b5-nemo-safe-synthesizer.md).

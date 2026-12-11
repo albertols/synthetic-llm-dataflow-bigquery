@@ -869,6 +869,7 @@ class VLLMModelClient:
       top_p: float = 1.0,
       repetition_penalty: float = 1.0,
       max_in_flight: int = 64,
+      json_schema: Mapping[str, object] | None = None,
   ) -> list[Completion]:
     """One continuation of ``prompt`` per seed, in the order of ``seeds``
         (`TextCompletionClient`, ADR 0054).
@@ -883,6 +884,12 @@ class VLLMModelClient:
         are open at once. A request that fails is a completion with no text
         and `finish_reason` ``error``; when every one fails, the first
         error is raised.
+
+        ``json_schema`` holds each continuation to one JSON value of that
+        schema (vLLM's `structured_outputs`, which the completions endpoint
+        takes as it takes the chat one's `response_format`), written
+        without optional whitespace: the compact form the adapter was
+        taught.
         """
     if self._client is None:
       self.setup()
@@ -892,6 +899,12 @@ class VLLMModelClient:
     client = self._client.with_options(
         timeout=_COMPLETION_TIMEOUT_S, max_retries=0)
     errors: list[Exception] = []
+    extra: dict[str, object] = {"repetition_penalty": repetition_penalty}
+    if json_schema is not None:
+      extra["structured_outputs"] = {
+          "json": dict(json_schema),
+          "disable_any_whitespace": True,
+      }
 
     def one(seed: int) -> Completion:
       try:
@@ -903,7 +916,7 @@ class VLLMModelClient:
             top_p=top_p,
             n=1,
             seed=seed,
-            extra_body={"repetition_penalty": repetition_penalty},
+            extra_body=extra,
         )
       except Exception as error:  # pylint: disable=broad-exception-caught
         # One request lost is one seed without a text: the caller draws

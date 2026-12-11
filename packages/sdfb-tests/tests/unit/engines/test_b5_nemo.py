@@ -466,6 +466,9 @@ def test_a_setting_that_shapes_the_fit_moves_the_key(nemo):
             "sequences_per_request": 8
         },
         {
+            "record_guide": "schema"
+        },
+        {
             "adapters_uri": "gs://bucket/adapters"
         },
     ],
@@ -535,6 +538,62 @@ def test_rows_carry_the_models_values_and_b2s_keys():
     assert row["empty"] is None
     assert isinstance(row["ordered_on"], dt.date)
     assert isinstance(row["amount"], decimal.Decimal)
+
+
+def test_the_record_schema_says_what_the_checks_check():
+  ctx = _ctx()
+  columns = plan_fit(ctx).columns
+  profiles = profile_table(ctx.table_schema, ctx.reference_rows)
+  schema = parse.record_schema(parse.column_checks(columns, profiles))
+
+  # Every column once, in the order the model was taught, and nothing else.
+  assert list(schema["properties"]) == _MODEL_COLUMNS
+  assert schema["required"] == _MODEL_COLUMNS
+  assert schema["additionalProperties"] is False
+  properties = schema["properties"]
+  # A category of the sample; null only where the column is NULLABLE.
+  assert properties["status"] == {"enum": ["open", "paid", "void"]}
+  assert properties["shipped"] == {"enum": [False, True, None]}
+  # Otherwise the column's JSON kind: a number's range is not a schema's.
+  assert properties["quantity"] == {"type": ["integer", "null"]}
+  assert properties["ratio"] == {"type": ["number", "null"]}
+  assert properties["amount"] == {"type": ["string", "null"]}
+  # What the schema allows, the checks accept.
+  checks = parse.column_checks(columns, profiles)
+  for row in ctx.reference_rows[:20]:
+    assert parse.refusal(frame.encode_row(row, columns), checks) is None
+
+
+def test_a_guided_completion_is_one_record_of_the_tables_schema(caplog):
+  ctx = _fitted_ctx(generator_config=_config(record_guide="schema"))
+  client = _client(ctx)
+  engine = B5NemoSafeSynthesizerEngine()
+  engine.setup(client, ctx)
+
+  with caplog.at_level(logging.INFO, logger="sdfb.milestone"):
+    rows = list(engine.generate_batch(12, GenerationConfig(seed=7)))
+
+  assert len(rows) == 12
+  # Every request carried the record's schema, the same one.
+  assert client.schemas_seen and all(client.schemas_seen)
+  assert list(client.schemas_seen[0]["properties"]) == _MODEL_COLUMNS
+  sampled = next(r.getMessage()
+                 for r in caplog.records
+                 if "nemo_sampled" in r.getMessage())
+  # One record a completion: as many sequences as records drawn.
+  assert "guide=schema" in sampled
+  assert "sequences=12" in sampled and "drawn=12" in sampled
+
+
+def test_unguided_is_the_default_and_sends_no_schema():
+  ctx = _fitted_ctx()
+  client = _client(ctx)
+  engine = B5NemoSafeSynthesizerEngine()
+  engine.setup(client, ctx)
+  list(engine.generate_batch(12, GenerationConfig(seed=7)))
+
+  assert DEFAULT_CONFIG.nemo.record_guide == "off"
+  assert client.schemas_seen and not any(client.schemas_seen)
 
 
 def test_the_same_seed_gives_the_same_rows():

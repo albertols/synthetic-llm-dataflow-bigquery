@@ -255,6 +255,34 @@ def test_a_prompt_is_continued_as_written_once_per_seed():
   openai.chat.completions.create.assert_not_called()
 
 
+def test_a_schema_travels_as_the_servers_structured_output():
+  client, openai = _completing(lambda **request: _Response('{"a":1}'))
+  schema = {"type": "object", "properties": {"a": {"type": "integer"}}}
+
+  client.complete_text(
+      "[INST] rows [/INST]",
+      model="b5-orders-aaaa",
+      seeds=[11],
+      max_tokens=64,
+      temperature=0.9,
+      json_schema=schema)
+
+  (request,) = [
+      call.kwargs for call in openai.completions.create.call_args_list
+  ]
+  # Held to the schema, and written compact, as the adapter was taught.
+  assert request["extra_body"] == {
+      "repetition_penalty": 1.0,
+      "structured_outputs": {
+          "json": schema,
+          "disable_any_whitespace": True
+      },
+  }
+  # Still the completions endpoint: the prompt as written.
+  assert request["prompt"] == "[INST] rows [/INST]"
+  openai.chat.completions.create.assert_not_called()
+
+
 def test_a_completion_waits_long_and_is_never_sent_twice():
   client, openai = _completing(lambda **_: _Response("x"))
 

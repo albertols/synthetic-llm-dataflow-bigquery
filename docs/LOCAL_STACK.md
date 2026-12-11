@@ -354,6 +354,13 @@ No model server may be running when a fit starts (`scripts/local/stack.sh`
 shows one): a fit needs the machine's memory to itself, and the launch stops
 with that message.
 
+A wide table does not land on this machine inside a fifteen-minute fit: its
+adapter writes records with categories its columns do not have, and every
+one is refused. `record_guide: schema` in the `nemo` section of the launch's
+config has the server hold each completion to one record of the table's
+schema; the launch finds the adapter it already fitted and trains nothing
+([ADR 0054](adr/0054-b5-nemo-safe-synthesizer.md) D13).
+
 ### Putting the model in the loop
 
 With the product's defaults the public tables need **no LLM call at all**: every text column is grown from its shape (`freetext_pool_skipped_expandable` and `llm_route_unused` in the log), and the server is never started. To make the model write the text:

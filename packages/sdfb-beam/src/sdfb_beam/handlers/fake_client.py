@@ -51,7 +51,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from sdfb_core.engines.base import Completion
@@ -90,6 +90,8 @@ class FakeModelClient:
     # it per table (`sdfb_beam.nemo.launch.serve_adapters`), so one fake
     # serves every table of a job as a model server serves every adapter.
     self.adapter_pools: dict[str, list[dict]] = {}
+    # The schema each `complete_text` call was given (None: unguided).
+    self.schemas_seen: list[Mapping[str, object] | None] = []
 
   @property
   def mode(self) -> str:
@@ -139,21 +141,25 @@ class FakeModelClient:
       top_p: float = 1.0,  # pylint: disable=unused-argument
       repetition_penalty: float = 1.0,  # pylint: disable=unused-argument
       max_in_flight: int = 64,  # pylint: disable=unused-argument
+      json_schema: Mapping[str, object] | None = None,
   ) -> list[Completion]:
     """One completion per seed, as a fine-tuned row model writes them:
         `FAKE_RECORDS_PER_COMPLETION` JSON lines, each holding the columns
-        the prompt names. The values are this fake's own rows: the canned
+        the prompt names; one line, as a server held to ``json_schema``
+        writes, when a schema is given. The values are this fake's own rows: the canned
         ones in order, or a pool's picked by hash of (prompt, seed,
         position), so the same seed gives the same text. The pool is
         ``model``'s when `adapter_pools` holds one, the fake's own
         otherwise."""
     self.call_count += 1
+    self.schemas_seen.append(json_schema)
     columns = _PROMPT_COLUMN.findall(prompt)
     adapter_pool = self.adapter_pools.get(model)
+    records = 1 if json_schema is not None else FAKE_RECORDS_PER_COMPLETION
     completions = []
     for seed in seeds:
       lines = []
-      for position in range(FAKE_RECORDS_PER_COMPLETION):
+      for position in range(records):
         if adapter_pool:
           row = adapter_pool[self._hash(prompt, {}, position, seed) %
                              len(adapter_pool)]

@@ -29,6 +29,9 @@ Writes, under docs/designs/assets/, one figure per claim:
       What the engine accepts of what the model writes: nearly everything on
       a narrow table after fifty optimizer steps, and what it refuses, by
       reason.
+  b5-nemo-tables.png
+      With every fit capped at fifteen minutes on this machine, the narrow
+      tables land and the wide ones do not: the campaign's tables by width.
   b5-nemo-launch.png
       A cold launch is mostly the fit; a launch that finds its adapter is
       generation only.
@@ -82,6 +85,8 @@ SRGB_CUTOFF = 0.04045
 ONE_DECIMAL_BELOW = 0.1
 LABEL_FROM_SHARE = 0.045
 LABEL_FROM_WIDTH = 0.07
+# The reasons a launch's row of the refusals table names.
+TOP_REASONS = 5
 
 # One hue per engine, in this order everywhere: the first four are the
 # engines-compared figures' (scripts/doc/make_engines_compared_figures.py).
@@ -121,8 +126,11 @@ class Launch(NamedTuple):
   valid: int  # records the engine accepted
   short: int  # rows the batches came out short of
   reasons: dict[str, int]  # refusals by reason
-  launch_s: float  # the whole launch
-  generate_s: float  # first to last `nemo_sampled`
+  launch_s: float  # the whole launch (every table of it, for a model)
+  # First to last `nemo_sampled` of this table; None when it was one batch.
+  generate_s: float | None
+  # The launch found the adapter `fit` describes; it did not train it.
+  found: bool = False
 
 
 # What a refusal reason is, for the figure: the record is not a JSON object
@@ -208,7 +216,219 @@ LAUNCHES: dict[str, Launch] = {
             },
             launch_s=1601.0,
             generate_s=609.0),
+    # The rest of the campaign's first pass (2026-12-11), every fit capped at
+    # fifteen minutes. `trips` is NYC taxi trips, one table. `accidents` and
+    # `people` are one relational launch (Madrid traffic accidents); its
+    # 4,842 s hold a first fit attempt of `accidents` that stood still for
+    # its whole 2,700 s bound before the second trained. The two wide tables
+    # are single-table launches on SmolLM3 3B, two records an example.
+    # The same table before the engine read an integer written as a float
+    # (`3.0`): the launch that fitted the adapter, stopped by hand after two
+    # batches. NeMo teaches an integer column that has NULLs as floats.
+    "trips_before":
+        Launch(
+            run="20261211T161640Z-trips-b5_nemo_safe_synthesizer-b5-tiny",
+            table="nyc_taxi.trips",
+            base="TinyLlama 1.1B",
+            columns=19,
+            fit=Fit(26, 927.9, 0.4255, 0.2663, "seconds", 8),
+            requested=1024,
+            drawn=3749,
+            valid=77,
+            short=947,
+            reasons={
+                "type:passenger_count": 3581,
+                "unknown_column": 40,
+                "type:vendor_id": 17,
+                "invalid_json": 9,
+                "domain:vendor_id": 8,
+                "type:fare_amount": 4,
+                "domain:rate_code": 3,
+                "domain:payment_type": 2,
+                "type:rate_code": 2,
+                "range:tolls_amount": 1,
+                "type:airport_fee": 1,
+                "type:tip_amount": 1,
+                "type:trip_distance": 1,
+                "range:tip_amount": 1,
+                "range:data_file_month": 1,
+            },
+            # To its last batch: the launch was stopped, it did not end.
+            launch_s=1834.0,
+            generate_s=437.0),
+    "trips":
+        Launch(
+            run="20261211T165838Z-trips-b5_nemo_safe_synthesizer-b5-tiny",
+            table="nyc_taxi.trips",
+            base="TinyLlama 1.1B",
+            columns=19,
+            fit=Fit(26, 927.9, 0.4255, 0.2663, "seconds", 8),
+            requested=2000,
+            drawn=2128,
+            valid=2033,
+            short=0,
+            reasons={
+                "type:vendor_id": 19,
+                "unknown_column": 17,
+                "record_model": 17,
+                "domain:vendor_id": 11,
+                "domain:rate_code": 4,
+                "range:passenger_count": 4,
+                "range:extra": 3,
+                "range:airport_fee": 3,
+                "range:data_file_month": 2,
+                "invalid_json": 2,
+                "type:fare_amount": 2,
+                "domain:payment_type": 2,
+                "range:trip_distance": 1,
+                "range:fare_amount": 1,
+                "type:passenger_count": 1,
+                "type:tip_amount": 1,
+                "range:mta_tax": 1,
+                "range:imp_surcharge": 1,
+                "type:rate_code": 1,
+                "type:trip_distance": 1,
+                "range:tip_amount": 1,
+            },
+            launch_s=561.6,
+            generate_s=397.0,
+            found=True),
+    "accidents":
+        Launch(
+            run="20261211T170852Z-people-b5_nemo_safe_synthesizer-b5-tiny",
+            table="accidents_es.accidents",
+            base="TinyLlama 1.1B",
+            columns=10,
+            fit=Fit(39, 904.7, 0.8686, 0.4600, "seconds", 9),
+            requested=300,
+            drawn=348,
+            valid=173,
+            short=127,
+            reasons={
+                "invalid_json": 85,
+                "truncated": 52,
+                "range:coordenada_x_utm": 19,
+                "domain:distrito": 5,
+                "domain:tipo_accidente": 5,
+                "duplicate_column": 3,
+                "type:people_involved": 1,
+                "domain:cod_distrito": 1,
+                "unknown_column": 1,
+                "range:coordenada_y_utm": 1,
+                "missing_column": 1,
+                "domain:estado_meteorologico": 1,
+            },
+            launch_s=4842.0,
+            generate_s=None),
+    "people":
+        Launch(
+            run="20261211T170852Z-people-b5_nemo_safe_synthesizer-b5-tiny",
+            table="accidents_es.people",
+            base="TinyLlama 1.1B",
+            columns=8,
+            fit=Fit(83, 910.7, 0.4521, 0.0999, "seconds", 10),
+            requested=415,
+            drawn=444,
+            valid=424,
+            short=0,
+            reasons={
+                "invalid_json": 10,
+                "domain:tipo_persona": 3,
+                "domain:rango_edad": 2,
+                "domain:tipo_vehiculo": 1,
+                "unknown_column": 1,
+                "domain:cod_lesividad": 1,
+                "domain:lesividad": 1,
+                "domain:sexo": 1,
+            },
+            launch_s=4842.0,
+            generate_s=None),
+    "certificates":
+        Launch(
+            run="20261211T192041Z-certificates-b5_nemo_safe_synthesizer-b5-smol",
+            table="housing_es.certificates",
+            base="SmolLM3 3B",
+            columns=67,
+            fit=Fit(16, 953.2, 0.8902, 0.6349, "seconds", 2),
+            requested=150,
+            drawn=1873,
+            valid=0,
+            short=150,
+            reasons={
+                "invalid_json": 1131,
+                "domain:comarca": 208,
+                "domain:zona_climatica": 102,
+                "unknown_column": 77,
+                "domain:nom_provincia": 65,
+                "not_object": 58,
+                "domain:codi_provincia": 56,
+                "truncated": 55,
+                "domain:us_edifici": 53,
+                "missing_column": 16,
+                "domain:codi_comarca": 13,
+                "domain:eina_de_certificacio": 13,
+                "duplicate_column": 13,
+                "type:numero": 5,
+                "type:pis": 2,
+                "domain:motiu_de_la_certificacio": 1,
+                "type:zona_climatica": 1,
+                "domain:qualificaci_de_consum_d": 1,
+                "range:metres_cadastre": 1,
+                "type:escala": 1,
+                "type:porta": 1,
+            },
+            launch_s=2778.4,
+            generate_s=None),
+    "applications":
+        Launch(
+            run="20261211T183016Z-applications-b5_nemo_safe_synthesizer-b5-smol",
+            table="mortgages.applications",
+            base="SmolLM3 3B",
+            columns=92,
+            fit=Fit(13, 916.4, 0.6257, 0.4534, "seconds", 2),
+            requested=150,
+            drawn=2405,
+            valid=1,
+            short=149,
+            reasons={
+                "invalid_json": 1879,
+                "missing_column": 168,
+                "domain:derived_msa_md": 104,
+                "truncated": 79,
+                "unknown_column": 64,
+                "range:application_id": 51,
+                "duplicate_column": 26,
+                "type:application_id": 14,
+                "type:lei": 8,
+                "type:derived_msa_md": 8,
+                "range:tract_owner_occupied_units": 1,
+                "not_object": 1,
+                "domain:county_code": 1,
+            },
+            launch_s=2934.0,
+            generate_s=None),
 }
+
+
+class Keys(NamedTuple):
+  """One parent-child edge of a relational launch, counted on the landed
+    rows of the run's fixture (`runs/local_loop/<RUN>/fixture/`)."""
+  launch: str  # key of LAUNCHES (the child's)
+  edge: str
+  parents: int  # parent rows landed
+  children: int  # child rows landed
+  duplicate_keys: int  # child rows sharing a primary key
+  orphans: int  # child rows whose parent did not land
+  per_parent: float  # children a parent, landed
+  per_parent_source: float  # the same in the source (`fk_fanout_measured`)
+
+
+KEYS: tuple[Keys, ...] = (
+    Keys("payments", "cards → transactions", 12, 4655, 0, 0, 387.9, 438.2),
+    # The parent came out short (173 of 300 asked): its children are those
+    # of the parents that landed.
+    Keys("people", "accidents → people", 173, 412, 0, 0, 2.38, 2.35),
+)
 
 
 class Spike(NamedTuple):
@@ -243,6 +463,37 @@ SPIKE: dict[str, Spike] = {
         Spike("mortgages.applications", "SmolLM3 3B", 99, 1464, 2, 22, 1812.5,
               0.597, 0.261, 15.8, 24, 0.644, 0.12),
 }
+
+
+class Probe(NamedTuple):
+  """A few completions of one stored adapter, read by structure only: a
+    scratch script asked the local server for them as the engine does and
+    counted. No text of a completion was read or kept, since two of the
+    tables may not leave the machine."""
+  table: str
+  columns: int
+  steps: int  # the adapter's optimizer steps
+  guide: str  # nemo.record_guide of the requests
+  requests: int
+  seconds: int  # for all the requests, sent together
+  complete: int  # records with every column of the table
+  in_domain: int  # of those, every low-cardinality value one its column has
+  values: int  # low-cardinality values in the complete records
+  values_in_domain: int  # of those, one the source column has
+
+
+# 2026-12-11, the adapters of the campaign's two wide launches (SmolLM3 3B,
+# fifteen minutes of fit each), sixteen requests each. "Low-cardinality" is
+# a column with at most 200 distinct values in the source: 35 of the 67
+# columns of `certificates`, 74 of the 92 of `applications`. The guided
+# requests carried the schema NeMo derives for the table (the adapter's
+# `dataset_schema.json`), one record each.
+PROBES: tuple[Probe, ...] = (
+    Probe("housing_es.certificates", 67, 16, "off", 16, 150, 29, 0, 739, 418),
+    Probe("housing_es.certificates", 67, 16, "schema", 16, 60, 15, 14, 399,
+          398),
+    Probe("mortgages.applications", 92, 13, "off", 16, 174, 8, 0, 439, 237),
+)
 
 
 class Reading(NamedTuple):
@@ -468,6 +719,80 @@ def fig_records():
   _save(fig, "records")
 
 
+# The campaign's tables, each fitted for fifteen minutes on this machine.
+CAMPAIGN = ("people", "payments", "accidents", "trips", "certificates",
+            "applications")
+
+
+def fig_tables():
+  """Per campaign table, by width: what the engine accepted of what the
+    model wrote, and the rows that landed of those asked."""
+  shown = sorted((k for k in CAMPAIGN if k in LAUNCHES),
+                 key=lambda k: LAUNCHES[k].columns)
+  fig, ax = plt.subplots(figsize=(12.4, 0.62 * len(shown) + 1.9))
+  _style(ax)
+  tones = [ENGINES["b5"][1], "#5b6672", "#8a96a3", REFUSED_GREY]
+  for row, key in enumerate(shown):
+    launch = LAUNCHES[key]
+    left = 0.0
+    for (_, count), tone in zip(_groups(launch), tones, strict=True):
+      share = count / launch.drawn
+      ax.barh(
+          row,
+          share,
+          left=left,
+          color=tone,
+          height=0.6,
+          edgecolor=SURFACE,
+          linewidth=2)
+      if share >= LABEL_FROM_SHARE:
+        ax.text(
+            left + share / 2,
+            row,
+            _share(share),
+            ha="center",
+            va="center",
+            color=SURFACE if tone != REFUSED_GREY else INK,
+            fontsize=8.5)
+      left += share
+    fit = launch.fit
+    assert fit is not None
+    ax.text(
+        -0.012,
+        row, f"{launch.table}\n{launch.columns} columns · {fit.steps} steps · "
+        f"{launch.base}",
+        ha="right",
+        va="center",
+        color=INK,
+        fontsize=8.5)
+    landed = launch.requested - launch.short
+    ax.text(
+        1.012,
+        row,
+        f"{landed:,} of {launch.requested:,} rows landed",
+        va="center",
+        color=INK,
+        fontsize=9)
+  _legend(ax, tones, [label for label, _ in _groups(LAUNCHES[shown[0]])])
+  ax.set_xlim(0, 1)
+  ax.set_ylim(len(shown) - 0.5, -0.5)
+  ax.set_yticks([])
+  ax.set_xticks([0, 0.25, 0.5, 0.75, 1], ["0", "25%", "50%", "75%", "100%"])
+  ax.set_xlabel("share of the lines the model wrote", color=MUTED, fontsize=9.5)
+  _suptitle(
+      fig, "Fifteen minutes of fit on this machine land the narrow tables "
+      "and none of the wide ones",
+      "one launch a table, nemo.fit_seconds_cap 900, on Metal · tables by "
+      "the number of columns the model writes · a refused record is drawn "
+      "again within four draws a row, never repaired")
+  fig.subplots_adjust(
+      left=0.235,
+      right=0.83,
+      top=1 - 1.15 / fig.get_figheight(),
+      bottom=0.62 / fig.get_figheight())
+  _save(fig, "tables")
+
+
 def fig_launch():
   """Where a launch's seconds go: cold, and with its adapter found."""
   shown = [("smoke", "first launch:\nthe adapter is fitted"),
@@ -480,8 +805,8 @@ def fig_launch():
   for row, (key, name) in enumerate(shown):
     launch = LAUNCHES[key]
     fit_s = launch.fit.seconds if launch.fit else 0.0
-    parts = (fit_s, launch.generate_s,
-             launch.launch_s - fit_s - launch.generate_s)
+    rows_s = launch.generate_s or 0.0
+    parts = (fit_s, rows_s, launch.launch_s - fit_s - rows_s)
     left = 0.0
     for seconds, tone in zip(parts, tones, strict=True):
       if seconds <= 0:
@@ -543,20 +868,39 @@ def fig_launch():
 
 def launches_table() -> str:
   lines = [
-      "| launch | base model | columns the model writes | optimizer steps | "
-      "fit | loss | records written | accepted | rows short |",
-      "|---|---|---:|---:|---:|---|---:|---:|---:|",
+      "| table | launch | base model | columns the model writes | optimizer "
+      "steps | fit | loss | lines written | accepted | rows landed of asked |",
+      "|---|---|---|---:|---:|---:|---|---:|---:|---:|",
   ]
   for launch in LAUNCHES.values():
     fit = launch.fit
     steps = str(fit.steps) if fit else "found"
+    if fit and launch.found:
+      steps += " (found)"
     seconds = f"{fit.seconds:,.0f} s" if fit else "—"
     loss = f"{fit.loss_first:.2f} → {fit.loss_last:.2f}" if fit else "—"
     accepted = 100 * launch.valid / launch.drawn
+    landed = launch.requested - launch.short
     lines.append(
-        f"| `{launch.run}` | {launch.base} | {launch.columns} | {steps} | "
-        f"{seconds} | {loss} | {launch.drawn:,} | {launch.valid:,} "
-        f"({accepted:.0f} %) | {launch.short} |")
+        f"| `{launch.table}` | `{launch.run}` | {launch.base} | "
+        f"{launch.columns} | {steps} | {seconds} | {loss} | {launch.drawn:,} | "
+        f"{launch.valid:,} ({accepted:.0f} %) | {landed:,} of "
+        f"{launch.requested:,} |")
+  return "\n".join(lines)
+
+
+def keys_table() -> str:
+  lines = [
+      "| edge | parents landed | children landed | rows sharing a primary "
+      "key | children without their parent | children a parent | in the "
+      "source |",
+      "|---|---:|---:|---:|---:|---:|---:|",
+  ]
+  for keys in KEYS:
+    lines.append(
+        f"| {keys.edge} | {keys.parents:,} | {keys.children:,} | "
+        f"{keys.duplicate_keys} | {keys.orphans} | {keys.per_parent:,.2f} | "
+        f"{keys.per_parent_source:,.2f} |")
   return "\n".join(lines)
 
 
@@ -582,11 +926,21 @@ def readings_table() -> str:
 
 
 def refusals_table() -> str:
-  lines = ["| launch | reason | records |", "|---|---|---:|"]
+  """Each launch's refusals: its five most frequent reasons, and the rest
+    as one count."""
+  lines = [
+      "| table | launch | lines refused | most frequent reasons |",
+      "|---|---|---:|---|",
+  ]
   for launch in LAUNCHES.values():
-    for reason, count in sorted(
-        launch.reasons.items(), key=lambda item: -item[1]):
-      lines.append(f"| `{launch.run}` | `{reason}` | {count} |")
+    ranked = sorted(launch.reasons.items(), key=lambda item: -item[1])
+    named = ", ".join(
+        f"`{reason}` {count:,}" for reason, count in ranked[:TOP_REASONS])
+    rest = sum(count for _, count in ranked[TOP_REASONS:])
+    if rest:
+      named += f", others {rest:,}"
+    lines.append(f"| `{launch.table}` | `{launch.run}` | "
+                 f"{launch.drawn - launch.valid:,} | {named} |")
   return "\n".join(lines)
 
 
@@ -608,9 +962,28 @@ def spike_table() -> str:
   return "\n".join(lines)
 
 
+def probes_table() -> str:
+  lines = [
+      "| table | columns | optimizer steps | `nemo.record_guide` | requests "
+      "| seconds | records with every column | of those, every category one "
+      "its column has | categories one their column has |",
+      "|---|---:|---:|---|---:|---:|---:|---:|---:|",
+  ]
+  for probe in PROBES:
+    share = 100 * probe.values_in_domain / probe.values
+    lines.append(
+        f"| `{probe.table}` | {probe.columns} | {probe.steps} | "
+        f"`{probe.guide}` | {probe.requests} | {probe.seconds} | "
+        f"{probe.complete} | {probe.in_domain} | {probe.values_in_domain:,} "
+        f"of {probe.values:,} ({share:.0f} %) |")
+  return "\n".join(lines)
+
+
 TABLES = {
     "spike": spike_table,
     "launches": launches_table,
+    "keys": keys_table,
+    "probes": probes_table,
     "readings": readings_table,
     "refusals": refusals_table,
 }
@@ -673,6 +1046,7 @@ def main() -> None:
   _check_palette()
   fig_realism()
   fig_records()
+  fig_tables()
   fig_launch()
 
 

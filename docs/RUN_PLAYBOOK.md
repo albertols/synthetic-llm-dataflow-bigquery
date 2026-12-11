@@ -341,6 +341,13 @@ Sizing, none of it measured on Dataflow yet ([ADR 0054](adr/0054-b5-nemo-safe-sy
   GPU runs out; on a T4 start lower, with `vllm_max_model_len: '4096'`.
 - **Precision.** bfloat16 on an L4 or an A100 (NeMo's own settings); on a T4
   the fit runs float16 with the adapter kept in float32.
+- **A wide table, or a fit the cap cut short.** Read `nemo_sampled`: when
+  most refusals are `domain:<column>`, `invalid_json` or `unknown_column` and
+  batches come out `short`, the adapter has not learnt the table. Raise
+  `nemo.fit_seconds_cap`, or set `nemo.record_guide: schema` and launch
+  again: the server then holds each completion to one record of the table's
+  schema, on the adapter already stored (no new fit), at one request a record
+  ([ADR 0054](adr/0054-b5-nemo-safe-synthesizer.md) D13).
 - **The first launch of a new image** should be one table with `num_rows` in
   the hundreds: it proves the image's vLLM loads NeMo's adapter before a
   whole model is paid for.

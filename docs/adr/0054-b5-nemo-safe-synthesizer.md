@@ -166,7 +166,7 @@ flowchart LR
 
 `model` is the default because text that agrees with its row is what a row-writing model is for. It carries no rejection of source values, which is the engine's main privacy question: the campaign reports copy readings for both modes before this default is confirmed.
 
-### D12 — eight keys, and the base model is the launch's model
+### D12 — nine keys, and the base model is the launch's model
 
 `serving.model_uri` is the base NSS fine-tunes and the model the server serves; the same server answers B.2's free-text prompts on the base and row completions on an adapter. NSS picks a model's family from a name in its path, so a launch whose path names none is stopped before a worker starts.
 
@@ -180,10 +180,37 @@ flowchart LR
 | `nemo.lora_rank` | 32 | the adapter's rank |
 | `nemo.row_temperature` | 0.9 | sampling temperature of row completions |
 | `nemo.sequences_per_request` | 64 | completions kept in flight |
+| `nemo.record_guide` | `off` | D13 |
 
 The fit is told the served context (`serving.vllm_max_model_len`) and trains inside it, since the server rejects a request whose prompt and budget exceed it.
 
 A training step's memory grows with the length of an example, and NSS's own recipe assumes a 40 GB GPU. When `nemo.records_per_example` is unset, a fit that runs out of accelerator memory starts again with half as many records an example (`nemo_fit_shrunk`), down to one; the manifest records the number the adapter was trained with, which is also how many records a completion then holds. A number the launch set is never changed: such a fit fails and says so.
+
+### D13 — a completion can be held to the record's schema, as a setting
+
+With `nemo.record_guide: schema` the model server holds each completion to one record: a JSON object of the model's columns in the order it was taught, each value of its column's JSON kind or null where the column is NULLABLE, and a category of the reference sample where the column has a domain. This is vLLM's structured outputs on the completions endpoint ([vLLM, Structured Outputs](https://docs.vllm.ai/en/latest/features/structured_outputs.html)), written without optional whitespace, the form the adapter was taught. The schema is built from the checks D7 applies (`parse.record_schema`), so what the guide allows is what the engine accepts, less a number's range and what the table's record model checks; those two still decide.
+
+```mermaid
+flowchart LR
+  classDef gpu  fill:#7a3fd1,color:#fff,stroke:#5a2f9d
+  classDef cpu  fill:#1baf7a,color:#fff,stroke:#127a55
+  classDef data fill:#6b7280,color:#fff,stroke:#4b5563
+
+  subgraph off["record_guide: off"]
+    P1["⚪ prompt"]:::data --> M1["🧠 adapter<br/>writes freely"]:::gpu
+    M1 --> T1["⚪ several records<br/>a completion"]:::data
+    T1 --> C1["🛡️ parse, check<br/>refuse, redraw"]:::cpu
+  end
+  subgraph schema["record_guide: schema"]
+    P2["⚪ prompt<br/>+ record schema"]:::data --> M2["🧠 adapter<br/>held to the schema"]:::gpu
+    M2 --> T2["⚪ one record<br/>a completion"]:::data
+    T2 --> C2["🛡️ range, record model<br/>refuse, redraw"]:::cpu
+  end
+```
+
+It is `off` by default. NSS samples unguided unless asked (`generation.structured_generation.enabled`), and an adapter fitted long enough writes the table by itself, several records a completion. The guide is for the adapter that was not: a wide table, or a fit the clock cut short, whose completions are records with a category the column does not have. On the local campaign's 67-column table a fit of sixteen optimizer steps landed no row unguided and nearly every row asked when held to the schema ([evidence](../designs/2026-12-11-b5-nemo-safe-synthesizer.md)). What the guide cannot do is make the model's choice among the categories a good one: it turns a refused row into a landed row, and the evaluator's readings say what that row is worth.
+
+A guided launch sends one request a record, so `records_per_example` times as many as an unguided one; the prompt is the same in each. It is a setting and not a fallback the engine takes by itself: a batch's rows are the first valid records in seed order, and a switch that depended on what earlier batches saw would make them depend on the order of the batches. The setting shapes sampling only, so it is not part of the adapter's key: the same adapter serves both modes.
 
 ## Alternatives considered
 

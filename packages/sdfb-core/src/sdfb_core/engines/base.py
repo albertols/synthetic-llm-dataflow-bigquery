@@ -185,8 +185,8 @@ class TextCompletionClient(Protocol):
   """A model client that also continues a raw prompt (ADR 0054).
 
     `b5_nemo_safe_synthesizer` samples rows from a base model through a LoRA
-    adapter the server was started with: no chat template, no guided schema,
-    one continuation per seed. It is a second Protocol, so `ModelClient` and
+    adapter the server was started with: no chat template, one continuation
+    per seed, held to a JSON Schema only when the caller gives one. It is a second Protocol, so `ModelClient` and
     the engines that need nothing else are unchanged; an engine narrows with
     `isinstance`.
 
@@ -205,13 +205,16 @@ class TextCompletionClient(Protocol):
       top_p: float = 1.0,
       repetition_penalty: float = 1.0,
       max_in_flight: int = 64,
+      json_schema: Mapping[str, object] | None = None,
   ) -> list[Completion]:
     """One continuation of ``prompt`` per seed, in the order of ``seeds``.
 
         ``model`` is the served name to sample from: the base model's, or
         an adapter's. Each seed is one request of one sample, so a result
         does not depend on how a server derives the seeds of ``n > 1``;
-        at most ``max_in_flight`` requests are open at once.
+        at most ``max_in_flight`` requests are open at once. With
+        ``json_schema`` the server holds each continuation to one JSON
+        value of that schema, written without optional whitespace.
 
         Raises:
           ModelClientTransientError: the server cannot answer yet.
