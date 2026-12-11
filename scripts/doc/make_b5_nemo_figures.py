@@ -25,13 +25,15 @@ Writes, under docs/designs/assets/, one figure per claim:
       On the card payments, the fine-tuned row model is the engine a
       classifier tells from the source least, and the only one whose rows
       keep zip, city and state together.
-  b5-nemo-records.png
-      What the engine accepts of what the model writes: nearly everything on
-      a narrow table after fifty optimizer steps, and what it refuses, by
-      reason.
   b5-nemo-tables.png
       With every fit capped at fifteen minutes on this machine, the narrow
       tables land and the wide ones do not: the campaign's tables by width.
+  b5-nemo-fit-length.png
+      On one narrow table, the share of the lines the engine accepts
+      against the length of the fit.
+  b5-nemo-fixes.png
+      Three defects that launches on real tables found, before and after
+      each fix.
   b5-nemo-launch.png
       A cold launch is mostly the fit; a launch that finds its adapter is
       generation only.
@@ -216,6 +218,108 @@ LAUNCHES: dict[str, Launch] = {
             },
             launch_s=1601.0,
             generate_s=609.0),
+    # Four lengths of fit on one table (2026-12-12): the card payments alone,
+    # 2,000 reference rows, TinyLlama 1.1B, only nemo.fit_seconds_cap moving
+    # (120, 240, 600, 900). Each read on the final engine; three of the four
+    # adapters were fitted by an earlier launch of the same settings and
+    # found. Twelve columns: with no relationship declared the two key
+    # columns of the model are the model's, and so is `errors`, one value
+    # and NULLs.
+    "cap120":
+        Launch(
+            run="b5-cap120-final (run_local.py)",
+            table="payments.transactions",
+            base="TinyLlama 1.1B",
+            columns=12,
+            fit=Fit(6, 144.1, 0.8459, 0.7569, "seconds", 10),
+            requested=300,
+            drawn=1120,
+            valid=0,
+            short=300,
+            reasons={
+                "invalid_json": 977,
+                "type:user_id": 49,
+                "truncated": 27,
+                "not_object": 26,
+                "type:card_id": 24,
+                "missing_column": 10,
+                "unknown_column": 7,
+            },
+            launch_s=111.0,
+            generate_s=None,
+            found=True),
+    "cap240":
+        Launch(
+            run="b5-cap240-final (run_local.py)",
+            table="payments.transactions",
+            base="TinyLlama 1.1B",
+            columns=12,
+            fit=Fit(11, 262.0, 0.8459, 0.6583, "seconds", 10),
+            requested=300,
+            drawn=694,
+            valid=300,
+            short=0,
+            reasons={
+                "invalid_json": 149,
+                "unknown_column": 79,
+                "missing_column": 50,
+                "range:user_id": 34,
+                "domain:merchant_state": 33,
+                "truncated": 26,
+                "duplicate_column": 11,
+                "domain:channel": 5,
+                "type:merchant_id": 3,
+                "type:zip": 2,
+                "record_model": 2,
+            },
+            launch_s=377.0,
+            generate_s=None),
+    "cap600":
+        Launch(
+            run="b5-cap600-final (run_local.py)",
+            table="payments.transactions",
+            base="TinyLlama 1.1B",
+            columns=12,
+            fit=Fit(26, 613.5, 0.8459, 0.6049, "seconds", 10),
+            requested=300,
+            drawn=345,
+            valid=312,
+            short=0,
+            reasons={
+                "domain:channel": 9,
+                "domain:merchant_state": 8,
+                "domain:errors": 6,
+                "range:user_id": 6,
+                "record_model": 2,
+                "invalid_json": 1,
+                "truncated": 1,
+            },
+            launch_s=86.0,
+            generate_s=None,
+            found=True),
+    "cap900":
+        Launch(
+            run="b5-cap900-final (run_local.py)",
+            table="payments.transactions",
+            base="TinyLlama 1.1B",
+            columns=12,
+            fit=Fit(39, 922.0, 0.8459, 0.5974, "seconds", 10),
+            requested=300,
+            drawn=325,
+            valid=310,
+            short=0,
+            reasons={
+                "domain:merchant_state": 6,
+                "unknown_column": 3,
+                "missing_column": 2,
+                "record_model": 1,
+                "range:user_id": 1,
+                "range:amount": 1,
+                "invalid_json": 1,
+            },
+            launch_s=82.0,
+            generate_s=None,
+            found=True),
     # The rest of the campaign's first pass (2026-12-11), every fit capped at
     # fifteen minutes. `trips` is NYC taxi trips, one table. `accidents` and
     # `people` are one relational launch (Madrid traffic accidents); its
@@ -293,6 +397,54 @@ LAUNCHES: dict[str, Launch] = {
             launch_s=561.6,
             generate_s=397.0,
             found=True),
+    # The same adapter at the size of the other engines' stored sweeps
+    # (5,000 rows), after the campaign's fixes.
+    "trips_again":
+        Launch(
+            run="20261211T221413Z-trips-b5_nemo_safe_synthesizer-b5-tiny-5000",
+            table="nyc_taxi.trips",
+            base="TinyLlama 1.1B",
+            columns=19,
+            fit=Fit(26, 927.9, 0.4255, 0.2663, "seconds", 8),
+            requested=5000,
+            drawn=5401,
+            valid=5114,
+            short=0,
+            reasons={
+                "type:vendor_id": 60,
+                "unknown_column": 39,
+                "record_model": 36,
+                "domain:rate_code": 22,
+                "domain:vendor_id": 18,
+                "range:tolls_amount": 17,
+                "range:passenger_count": 14,
+                "range:data_file_month": 11,
+                "invalid_json": 10,
+                "type:rate_code": 8,
+                "range:airport_fee": 8,
+                "type:trip_distance": 8,
+                "type:fare_amount": 6,
+                "range:extra": 4,
+                "range:trip_distance": 3,
+                "domain:payment_type": 3,
+                "range:tip_amount": 3,
+                "range:fare_amount": 2,
+                "truncated": 2,
+                "type:airport_fee": 2,
+                "type:pickup_location_id": 2,
+                "type:tip_amount": 1,
+                "range:mta_tax": 1,
+                "range:imp_surcharge": 1,
+                "type:extra": 1,
+                "type:tolls_amount": 1,
+                "missing_column": 1,
+                "type:store_and_fwd_flag": 1,
+                "type:passenger_count": 1,
+                "duplicate_column": 1,
+            },
+            launch_s=1426.5,
+            generate_s=1253.0,
+            found=True),
     "accidents":
         Launch(
             run="20261211T170852Z-people-b5_nemo_safe_synthesizer-b5-tiny",
@@ -343,6 +495,67 @@ LAUNCHES: dict[str, Launch] = {
             },
             launch_s=4842.0,
             generate_s=None),
+    # The accidents model again, at the size of the other engines' stored
+    # sweeps (2,500 accidents), on the engine after the campaign's fixes: a
+    # completion read as a sequence of objects, and a column of one value
+    # and NULLs written by the model (so `people` was fitted again, on nine
+    # columns; the `accidents` adapter is the first pass's, found).
+    "accidents_again":
+        Launch(
+            run="20261211T213825Z-people-b5_nemo_safe_synthesizer-b5-tiny-2",
+            table="accidents_es.accidents",
+            base="TinyLlama 1.1B",
+            columns=10,
+            fit=Fit(39, 904.7, 0.8686, 0.4600, "seconds", 9),
+            requested=2500,
+            drawn=3284,
+            valid=2549,
+            short=0,
+            reasons={
+                "range:coordenada_x_utm": 322,
+                "truncated": 166,
+                "domain:tipo_accidente": 49,
+                "missing_column": 42,
+                "range:coordenada_y_utm": 41,
+                "domain:distrito": 39,
+                "invalid_json": 18,
+                "record_model": 18,
+                "unknown_column": 13,
+                "domain:cod_distrito": 10,
+                "type:people_involved": 9,
+                "domain:estado_meteorologico": 7,
+                "duplicate_column": 1,
+            },
+            launch_s=2097.9,
+            generate_s=494.0,
+            found=True),
+    "people_again":
+        Launch(
+            run="20261211T213825Z-people-b5_nemo_safe_synthesizer-b5-tiny-2",
+            table="accidents_es.people",
+            base="TinyLlama 1.1B",
+            columns=9,
+            fit=Fit(70, 908.9, 0.4171, 0.0809, "seconds", 10),
+            requested=5927,
+            drawn=6194,
+            valid=6032,
+            short=0,
+            reasons={
+                "domain:tipo_vehiculo": 67,
+                "domain:tipo_persona": 29,
+                "domain:lesividad": 19,
+                "domain:rango_edad": 13,
+                "domain:cod_lesividad": 11,
+                "domain:sexo": 10,
+                "invalid_json": 7,
+                "truncated": 2,
+                "type:person_no": 1,
+                "range:person_no": 1,
+                "unknown_column": 1,
+                "type:cod_lesividad": 1,
+            },
+            launch_s=2097.9,
+            generate_s=489.0),
     "certificates":
         Launch(
             run="20261211T192041Z-certificates-b5_nemo_safe_synthesizer-b5-smol",
@@ -428,6 +641,8 @@ KEYS: tuple[Keys, ...] = (
     # The parent came out short (173 of 300 asked): its children are those
     # of the parents that landed.
     Keys("people", "accidents → people", 173, 412, 0, 0, 2.38, 2.35),
+    # The same model again at 2,500 accidents, after the fixes.
+    Keys("people_again", "accidents → people", 2500, 5894, 0, 0, 2.36, 2.35),
 )
 
 
@@ -463,6 +678,72 @@ SPIKE: dict[str, Spike] = {
         Spike("mortgages.applications", "SmolLM3 3B", 99, 1464, 2, 22, 1812.5,
               0.597, 0.261, 15.8, 24, 0.644, 0.12),
 }
+
+
+class Fix(NamedTuple):
+  """One defect a launch on real data showed, as two launches of the same
+    table: before the fix and after it (keys of LAUNCHES)."""
+  what: str
+  before: str
+  after: str
+
+
+FIXES: tuple[Fix, ...] = (
+    Fix("an integer the model\nwrites as 3.0 is 3", "trips_before", "trips"),
+    Fix("records on one line\nare each a record", "accidents",
+        "accidents_again"),
+)
+
+# The third defect is not about what is accepted: a column NULL in nearly
+# every source row was left to b2_library as a constant and landed never
+# NULL. `row.null_pattern_tvd` and `table.detection_auc` of
+# `accidents_es.people`, in the first launch and in the one after the fix
+# (LAUNCHES `people`, `people_again`). What is left after the fix is the
+# model writing NULL in two columns less often than the source.
+NULL_PATTERN_BEFORE, NULL_PATTERN_AFTER = 0.9973, 0.2038
+PEOPLE_AUC_BEFORE, PEOPLE_AUC_AFTER = 1.0000, 0.7381
+
+
+class Beside(NamedTuple):
+  """One engine on one table, at the size of the stored sweeps: the
+    evaluator's readings, means over the runs."""
+  table: str
+  asked: str  # what a launch asked for
+  engine: str  # key of ENGINES
+  sweep: str  # the stored sweep's label, or the campaign run's
+  runs: int
+  auc: float  # table.detection_auc; 0.5 is no better than chance
+  pmse: float  # table.pmse_ratio
+  trend: float  # table.pair_trend_score; 1 is the source
+  coverage: float  # row.coverage: source rows with a synthetic neighbour
+  density: float  # row.density: synthetic rows near the source
+  # row.null_pattern_tvd: the total variation distance between the NULL
+  # patterns of landed and source rows; 0 is the source.
+  null_pattern: float
+  worst_rule: float  # the most broken of the rules the source obeys
+  near_match: float  # row.near_match_rate
+  dcr: float  # row.dcr_train_holdout_share; 0.5 is no leak
+
+
+# The other engines: their latest stored five-seed sweeps on each table
+# (`runs/local_loop/_sweeps/`). b5: ONE campaign run at the same size, on
+# an adapter the clock stopped after fifteen minutes.
+BESIDE: tuple[Beside, ...] = (
+    Beside("accidents_es.people", "2,500 accidents", "b2", "b2v2-copula", 5,
+           0.776, 0.99, 0.888, 0.943, 0.759, 0.007, 0.000, 0.277, 0.503),
+    Beside("accidents_es.people", "2,500 accidents", "b3", "b3-fixed", 5, 0.678,
+           1.69, 0.922, 0.977, 0.804, 0.017, 0.038, 0.219, 0.507),
+    Beside("accidents_es.people", "2,500 accidents", "b4", "b4", 5, 0.600,
+           203.8, 0.891, 0.105, 0.027, 0.997, 0.066, 0.638, 0.448),
+    Beside("accidents_es.people", "2,500 accidents", "b5", "people_again", 1,
+           0.738, 32.8, 0.874, 0.936, 0.973, 0.204, 0.002, 0.118, 0.501),
+    Beside("nyc_taxi.trips", "5,000 rows", "b1", "default-is-coupled", 5, 0.907,
+           1.13, 0.910, 0.808, 0.523, 0.003, 0.013, 0.000, 0.507),
+    Beside("nyc_taxi.trips", "5,000 rows", "b2", "sdgx_copula-hashed-seeds", 5,
+           1.000, 65.5, 0.828, 0.033, 0.017, 0.001, 0.412, 0.000, 0.495),
+    Beside("nyc_taxi.trips", "5,000 rows", "b5", "trips_again", 1, 0.960, 30.8,
+           0.811, 0.506, 0.285, 0.023, 0.004, 0.000, 0.496),
+)
 
 
 class Probe(NamedTuple):
@@ -656,72 +937,11 @@ def _groups(launch: Launch) -> list[tuple[str, int]]:
            refused - malformed - columns)]
 
 
-def fig_records():
-  """Per launch: what the engine accepted of what the model wrote."""
-  shown = [k for k in ("smoke", "payments") if k in LAUNCHES]
-  fig, ax = plt.subplots(figsize=(11.6, 3.4))
-  _style(ax)
-  tones = [ENGINES["b5"][1], "#5b6672", "#8a96a3", REFUSED_GREY]
-  for row, key in enumerate(shown):
-    launch = LAUNCHES[key]
-    left = 0.0
-    for (_, count), tone in zip(_groups(launch), tones, strict=True):
-      share = count / launch.drawn
-      ax.barh(
-          row,
-          share,
-          left=left,
-          color=tone,
-          height=0.56,
-          edgecolor=SURFACE,
-          linewidth=2)
-      if share >= LABEL_FROM_SHARE:
-        ax.text(
-            left + share / 2,
-            row,
-            f"{_share(share)}",
-            ha="center",
-            va="center",
-            color=SURFACE if tone != REFUSED_GREY else INK,
-            fontsize=9)
-      left += share
-    fit = launch.fit
-    ax.text(
-        1.012,
-        row,
-        f"{launch.drawn:,} records, {launch.short} rows short",
-        va="center",
-        color=INK,
-        fontsize=9)
-    assert fit is not None
-    ax.text(
-        -0.012,
-        row, f"{fit.steps} optimizer steps\n{fit.seconds / 60:.0f} min of fit, "
-        f"{launch.columns} columns",
-        ha="right",
-        va="center",
-        color=INK,
-        fontsize=9)
-  _legend(ax, tones, [label for label, _ in _groups(LAUNCHES[shown[0]])])
-  ax.set_xlim(0, 1)
-  ax.set_ylim(len(shown) - 0.5, -0.5)
-  ax.set_yticks([])
-  ax.set_xticks([0, 0.25, 0.5, 0.75, 1], ["0", "25%", "50%", "75%", "100%"])
-  ax.set_xlabel(
-      "share of the records the model wrote", color=MUTED, fontsize=9.5)
-  _suptitle(
-      fig, "Fifty optimizer steps take a narrow table from two accepted "
-      "records in three to nearly all",
-      "payments.transactions, TinyLlama 1.1B fine-tuned on Metal · the same "
-      "table and model, two fits · a refused record is drawn again, never "
-      "repaired")
-  fig.subplots_adjust(left=0.2, right=0.8, top=0.66, bottom=0.2)
-  _save(fig, "records")
-
-
-# The campaign's tables, each fitted for fifteen minutes on this machine.
-CAMPAIGN = ("people", "payments", "accidents", "trips", "certificates",
-            "applications")
+# The campaign's tables, each fitted for fifteen minutes on this machine:
+# the launch of each on the engine as it is after the campaign's fixes,
+# where there is one.
+CAMPAIGN = ("people_again", "payments", "accidents_again", "trips_again",
+            "certificates", "applications")
 
 
 def fig_tables():
@@ -791,6 +1011,150 @@ def fig_tables():
       top=1 - 1.15 / fig.get_figheight(),
       bottom=0.62 / fig.get_figheight())
   _save(fig, "tables")
+
+
+# One table, one base model, one reference sample: only the fit's cap moves.
+FIT_LENGTHS = ("cap120", "cap240", "cap600", "cap900")
+
+
+def fig_fit_length():
+  """What a longer fit buys on one narrow table: the accepted share of the
+    lines the model writes, against the seconds the fit was given."""
+  shown = [LAUNCHES[key] for key in FIT_LENGTHS if key in LAUNCHES]
+  if not shown:
+    return
+  fig, ax = plt.subplots(figsize=(8.6, 4.2))
+  _style(ax, axis="y")
+  seconds = [launch.fit.seconds for launch in shown if launch.fit]
+  shares = [launch.valid / launch.drawn for launch in shown]
+  ax.plot(
+      seconds,
+      shares,
+      color=ENGINES["b5"][1],
+      linewidth=2,
+      marker="o",
+      markersize=8,
+      markeredgecolor=SURFACE,
+      markeredgewidth=2)
+  for launch, at, share in zip(shown, seconds, shares, strict=True):
+    assert launch.fit is not None
+    ax.annotate(
+        f"{_share(share)}\n{launch.fit.steps} steps", (at, share),
+        textcoords="offset points",
+        xytext=(0, 12),
+        ha="center",
+        color=INK,
+        fontsize=9)
+  ax.set_ylim(0, 1.18)
+  ax.set_xlim(0, max(seconds) * 1.1)
+  ax.set_yticks([0, 0.25, 0.5, 0.75, 1], ["0", "25%", "50%", "75%", "100%"])
+  ticks = [launch.fit.seconds for launch in shown if launch.fit]
+  ax.set_xticks(ticks, [f"{t / 60:.0f} min" for t in ticks])
+  ax.set_xlabel("the fit, on this machine", color=MUTED, fontsize=9.5)
+  ax.set_ylabel(
+      "lines the engine accepts", color=MUTED, fontsize=9.5, labelpad=8)
+  first, last = shown[0], shown[-1]
+  _suptitle(
+      fig, f"A longer fit: from {_share(first.valid / first.drawn)} of the "
+      f"lines accepted to {_share(last.valid / last.drawn)}",
+      f"{first.table}, {first.columns} columns, {first.base} · "
+      "nemo.fit_seconds_cap is the only setting that moves")
+  fig.subplots_adjust(left=0.11, right=0.97, top=0.78, bottom=0.14)
+  _save(fig, "fit-length")
+
+
+def fig_fixes():
+  """Before and after each defect the first launches found."""
+  fig, (left, right) = plt.subplots(
+      1, 2, figsize=(12.4, 4.3), gridspec_kw={"width_ratios": [2.4, 1]})
+  tones = [ENGINES["b5"][1], "#5b6672", "#8a96a3", REFUSED_GREY]
+  _style(left)
+  row = 0
+  ticks: list[tuple[float, str]] = []
+  for fix in FIXES:
+    for when, key in (("before", fix.before), ("after", fix.after)):
+      launch = LAUNCHES[key]
+      start = 0.0
+      for (_, count), tone in zip(_groups(launch), tones, strict=True):
+        share = count / launch.drawn
+        left.barh(
+            row,
+            share,
+            left=start,
+            color=tone,
+            height=0.62,
+            edgecolor=SURFACE,
+            linewidth=2)
+        if share >= LABEL_FROM_SHARE:
+          left.text(
+              start + share / 2,
+              row,
+              _share(share),
+              ha="center",
+              va="center",
+              color=SURFACE if tone != REFUSED_GREY else INK,
+              fontsize=8.5)
+        start += share
+      landed = launch.requested - launch.short
+      left.text(
+          1.012,
+          row,
+          f"{when}: {landed:,} of {launch.requested:,} rows",
+          va="center",
+          color=INK,
+          fontsize=8.5)
+      row += 1
+    ticks.append((row - 1.5, f"{LAUNCHES[fix.after].table}\n{fix.what}"))
+    row += 0.6
+  _legend(left, tones,
+          [label for label, _ in _groups(LAUNCHES[FIXES[0].after])])
+  left.set_xlim(0, 1)
+  left.set_ylim(row - 0.9, -0.6)
+  left.set_yticks([at for at, _ in ticks], [name for _, name in ticks],
+                  color=INK,
+                  fontsize=8.5)
+  left.set_xticks([0, 0.5, 1], ["0", "50%", "100%"])
+  left.set_xlabel("share of the lines the model wrote", color=MUTED, fontsize=9)
+
+  _style(right)
+  values = (NULL_PATTERN_BEFORE, NULL_PATTERN_AFTER)
+  for at, (when,
+           value) in enumerate(zip(("before", "after"), values, strict=True)):
+    right.barh(
+        at,
+        value,
+        color=REFUSED_GREY if when == "before" else ENGINES["b5"][1],
+        height=0.62,
+        edgecolor=SURFACE,
+        linewidth=2)
+    right.text(
+        value + 0.02,
+        at,
+        f"{when}: {_share(value)}",
+        va="center",
+        color=INK,
+        fontsize=8.5)
+  right.set_xlim(0, 1.45)
+  right.set_ylim(1.6, -0.6)
+  right.set_yticks([])
+  right.set_xticks([0, 0.5, 1], ["0", "50%", "100%"])
+  right.set_title(
+      "accidents_es.people\na column of one value and NULLs\nis the model's",
+      color=INK,
+      fontsize=8.5,
+      loc="left")
+  right.set_xlabel(
+      "distance between the NULL patterns of\nlanded and source rows (total variation)",
+      color=MUTED,
+      fontsize=9)
+  _suptitle(
+      fig, "Three defects that launches on real tables found, before and "
+      "after each fix",
+      "the same adapter before and after on the left (a fix to how a "
+      "completion is read needs no new fit) · on the right the column was "
+      "fitted again")
+  fig.subplots_adjust(left=0.2, right=0.985, top=0.68, bottom=0.17, wspace=0.42)
+  _save(fig, "fixes")
 
 
 def fig_launch():
@@ -962,6 +1326,49 @@ def spike_table() -> str:
   return "\n".join(lines)
 
 
+def fixes_table() -> str:
+  lines = [
+      "| table | the fix | before | after |",
+      "|---|---|---|---|",
+  ]
+
+  def reading(key: str) -> str:
+    launch = LAUNCHES[key]
+    landed = launch.requested - launch.short
+    return (f"{100 * launch.valid / launch.drawn:.0f} % of lines accepted, "
+            f"{landed:,} of {launch.requested:,} rows landed")
+
+  for fix in FIXES:
+    what = fix.what.replace("\n", " ")
+    lines.append(f"| `{LAUNCHES[fix.after].table}` | {what} | "
+                 f"{reading(fix.before)} | {reading(fix.after)} |")
+  lines.append(
+      "| `accidents_es.people` | a column of one value and NULLs is the "
+      f"model's | NULL-pattern distance {100 * NULL_PATTERN_BEFORE:.1f} %, "
+      f"detection AUC {PEOPLE_AUC_BEFORE:.2f} | "
+      f"{100 * NULL_PATTERN_AFTER:.1f} %, {PEOPLE_AUC_AFTER:.2f} |")
+  return "\n".join(lines)
+
+
+def beside_table() -> str:
+  lines = [
+      "| table | asked | engine | runs | detection AUC | pMSE ratio | pair "
+      "trend | source rows with a neighbour | synthetic rows near the "
+      "source | NULL-pattern distance to the source | most broken rule | "
+      "rows next to a source row | closer to the sample than to held-out "
+      "rows |",
+      "|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+  ]
+  for row in BESIDE:
+    lines.append(
+        f"| `{row.table}` | {row.asked} | `{ENGINES[row.engine][0]}` | "
+        f"{row.runs} | {row.auc:.3f} | {row.pmse:,.1f} | {row.trend:.3f} | "
+        f"{100 * row.coverage:.1f} % | {100 * row.density:.1f} % | "
+        f"{100 * row.null_pattern:.1f} % | {100 * row.worst_rule:.1f} % | "
+        f"{100 * row.near_match:.1f} % | {row.dcr:.3f} |")
+  return "\n".join(lines)
+
+
 def probes_table() -> str:
   lines = [
       "| table | columns | optimizer steps | `nemo.record_guide` | requests "
@@ -984,6 +1391,8 @@ TABLES = {
     "launches": launches_table,
     "keys": keys_table,
     "probes": probes_table,
+    "beside": beside_table,
+    "fixes": fixes_table,
     "readings": readings_table,
     "refusals": refusals_table,
 }
@@ -1045,8 +1454,9 @@ def main() -> None:
   ASSETS.mkdir(parents=True, exist_ok=True)
   _check_palette()
   fig_realism()
-  fig_records()
   fig_tables()
+  fig_fit_length()
+  fig_fixes()
   fig_launch()
 
 
