@@ -64,6 +64,9 @@ def fake_manifest(plan: FitPlan, *, rows: int = 0) -> AdapterManifest:
 class FakeAdapterTrainer:
   """Stands where the subprocess trainer stands; writes a manifest only."""
 
+  # Nothing is trained: a launch with the fake client pulls no weights.
+  needs_base_model = False
+
   def fit(
       self,
       plan: FitPlan,

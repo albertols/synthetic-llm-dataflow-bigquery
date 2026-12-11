@@ -28,6 +28,7 @@ import json
 import logging
 import sys
 import textwrap
+import time
 from pathlib import Path
 
 import pytest
@@ -53,6 +54,10 @@ _STAND_IN = textwrap.dedent('''
     out = job["out_dir"]
     if mode == "sleep":
       time.sleep(60)
+    if mode == "orphan":
+      # A process the fit started, which outlives it and keeps the pipe.
+      import subprocess
+      subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
     if mode == "crash":
       print("a traceback's last line", file=sys.stderr, flush=True)
       sys.exit(1)
@@ -155,17 +160,31 @@ def test_an_unfittable_table_is_an_answer_not_a_failure(plan, rows, scratch,
   assert "nemo_fit_failed" not in caplog.text
 
 
-def test_a_fit_that_dies_says_so_with_its_last_lines(plan, rows, scratch,
-                                                     tmp_path, monkeypatch,
-                                                     caplog):
+def test_a_fit_that_dies_says_so_and_its_output_stays_on_the_machine(
+    plan, rows, scratch, tmp_path, monkeypatch, caplog):
   monkeypatch.setenv("STAND_IN_MODE", "crash")
   with caplog.at_level(logging.INFO):
     status = _fit(plan, rows, scratch, tmp_path)
 
   assert status == 1
-  assert "nemo_fit_failed" in caplog.text
-  assert "a traceback's last line" in caplog.text
+  assert "nemo_fit_failed" in caplog.text and "timed_out=False" in caplog.text
+  # NeMo's own output may quote the data: it is in the scratch file only.
+  assert "a traceback's last line" not in caplog.text
+  assert "a traceback's last line" in (scratch / "fit.log").read_text()
   assert not (tmp_path / "out").exists()
+
+
+def test_a_process_the_fit_left_behind_does_not_hold_the_stage(
+    plan, rows, scratch, tmp_path, monkeypatch):
+  monkeypatch.setenv("STAND_IN_MODE", "orphan")
+  started = time.monotonic()
+
+  status = _fit(plan, rows, scratch, tmp_path)
+
+  # The fit succeeded; its child slept on with the pipe open and was ended
+  # with the group instead of being waited for.
+  assert status == FITTED
+  assert time.monotonic() - started < 30
 
 
 def test_a_fit_past_its_bound_is_ended(plan, rows, scratch, tmp_path,

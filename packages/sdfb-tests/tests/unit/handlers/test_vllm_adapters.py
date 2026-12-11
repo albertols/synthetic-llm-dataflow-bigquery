@@ -40,7 +40,11 @@ from sdfb_core.engines.b5_nemo_safe_synthesizer import (
     FitReport,
     failed_manifest,
 )
-from sdfb_core.engines.base import Completion, TextCompletionClient
+from sdfb_core.engines.base import (
+    FINISH_ERROR,
+    Completion,
+    TextCompletionClient,
+)
 
 MODEL = "gs://bucket/synthetic/models/smollm3/3b/v1/"
 
@@ -212,6 +216,9 @@ class _Response:
 def _completing(reply):
   client = VLLMModelClient(model_uri=MODEL)
   openai = mock.MagicMock()
+  # `with_options` gives a client with the request's own timeout and no
+  # retry: the same fake stands for it.
+  openai.with_options.return_value = openai
   openai.completions.create.side_effect = reply
   client._client = openai
   return client, openai
@@ -246,6 +253,63 @@ def test_a_prompt_is_continued_as_written_once_per_seed():
     assert request["temperature"] == 0.9 and request["top_p"] == 1.0
     assert request["extra_body"] == {"repetition_penalty": 1.1}
   openai.chat.completions.create.assert_not_called()
+
+
+def test_a_completion_waits_long_and_is_never_sent_twice():
+  client, openai = _completing(lambda **_: _Response("x"))
+
+  client.complete_text("p", model="m", seeds=[1], max_tokens=8, temperature=1)
+
+  (options,) = [call.kwargs for call in openai.with_options.call_args_list]
+  assert options["max_retries"] == 0
+  assert options["timeout"] >= 600
+
+
+def test_one_lost_request_is_one_seed_without_a_text(caplog):
+
+  def reply(**request):
+    if request["seed"] == 22:
+      raise TimeoutError("the server did not answer")
+    return _Response("text of " + str(request["seed"]))
+
+  client, _ = _completing(reply)
+
+  with caplog.at_level(logging.WARNING, logger="sdfb.milestone"):
+    out = client.complete_text(
+        "p", model="m", seeds=[11, 22, 33], max_tokens=8, temperature=0.9)
+
+  assert out == [
+      Completion("text of 11", "stop"),
+      Completion("", FINISH_ERROR),
+      Completion("text of 33", "stop"),
+  ]
+  assert "completion_requests_failed" in caplog.text
+  assert "failed=1" in caplog.text and "of=3" in caplog.text
+
+
+def test_every_request_lost_is_a_server_that_is_not_there():
+
+  def reply(**_):
+    raise ConnectionError("refused")
+
+  client, _ = _completing(reply)
+
+  with pytest.raises(ConnectionError):
+    client.complete_text(
+        "p", model="m", seeds=[1, 2], max_tokens=8, temperature=0.9)
+
+
+def test_a_store_that_does_not_answer_is_not_a_reusable_server(
+    adapters, monkeypatch):
+  monkeypatch.setattr(
+      urllib.request, "urlopen",
+      lambda *a, **k: _Models(["/local-ssd/model", "b5-orders-aaaa"]))
+  client = VLLMModelClient(model_uri=MODEL)
+  client.adapters = adapters
+
+  with mock.patch.object(adapters, "fitted", side_effect=OSError("503")):
+    # Does not raise: the callers poll, and ask again.
+    assert client._probe_reusable_server("/local-ssd/model") is False
 
 
 def test_a_cut_completion_says_so():
@@ -296,6 +360,7 @@ def test_at_most_max_in_flight_requests_are_open():
 def test_the_first_completion_starts_the_server():
   client = VLLMModelClient(model_uri=MODEL)
   openai = mock.MagicMock()
+  openai.with_options.return_value = openai
   openai.completions.create.return_value = _Response("x")
 
   def ignite():

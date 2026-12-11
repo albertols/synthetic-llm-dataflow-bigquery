@@ -292,3 +292,26 @@ def test_a_number_the_launch_fixed_is_not_shrunk(job, monkeypatch):
 
   with pytest.raises(RuntimeError, match="out of memory"):
     fitting.fit(job)
+
+
+def test_an_errors_event_carries_frames_and_only_this_packages_words():
+  from sdfb_nemo import fit as fitting
+  from sdfb_nemo import train
+
+  def where(call) -> dict:
+    try:
+      call()
+    except Exception as error:  # pylint: disable=broad-exception-caught
+      return train._where(error)  # pylint: disable=protected-access
+    raise AssertionError("the call did not raise")
+
+  ours = where(lambda: fitting.records_per_example({}, 1024, 800, 800))
+  theirs = where(lambda: json.loads("{ a value of the table: 4111-1111"))
+
+  assert ours["error"] == "UnfittableError"
+  assert "do not fit" in ours["message"]
+  assert "fit.py:" in ours["frames"] and "records_per_example" in ours["frames"]
+  # Another library's message may quote the data: its type and frames only.
+  assert theirs["error"] == "JSONDecodeError"
+  assert theirs["message"] == ""
+  assert "decoder.py" in theirs["frames"]

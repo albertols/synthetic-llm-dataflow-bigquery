@@ -75,8 +75,10 @@ from sdfb_core.engines.b5_nemo_safe_synthesizer.parse import (
     column_checks,
     parse_completion,
     refusal,
+    whole_numbers,
 )
 from sdfb_core.engines.base import (
+    FINISH_ERROR,
     GenerationConfig,
     GenerationContext,
     ModelClient,
@@ -92,6 +94,8 @@ _MAX_DRAWS_PER_ROW = 4
 # The valid share a redraw is sized for is never assumed below this.
 _MIN_VALID_SHARE = 0.25
 RECORD_MODEL = "record_model"
+# A reason of the sampling loop's own: a completion request that failed.
+REQUEST_ERROR = "request_error"
 
 
 class AdapterUnavailableError(RuntimeError):
@@ -120,6 +124,8 @@ class B5NemoSafeSynthesizerEngine(B2LibraryEngine):
     # those of them whose values this engine puts into a row.
     self._names: tuple[str, ...] = ()
     self._checks: list[ColumnCheck] = []
+    # The manifest's columns this engine knows, the ones it checks.
+    self._known: tuple[ModelColumn, ...] = ()
     self._columns: tuple[ModelColumn, ...] = ()
     self._client: TextCompletionClient | None = None
     self._served = ""
@@ -151,6 +157,7 @@ class B5NemoSafeSynthesizerEngine(B2LibraryEngine):
     self._manifest = None
     self._names = ()
     self._checks = []
+    self._known = ()
     self._columns = ()
     self._client = None
     self._served = ""
@@ -233,6 +240,7 @@ class B5NemoSafeSynthesizerEngine(B2LibraryEngine):
     claimed = outside_columns(ctx)
     self._names = tuple(manifest.columns)
     known = [by_name[name] for name in self._names if name in by_name]
+    self._known = tuple(known)
     self._checks = column_checks(known, self._profiles)
     self._columns = tuple(c for c in known if c.name not in claimed)
     written = {column.name for column in self._columns}
@@ -373,13 +381,18 @@ class B5NemoSafeSynthesizerEngine(B2LibraryEngine):
       )
       sequences += ask
       for completion in completions:
+        if completion.finish_reason == FINISH_ERROR:
+          # A request the server did not answer: no record, drawn again.
+          reasons[REQUEST_ERROR] += 1
+          continue
         is_cut = completion.finish_reason == "length"
         cut += is_cut
         records, why = parse_completion(
             completion.text, self._names, cut=is_cut)
         reasons.update(why)
         drawn += len(records) + sum(why.values())
-        for record in records:
+        for parsed in records:
+          record = whole_numbers(parsed, self._known)
           values = {name: record[name] for name in written}
           reason = refusal(record, self._checks) or self._refused_by_model(
               values, template)

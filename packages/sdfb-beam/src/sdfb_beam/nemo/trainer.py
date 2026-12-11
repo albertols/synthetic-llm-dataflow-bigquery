@@ -25,16 +25,20 @@ image, that project's `.venv` in a checkout), and this module is its caller:
     the environment  the caller's, without PYTHONPATH: the workspace's own
                      packages must not shadow the NeMo environment's
     the log          the lines the fit marks as its own (`nemo_fit_*`) become
-                     milestones here; NeMo's own output stays in a file on
-                     the machine, and its tail is logged only when a fit dies
-    the lifetime     its own process group, ended with this call; the fit
-                     ends itself when this process dies; and a wall-clock
-                     bound above the fit's own cap
+                     milestones here; NeMo's own output stays in a file in
+                     the fit's scratch directory, which holds the training
+                     rows and is removed with them, since that output may
+                     quote the data
+    the lifetime     its own process group, ended with this call, the fit's
+                     children included; the fit ends itself when this
+                     process dies; and a wall-clock bound above the fit's
+                     own cap
 """
 
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import json
 import logging
 import os
@@ -42,7 +46,6 @@ import signal
 import subprocess
 import threading
 import time
-from collections import deque
 from pathlib import Path
 
 from sdfb_core.engines.b5_nemo_safe_synthesizer import FitPlan, encode_rows
@@ -57,7 +60,10 @@ UNFITTABLE = 2
 _OWN_EVENTS = "nemo_fit"
 # Beyond the fit's own cap: loading the base model, tokenising, saving.
 _SETUP_SECONDS = 1800
-_TAIL_LINES = 40
+# A fit asked to stop gets this long before it is killed; the thread
+# reading its output gets this long to see the pipe close.
+_TERM_GRACE_S = 20
+_READER_GRACE_S = 30
 
 
 class NemoRuntimeMissingError(RuntimeError):
@@ -90,6 +96,9 @@ def runtime_python() -> str:
 
 class SubprocessTrainer:
   """Fits one table by running `sdfb_nemo.train` and waiting for it."""
+
+  # The fit stage pulls the base model to this machine before calling `fit`.
+  needs_base_model = True
 
   def __init__(self,
                *,
@@ -147,7 +156,7 @@ class SubprocessTrainer:
     started = time.monotonic()
     # Its own session, so the whole group can be ended; the fit itself
     # watches for this process's death (`sdfb_nemo.train`).
-    with subprocess.Popen(
+    process = subprocess.Popen(  # pylint: disable=consider-using-with
         [python, "-m", "sdfb_nemo.train", "--job",
          str(job_path)],
         stdout=subprocess.PIPE,
@@ -156,18 +165,36 @@ class SubprocessTrainer:
         env=environment,
         cwd=str(scratch),
         start_new_session=True,
-    ) as process:
-      timer = threading.Timer(bound, _kill_group, args=(process,))
-      timer.daemon = True
-      timer.start()
-      try:
-        tail = self._follow(process, log_path)
-        status = process.wait()
-      finally:
-        timer.cancel()
-        _kill_group(process)
+    )
+    # The output is read on a thread of its own: a process the fit started
+    # can outlive it and keep the pipe open, and a read to end-of-file on
+    # this thread would then never return. The thread runs in this one's
+    # context, so its milestones keep the table's scope.
+    reader = threading.Thread(
+        target=contextvars.copy_context().run,
+        args=(self._follow, process.stdout, log_path),
+        name="nemo-fit-output",
+        daemon=True)
+    reader.start()
+    timed_out = False
+    try:
+      process.wait(timeout=bound)
+    except subprocess.TimeoutExpired:
+      timed_out = True
+    finally:
+      # Whatever is left of the fit's group ends here: the fit itself when
+      # it outlived its bound, and any process it left behind.
+      _end_group(process)
+      reader.join(timeout=_READER_GRACE_S)
+      if process.stdout is not None:
+        process.stdout.close()
+    status = process.returncode
     seconds = round(time.monotonic() - started, 1)
     if status not in (FITTED, UNFITTABLE):
+      # The fit's own output stays in its scratch directory, which holds the
+      # training rows and is removed with them: what it printed is NeMo's
+      # and may quote the data. Its `nemo_fit_error` event, forwarded above,
+      # says where it failed.
       log_milestone(
           "nemo_fit_failed",
           level=logging.ERROR,
@@ -175,30 +202,24 @@ class SubprocessTrainer:
           key=plan.spec.key(),
           status=status,
           seconds=seconds,
-          timed_out=seconds >= bound,
+          timed_out=timed_out,
       )
-      logger.error("The fit's last lines (%s):\n%s", log_path, "\n".join(tail))
     return status
 
   @staticmethod
-  def _follow(process: subprocess.Popen, log_path: Path) -> list[str]:
+  def _follow(stream, log_path: Path) -> None:
     """Read the fit's output to its end: its own events become
-        milestones, everything goes to ``log_path``, the tail is returned."""
-    tail: deque[str] = deque(maxlen=_TAIL_LINES)
-    assert process.stdout is not None
+        milestones, everything goes to ``log_path`` and nowhere else."""
     with log_path.open("w", encoding="utf-8") as log:
-      for line in process.stdout:
+      for line in stream:
         log.write(line)
-        text = line.rstrip("\n")
-        event = _own_event(text)
+        event = _own_event(line.rstrip("\n"))
         if event is None:
-          tail.append(text)
           continue
         name = str(event.pop("event"))
         level = logging.ERROR if name.endswith(
             ("_error", "_unfittable")) else logging.INFO
         log_milestone(name, level=level, **event)
-    return list(tail)
 
 
 def _own_event(line: str) -> dict | None:
@@ -214,19 +235,21 @@ def _own_event(line: str) -> dict | None:
   return None
 
 
-def _kill_group(process: subprocess.Popen) -> None:
-  """End the fit and everything it started, if it is still there."""
-  if process.poll() is not None:
-    return
-  try:
-    os.killpg(process.pid, signal.SIGTERM)
-  except ProcessLookupError:
-    return
-  try:
-    process.wait(timeout=20)
-  except subprocess.TimeoutExpired:
-    with contextlib.suppress(ProcessLookupError):
-      os.killpg(process.pid, signal.SIGKILL)
+def _end_group(process: subprocess.Popen) -> None:
+  """End the fit's process group: the fit, when it is still running (it is
+    asked first, then killed), and any process it started that outlived it.
+
+    The fit leads a session of its own, so its pid names the group. A group
+    with no member left is simply not found.
+    """
+  if process.poll() is None:
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+      os.killpg(process.pid, signal.SIGTERM)
+    with contextlib.suppress(subprocess.TimeoutExpired):
+      process.wait(timeout=_TERM_GRACE_S)
+  with contextlib.suppress(ProcessLookupError, PermissionError):
+    os.killpg(process.pid, signal.SIGKILL)
+  process.wait()
 
 
 __all__ = [

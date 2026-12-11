@@ -28,7 +28,10 @@ project's interpreter (`SDFB_NEMO_PYTHON` on a worker,
 
 Lines on stdout that are JSON objects with an `event` named `nemo_fit_*`
 are this package's: the caller turns them into its own log entries. The
-rest of the output is NeMo Safe Synthesizer's and stays on the machine.
+rest of the output is NeMo Safe Synthesizer's and stays on the machine. An
+error's event carries its type and the frames it passed through, and its
+message only when this package raised it: another library's may quote the
+data.
 
 Design: docs/DESIGN.md §2 Engines
 (ADR 0054).
@@ -52,6 +55,8 @@ FITTED = 0
 FAILED = 1
 UNFITTABLE = 2
 _PARENT_POLL_SECONDS = 5.0
+# The innermost frames an error's event names.
+_FRAMES = 6
 
 
 def _end_with_parent() -> None:
@@ -71,6 +76,25 @@ def _end_with_parent() -> None:
     os._exit(FAILED)  # pylint: disable=protected-access
 
   threading.Thread(target=watch, name="parent-watch", daemon=True).start()
+
+
+def _where(error: BaseException) -> dict[str, str]:
+  """What may leave the machine about an error: its type and the frames it
+    passed through, and its words only when this package raised it.
+
+    NeMo's, pandas' or torch's message can quote a value of the table; a
+    file name, a line and a function name cannot. The whole traceback is on
+    stderr, which stays in the fit's scratch directory.
+    """
+  frames = traceback.extract_tb(error.__traceback__)
+  trail = " < ".join(f"{Path(frame.filename).name}:{frame.lineno}:{frame.name}"
+                     for frame in reversed(frames[-_FRAMES:]))
+  ours = bool(frames) and f"{os.sep}sdfb_nemo{os.sep}" in frames[-1].filename
+  return {
+      "error": type(error).__name__,
+      "frames": trail,
+      "message": str(error) if ours else "",
+  }
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -126,7 +150,7 @@ def main(argv: list[str] | None = None) -> int:
           encoding="utf-8")
       say("nemo_fit_unfittable", key=job["key"], reason=reason)
       return UNFITTABLE
-    say("nemo_fit_error", key=job["key"], error=type(error).__name__)
+    say("nemo_fit_error", key=job["key"], **_where(error))
     return FAILED
   return FITTED
 

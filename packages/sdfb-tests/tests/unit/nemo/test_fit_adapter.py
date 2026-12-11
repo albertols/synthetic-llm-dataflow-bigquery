@@ -44,7 +44,10 @@ from .conftest import orders_config
 
 
 class _Counting(FakeAdapterTrainer):
-  """The fake trainer, counting its fits and keeping what it was given."""
+  """The fake trainer, counting its fits and keeping what it was given. It
+    stands for a trainer that trains, so it is handed the base model."""
+
+  needs_base_model = True
 
   def __init__(self, statuses=()) -> None:
     self.calls: list[dict] = []
@@ -206,3 +209,77 @@ def test_the_lock_is_port_8003_unless_the_environment_names_another(
   assert adapters_mod.fit_lock_port() == private_fit_lock
   monkeypatch.delenv(adapters_mod.LOCK_PORT_ENV)
   assert adapters_mod.fit_lock_port() == adapters_mod.FIT_LOCK_PORT == 8003
+
+
+def test_an_error_in_one_tables_fit_does_not_raise(adapters_root, rows, caplog):
+
+  class _Raising(_Counting):
+
+    def fit(self, plan, rows, out_dir, *, base_model_dir="", scratch_dir=""):
+      self.calls.append({})
+      raise ValueError("amount: Decimal value in a column of another type")
+
+  trainer = _Raising()
+  dofn, fit = _stage(adapters_root, rows, trainer)
+
+  with caplog.at_level(logging.INFO, logger="sdfb.milestone"):
+    row = _run(dofn)
+
+  # Every table waits on every fit: this one fails alone, twice, loudly.
+  assert row["status"] == STATUS_FAILED
+  assert len(trainer.calls) == 2
+  assert caplog.text.count("name=nemo_fit_error") == 2
+  assert "error=ValueError" in caplog.text
+  assert fit.store.read_manifest(fit.plan.spec.store_path()) is None
+
+
+def test_a_store_that_hiccups_does_not_cost_the_fit(adapters_root, rows,
+                                                    monkeypatch):
+  trainer = _Counting()
+  dofn, fit = _stage(adapters_root, rows, trainer)
+  publish, failures = fit.store.publish, [ConnectionError("reset"), None]
+
+  def flaky(path, source_dir):
+    error = failures.pop(0) if failures else None
+    if error is not None:
+      raise error
+    publish(path, source_dir)
+
+  monkeypatch.setattr(dofn.store, "publish", flaky)
+  monkeypatch.setattr(adapters_mod.time, "sleep", lambda _s: None)
+
+  assert _run(dofn)["status"] == STATUS_FITTED
+  assert len(trainer.calls) == 1
+
+
+def test_a_manifest_nobody_can_read_is_fitted_over(adapters_root, rows, caplog):
+  trainer = _Counting()
+  dofn, fit = _stage(adapters_root, rows, trainer)
+  fit.store.publish_manifest(fit.plan.spec.store_path(), "{ not json")
+
+  with caplog.at_level(logging.INFO, logger="sdfb.milestone"):
+    row = _run(dofn)
+
+  assert row["status"] == STATUS_FITTED and len(trainer.calls) == 1
+  assert "nemo_manifest_unreadable" in caplog.text
+  assert AdapterManifest.model_validate_json(
+      fit.store.read_manifest(fit.plan.spec.store_path())).fitted
+
+
+def test_a_trainer_that_trains_nothing_pulls_no_weights(adapters_root, rows,
+                                                        monkeypatch):
+  pulled = []
+  monkeypatch.setattr(adapters_mod, "localize_gcs_prefix",
+                      lambda uri, local: pulled.append(uri) or local)
+  remote = orders_config(model_uri="gs://bucket/synthetic/models/qwen3/x/v1/")
+  _, fit = plan_table(remote, rows, [], root=adapters_root, client_type="fake")
+  fake = FitAdapterDoFn(fit.plan, rows, fit.store, FakeAdapterTrainer())
+  real = _Counting()
+  needs = FitAdapterDoFn(fit.plan, rows, fit.store, real)
+
+  assert _run(fake)["status"] == STATUS_FITTED
+  assert not pulled
+  fit.store.publish_manifest(fit.plan.spec.store_path(), "{ not json")
+  assert _run(needs)["status"] == STATUS_FITTED
+  assert pulled == ["gs://bucket/synthetic/models/qwen3/x/v1/"]
+  assert real.calls[0]["base_model_dir"] == adapters_mod.DEFAULT_LOCAL_MODEL_DIR

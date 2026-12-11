@@ -126,9 +126,15 @@ Three parties must agree on a table's adapter key and none can ask another, so t
 
 A record that is not a JSON object with exactly the manifest's columns, that holds a value outside its column's type, domain or range, or that the table's record model rejects, is dropped and counted by reason. The engine asks for more sequences within a bound and stops; a batch that comes out short is logged as short (`nemo_sampled`) and never padded.
 
+One notation is read, not refused: an integer written as a float without a fraction. NSS teaches an integer column that holds NULLs as floats, so the model writes `3.0` for 3; the engine lands 3, and still refuses `3.5`. The campaign's first table with such a column lost nearly every record to `type:<column>` before this was read as the same value.
+
 ### D8 — a failed fit fails its own table
 
-A fit that cannot succeed as asked (a record longer than the served context, a base model of no known family, the accelerator's memory) leaves a manifest that says so, and is not tried again under the same key. Any other failure is tried once more and then left unstored, so the next launch fits again. Neither raises: every table of a job waits on every fit, so a raise would take a batch of ten tables with it. The table's own requests then fail in the engine and reach the DLQ as `engine_failure`.
+A fit that cannot succeed as asked (a record longer than the served context, a base model of no known family, the accelerator's memory) leaves a manifest that says so, and is not tried again under the same key. Any other failure, the fit's own or around it (the base model's pull, a value the row encoder refuses, the store), is tried once more and then left unstored, so the next launch fits again. Neither raises: every table of a job waits on every fit, so a raise would take a batch of ten tables with it. The table's own requests then fail in the engine and reach the DLQ as `engine_failure`.
+
+Two things keep a failure from becoming a hang or a second failure. The fit's process group is ended whenever the fit ends, so a process it left behind cannot hold the stage's read of its output, and with it the machine's fit lock. And a completion request that fails is one seed without a text, drawn again; only every request of a call failing is an error.
+
+The one thing the stage raises for is a model server already answering on the machine: that is the machine's state, not the table's, and on a worker nothing can start one before the gate.
 
 ### D9 — one new seam, and `ModelClient` is untouched
 
@@ -136,7 +142,7 @@ A fit that cannot succeed as asked (a record longer than the served context, a b
 
 ### D10 — offline and silent
 
-The fit process sets `HF_HUB_OFFLINE`, `TRANSFORMERS_OFFLINE`, NSS's telemetry switch and Weights & Biases' before NSS is imported, whatever the caller's environment held. NSS's PII replacement and its own evaluation are off: the first needs a 75 GiB GPU or an external endpoint, the second loads a Hub model, and this project has its own evaluator. NSS's output stays in a file on the worker; only the fit's own event lines, which hold counts and names and no value, reach the job log.
+The fit process sets `HF_HUB_OFFLINE`, `TRANSFORMERS_OFFLINE`, NSS's telemetry switch and Weights & Biases' before NSS is imported, whatever the caller's environment held. NSS's PII replacement and its own evaluation are off: the first needs a 75 GiB GPU or an external endpoint, the second loads a Hub model, and this project has its own evaluator. NSS's output stays in a file in the fit's scratch directory, which holds the training rows and is removed with them; only the fit's own event lines, which hold counts and names and no value, reach the job log. A fit that dies says where: the error's type and the frames it passed through, and its message only when this project's code raised it, since another library's message can quote the data.
 
 ### D11 — who writes free text is a setting
 
@@ -195,6 +201,8 @@ A training step's memory grows with the length of an example, and NSS's own reci
 - **Workers need a second environment,** hence a second, larger image, which only b5 launches pull.
 - **The base model's path must name its family.**
 - **Not parent-conditioned.** A child's non-key columns are sampled without reading the parent row they will sit beside.
+- **A served context shorter than the fit's rejects every completion.** The fit sizes its token budget to `serving.vllm_max_model_len`. Where the client has to clamp the served context to the GPU's free memory, requests exceed it and the table fails; the remedy is a context the card holds, which is also the adapter's key, so the table is fitted again.
+- **`GenerateRecordsDoFn` no longer releases a shared engine's client early.** The DoFn that built a shared engine used to tear its model client down with itself while siblings still held the engine; harmless when the model was asked once at setup, it would terminate the server under an engine that asks on every batch. The last holder releases it now, for every engine.
 - **Three things about NSS are relied on and not public API:** three backend methods, the prompt builder, and the minimum-rows check. The exact pin and the tests that name them are the guard.
 
 ## Acceptance
@@ -205,6 +213,7 @@ Closed by tests on this branch:
 - A CPU fit of a random two-layer model through the real NSS backend leaves an adapter and a manifest that validates against the engine's schema; the three refusals of D8 each leave a failed manifest.
 - On DirectRunner with fakes: both fits published before the first batch of either table; a second launch fits nothing; a failed fit sends its own table to the DLQ and the other lands every row; a child's key column holds its parent's landed keys.
 
+- In CI (`nemo.yml`): the runtime's lock is current, its environment imports nothing of the generator's, and `docker/nemo/Dockerfile` builds on a stand-in for the project's image, self-check included.
 - On the local stack with a real model (2026-12-11, `scripts/local/run_local.py`, TinyLlama on Metal, the public card-payments table): the fit ran inside `FitAdapterDoFn`, the adapter was published, the local server started with it, every row asked for landed with unique keys and an empty DLQ; the same launch again found the adapter (`nemo_fit_cached`) and trained nothing.
 
 Open:

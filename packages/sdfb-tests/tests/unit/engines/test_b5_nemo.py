@@ -24,6 +24,7 @@ from __future__ import annotations
 import datetime as dt
 import decimal
 import json
+import logging
 import sys
 
 import pytest
@@ -41,7 +42,7 @@ from sdfb_core.engines.b5_nemo_safe_synthesizer import (
     plan_fit,
 )
 from sdfb_core.engines.b5_nemo_safe_synthesizer import frame, parse
-from sdfb_core.engines.base import Completion
+from sdfb_core.engines.base import FINISH_ERROR, Completion
 
 _MODEL_COLUMNS = [
     "status", "amount", "quantity", "ratio", "shipped", "ordered_on",
@@ -544,6 +545,97 @@ def test_refused_records_are_made_up_for_by_more_completions():
   assert len(rows) == 10
   assert all(r.model_dump()["status"] != "lost" for r in rows)
   assert client.call_count > 1
+
+
+class _FloatsForIntegers(FakeModelClient):
+  """A model taught an integer column as floats, as NeMo Safe Synthesizer
+    teaches one that has NULLs: it writes `3.0` for 3."""
+
+  def complete_text(self, prompt, *, model, seeds, max_tokens, temperature,
+                    **kwargs):
+    out = []
+    for completion in super().complete_text(
+        prompt,
+        model=model,
+        seeds=seeds,
+        max_tokens=max_tokens,
+        temperature=temperature,
+        **kwargs):
+      lines = []
+      for line in completion.text.splitlines():
+        record = json.loads(line)
+        if isinstance(record.get("quantity"), int):
+          record["quantity"] = float(record["quantity"])
+        lines.append(json.dumps(record, separators=(",", ":")))
+      out.append(Completion("\n".join(lines), completion.finish_reason))
+    return out
+
+
+def test_an_integer_written_as_a_float_is_that_integer(caplog):
+  ctx = _fitted_ctx()
+  plan = plan_fit(ctx)
+  client = _FloatsForIntegers(reference_pool=[
+      frame.encode_row(row, plan.columns) for row in ctx.reference_rows
+  ])
+  engine = B5NemoSafeSynthesizerEngine()
+  engine.setup(client, ctx)
+
+  with caplog.at_level(logging.INFO, logger="sdfb.milestone"):
+    rows = [
+        r.model_dump()
+        for r in engine.generate_batch(12, GenerationConfig(seed=2))
+    ]
+
+  assert len(rows) == 12
+  assert "type:quantity" not in caplog.text
+  quantities = [row["quantity"] for row in rows if row["quantity"] is not None]
+  assert quantities and all(isinstance(q, int) for q in quantities)
+
+
+def test_a_fraction_in_an_integer_column_is_still_refused():
+  columns = plan_fit(_ctx()).columns
+  checks = parse.column_checks(columns, {})
+  record = frame.encode_row(_rows(1)[0], columns)
+  record["quantity"] = 2.5
+
+  assert parse.whole_numbers(record, columns)["quantity"] == 2.5
+  assert parse.refusal(parse.whole_numbers(record, columns),
+                       checks) == "type:quantity"
+  record["quantity"] = 2.0
+  kept = parse.whole_numbers(record, columns)
+  assert kept["quantity"] == 2 and isinstance(kept["quantity"], int)
+  assert parse.refusal(kept, checks) is None
+
+
+class _OneLost(FakeModelClient):
+  """The first completion of every request is lost on the way."""
+
+  def complete_text(self, prompt, *, model, seeds, max_tokens, temperature,
+                    **kwargs):
+    out = super().complete_text(
+        prompt,
+        model=model,
+        seeds=seeds,
+        max_tokens=max_tokens,
+        temperature=temperature,
+        **kwargs)
+    return [Completion("", FINISH_ERROR), *out[1:]]
+
+
+def test_a_lost_request_is_drawn_again_and_counted(caplog):
+  ctx = _fitted_ctx()
+  plan = plan_fit(ctx)
+  client = _OneLost(reference_pool=[
+      frame.encode_row(row, plan.columns) for row in ctx.reference_rows
+  ])
+  engine = B5NemoSafeSynthesizerEngine()
+  engine.setup(client, ctx)
+
+  with caplog.at_level(logging.INFO, logger="sdfb.milestone"):
+    rows = list(engine.generate_batch(9, GenerationConfig(seed=3)))
+
+  assert len(rows) == 9
+  assert "request_error" in caplog.text
 
 
 def test_a_later_batch_asks_once_for_what_an_earlier_one_learned():

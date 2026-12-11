@@ -4568,10 +4568,13 @@ def _set_adapters_root(args, options: PipelineOptions, runner: str) -> None:
     else under `output/` here."""
   if not nemo_launch.is_nemo(args.engine):
     return
+  cloud = options.view_as(GoogleCloudOptions)
   # pylint: disable-next=protected-access
   args._adapters_root = nemo_launch.adapters_root(
       config_of(args).nemo.adapters_uri,
-      options.view_as(GoogleCloudOptions).temp_location or "",
+      # Beam itself falls back to the staging location, but only once the
+      # pipeline is built, which is after this.
+      cloud.temp_location or cloud.staging_location or "",
       remote=runner == "DataflowRunner")
 
 

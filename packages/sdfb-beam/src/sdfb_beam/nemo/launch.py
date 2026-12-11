@@ -139,12 +139,25 @@ def adapters_root(configured: str, temp_location: str, *, remote: bool) -> str:
   """Where this launch keeps adapters: `nemo.adapters_uri` when set;
     otherwise under the job's temp location on a remote runner, and under
     `output/` of the working directory when the launch runs on this
-    machine (its model server reads a directory)."""
-  if configured:
-    return configured
-  if remote and temp_location.startswith("gs://"):
-    return temp_location.rstrip("/") + "/" + _TEMP_DIRECTORY
-  return os.path.abspath(_LOCAL_DIRECTORY)
+    machine (its model server reads a directory).
+
+    Raises:
+      SystemExit: a remote runner with no `gs://` place for them. Workers
+        do not share a disk: an adapter one of them wrote to its own would
+        be found by no other, and every row would fail for want of it.
+    """
+  if not remote:
+    return configured or os.path.abspath(_LOCAL_DIRECTORY)
+  root = configured
+  if not root and temp_location.startswith("gs://"):
+    root = temp_location.rstrip("/") + "/" + _TEMP_DIRECTORY
+  if not root.startswith("gs://"):
+    found = root or "none: no --temp_location, no --staging_location"
+    raise SystemExit(
+        f"engine={ENGINE_NAME} keeps its adapters where every worker can "
+        "read them: set nemo.adapters_uri to a gs:// prefix, or launch "
+        f"with a gs:// --temp_location (got {found})")
+  return root
 
 
 def without_layers(table: str, rag_chunks_sink: Any,

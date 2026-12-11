@@ -35,9 +35,12 @@ retried bundle finds what the first attempt published, and a `setup` that
 takes an hour is what the runner's documentation warns against. It is the
 trainer's subprocess that touches the GPU, never this process.
 
-A fit that fails does not raise. It emits its row, the launch goes on, and
-the table's own generation requests fail for want of an adapter: one table
-does not take a batch of ten with it.
+A fit that fails does not raise, whatever failed: the fit itself, the base
+model's pull, the store. It emits its row, the launch goes on, and the
+table's own generation requests fail for want of an adapter: one table does
+not take a batch of ten with it. The one exception is a model server
+already answering on this machine, which is the machine's state and not the
+table's.
 
 Design: docs/DESIGN.md §2 Engines; §6 Throughput
 (ADR 0034, 0054).
@@ -83,6 +86,9 @@ _LOCK_POLL_SECONDS = 5.0
 _LOCK_NOTE_SECONDS = 120.0
 # A fit that died for a reason a second attempt may not meet again.
 _ATTEMPTS = 2
+_PUBLISH_TRIES = 3
+_PUBLISH_WAIT_SECONDS = 5.0
+_MESSAGE_CHARS = 300
 
 STATUS_FITTED = "fitted"
 STATUS_CACHED = "cached"
@@ -180,7 +186,20 @@ class FitAdapterDoFn(beam.DoFn):
     text = self.store.read_manifest(plan.spec.store_path())
     if not text:
       return None
-    manifest = AdapterManifest.model_validate_json(text)
+    try:
+      manifest = AdapterManifest.model_validate_json(text)
+    except ValueError as error:
+      # A manifest nobody can read is no manifest: the table is fitted
+      # again and the adapter written over it.
+      log_milestone(
+          "nemo_manifest_unreadable",
+          level=logging.WARNING,
+          table=plan.spec.table,
+          key=plan.spec.key(),
+          error=type(error).__name__,
+          location=self.store.location(plan.spec.store_path()),
+      )
+      return None
     log_milestone(
         "nemo_fit_cached",
         table=plan.spec.table,
@@ -207,32 +226,37 @@ class FitAdapterDoFn(beam.DoFn):
         )
 
   def _train(self, plan: FitPlan) -> str:
+    # The one thing this stage raises for: it is this machine's state, not
+    # the table's, and on a worker nothing starts a server before the gate.
     self._refuse_beside_a_server()
-    base_model_dir = self._base_model()
-    path = plan.spec.store_path()
     for attempt in range(1, _ATTEMPTS + 1):
       scratch = tempfile.mkdtemp(
           prefix="sdfb-nemo-", dir=self.scratch_root or None)
-      out_dir = str(Path(scratch) / "adapter")
       started = time.monotonic()
       try:
-        status = self.trainer.fit(
-            plan,
-            self.rows,
-            out_dir,
-            base_model_dir=base_model_dir,
-            scratch_dir=str(Path(scratch) / "work"))
-        if status in (FITTED, UNFITTABLE):
-          self.store.publish(path, out_dir)
+        status = self._attempt(plan, Path(scratch))
+        if status is not None:
           log_milestone(
               "nemo_fit_published",
               table=plan.spec.table,
               key=plan.spec.key(),
-              status=STATUS_FITTED if status == FITTED else STATUS_FAILED,
+              status=status,
               seconds=round(time.monotonic() - started, 1),
-              location=self.store.location(path),
+              location=self.store.location(plan.spec.store_path()),
           )
-          return STATUS_FITTED if status == FITTED else STATUS_FAILED
+          return status
+      except Exception as error:  # pylint: disable=broad-exception-caught
+        # One table's fit must not take the job with it (ADR 0054 D8):
+        # every table waits on every fit. The words are this code's own
+        # (a column and a type, a path, what to install), never a value.
+        log_milestone(
+            "nemo_fit_error",
+            level=logging.ERROR,
+            table=plan.spec.table,
+            key=plan.spec.key(),
+            error=type(error).__name__,
+            message=str(error)[:_MESSAGE_CHARS],
+        )
       finally:
         # The scratch directory held the training rows.
         shutil.rmtree(scratch, ignore_errors=True)
@@ -247,6 +271,31 @@ class FitAdapterDoFn(beam.DoFn):
     # Nothing is stored: the next launch tries again. This one goes on
     # without the table's adapter.
     return STATUS_FAILED
+
+  def _attempt(self, plan: FitPlan, scratch: Path) -> str | None:
+    """One fit and its publication: `fitted`, `failed` (a manifest that
+        says why is stored), or None when the fit died and left nothing."""
+    out_dir = str(scratch / "adapter")
+    needs_model = getattr(self.trainer, "needs_base_model", True)
+    status = self.trainer.fit(
+        plan,
+        self.rows,
+        out_dir,
+        base_model_dir=self._base_model() if needs_model else "",
+        scratch_dir=str(scratch / "work"))
+    if status not in (FITTED, UNFITTABLE):
+      return None
+    # The fit is the expensive part: a store that hiccups is asked again
+    # before the adapter is given up.
+    for tries_left in reversed(range(_PUBLISH_TRIES)):
+      try:
+        self.store.publish(plan.spec.store_path(), out_dir)
+        break
+      except Exception:  # pylint: disable=broad-exception-caught
+        if not tries_left:
+          raise
+        time.sleep(_PUBLISH_WAIT_SECONDS)
+    return STATUS_FITTED if status == FITTED else STATUS_FAILED
 
   def _base_model(self) -> str:
     """The base model's directory on this machine: where the model client

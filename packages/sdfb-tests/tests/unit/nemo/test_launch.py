@@ -87,6 +87,19 @@ def test_where_adapters_are_kept():
   # A launch on this machine serves a directory, whatever its temp bucket.
   local = launch.adapters_root("", "gs://emulated/tmp", remote=False)
   assert local == os.path.abspath(os.path.join("output", "adapters"))
+  assert launch.adapters_root("kept/here", "", remote=False) == "kept/here"
+
+
+@pytest.mark.parametrize(("configured", "temp"), [
+    ("", ""),
+    ("", "/tmp/beam"),
+    ("output/adapters", "gs://tmp/t"),
+])
+def test_remote_workers_are_never_given_a_disk_of_their_own(configured, temp):
+  # Workers share no disk: an adapter written to one would be found by no
+  # other, and every row would fail for want of it.
+  with pytest.raises(SystemExit, match="gs:// prefix"):
+    launch.adapters_root(configured, temp, remote=True)
 
 
 def test_the_plan_is_keyed_once_and_carried_in_the_config(adapters_root):

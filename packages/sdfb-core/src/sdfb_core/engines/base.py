@@ -165,12 +165,18 @@ class ModelClient(Protocol):
         """
 
 
+# A `Completion.finish_reason` of this module's own: the request failed and
+# there is no text. The others are the server's ("stop", "length").
+FINISH_ERROR = "error"
+
+
 class Completion(NamedTuple):
   """One sampled continuation of a prompt."""
 
   text: str
   # "stop": the model ended the sequence. "length": the token budget did,
-  # so the last record of the text may be cut.
+  # so the last record of the text may be cut. `FINISH_ERROR`: the request
+  # failed; the text is empty.
   finish_reason: str
 
 

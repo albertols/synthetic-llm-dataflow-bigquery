@@ -77,7 +77,11 @@ from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Any
 
-from sdfb_core.engines.base import Completion, ModelClientTransientError
+from sdfb_core.engines.base import (
+    FINISH_ERROR,
+    Completion,
+    ModelClientTransientError,
+)
 from sdfb_core.observability import log_milestone
 
 from sdfb_beam.gcs import localize_gcs_prefix, split_gs_uri
@@ -95,6 +99,8 @@ DEFAULT_PORT = 8000
 # this; the GCS pull happens before the poll loop starts. Generous but bounded.
 DEFAULT_STARTUP_TIMEOUT_S = 600.0
 DEFAULT_POLL_INTERVAL_S = 2.0
+# One text completion (`complete_text`), queue time included.
+_COMPLETION_TIMEOUT_S = 1800.0
 _HTTP_OK = 200
 
 # One vLLM server per (host, port) per SDK worker PROCESS. Beam hands bundles
@@ -874,23 +880,36 @@ class VLLMModelClient:
         ``n=1``: a seeded ``n>1`` request does not give ``n`` different
         texts on every vLLM release, and separate requests of one prompt
         are batched by the server all the same. At most ``max_in_flight``
-        are open at once.
+        are open at once. A request that fails is a completion with no text
+        and `finish_reason` ``error``; when every one fails, the first
+        error is raised.
         """
     if self._client is None:
       self.setup()
-    client = self._client
+    # A completion can sit in the server's queue behind hundreds of others:
+    # it is given long enough, and never sent twice (a second copy of a
+    # seed is the same text, paid for again).
+    client = self._client.with_options(
+        timeout=_COMPLETION_TIMEOUT_S, max_retries=0)
+    errors: list[Exception] = []
 
     def one(seed: int) -> Completion:
-      response = client.completions.create(
-          model=model,
-          prompt=prompt,
-          max_tokens=max_tokens,
-          temperature=temperature,
-          top_p=top_p,
-          n=1,
-          seed=seed,
-          extra_body={"repetition_penalty": repetition_penalty},
-      )
+      try:
+        response = client.completions.create(
+            model=model,
+            prompt=prompt,
+            max_tokens=max_tokens,
+            temperature=temperature,
+            top_p=top_p,
+            n=1,
+            seed=seed,
+            extra_body={"repetition_penalty": repetition_penalty},
+        )
+      except Exception as error:  # pylint: disable=broad-exception-caught
+        # One request lost is one seed without a text: the caller draws
+        # again. Every request lost is a server that is not there.
+        errors.append(error)
+        return Completion("", FINISH_ERROR)
       choice = response.choices[0]
       return Completion(choice.text or "", choice.finish_reason or "stop")
 
@@ -899,7 +918,19 @@ class VLLMModelClient:
     with ThreadPoolExecutor(
         max_workers=max(1, min(max_in_flight, len(seeds))),
         thread_name_prefix="sdfb-complete") as pool:
-      return list(pool.map(one, seeds))
+      completions = list(pool.map(one, seeds))
+    if errors:
+      log_milestone(
+          "completion_requests_failed",
+          level=logging.WARNING,
+          model=model,
+          failed=len(errors),
+          of=len(seeds),
+          error=type(errors[0]).__name__,
+      )
+      if len(errors) == len(seeds):
+        raise errors[0]
+    return completions
 
   # ------------------------------------------------------------------
   # Internals — heavy imports stay inside these (laptop-importable class).
@@ -926,9 +957,20 @@ class VLLMModelClient:
       return False
     models = payload.get("data", []) if isinstance(payload, dict) else []
     served = {m.get("id") for m in models if isinstance(m, dict)}
+    if expected_model not in served:
+      return False
     # A server without this launch's adapters is not this launch's server.
-    return expected_model in served and served.issuperset(
-        self._fitted_adapter_names())
+    try:
+      return served.issuperset(self._fitted_adapter_names())
+    except Exception:  # pylint: disable=broad-exception-caught
+      # The adapter store did not answer: "not reusable", like every other
+      # failure here. The callers poll, so the store is asked again.
+      logger.warning(
+          "Could not read the launch's adapters from the store; treating "
+          "the server at %s as not reusable for now.",
+          self.base_url,
+          exc_info=True)
+      return False
 
   def _fitted_adapter_names(self) -> tuple[str, ...]:
     """The names a server must list (ADR 0054): this launch's adapters

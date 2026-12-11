@@ -151,6 +151,25 @@ def column_checks(
   return checks
 
 
+def whole_numbers(record: Mapping[str, object],
+                  columns: Sequence[ModelColumn]) -> dict[str, object]:
+  """``record`` with an integer column's value as an integer where the
+    model wrote it as a float without a fraction (`3.0`).
+
+    NeMo Safe Synthesizer teaches an integer column that has NULLs as
+    floats, so that is how the model writes it. `3.0` is the integer 3 in
+    another notation, not a value outside the column's type; `3.5` in an
+    integer column is left as it is, and refused.
+    """
+  out = dict(record)
+  for column in columns:
+    value = out.get(column.name)
+    if (column.wire == WIRE_INT and isinstance(value, float) and
+        value.is_integer()):
+      out[column.name] = int(value)
+  return out
+
+
 def refusal(record: Mapping[str, object],
             checks: Sequence[ColumnCheck]) -> str | None:
   """Why ``record`` is refused, or None when every value is acceptable."""
@@ -206,4 +225,5 @@ __all__ = [
     "column_checks",
     "parse_completion",
     "refusal",
+    "whole_numbers",
 ]
