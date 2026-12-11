@@ -345,6 +345,7 @@ What happens, in the launch's own log:
 |---|---|
 | `nemo_fit_planned` | per table: the adapter's key, the columns the model writes, where the adapter will be |
 | `nemo_fit_begin` … `nemo_fit_progress` … `nemo_fit_done` | the fit: steps, loss, memory, what stopped it (`records` or `seconds`) |
+| `nemo_fit_failed` | a fit that was ended (`silent=True`: nothing printed for ten minutes; `timed_out=True`: past its bound), with `where=` the frames it stood in; it is tried once more |
 | `nemo_fit_published` / `nemo_fit_cached` | the adapter is in `output/adapters/`; a second launch on the same sample and settings trains nothing |
 | `vllm_adapters` | the server starts with every fitted adapter of the launch |
 | `nemo_sampled` | per batch: sequences asked, records drawn, valid, refused by reason, rows short |

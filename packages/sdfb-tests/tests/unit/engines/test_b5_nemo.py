@@ -316,6 +316,65 @@ def test_the_cut_end_of_a_completion_is_truncated_not_invalid():
   assert uncut == {parse.INVALID_JSON: 1}
 
 
+def test_records_on_one_line_are_each_a_record():
+  # An adapter that has not learnt the line break writes whole records with
+  # a space between them: each is read as it was written.
+  text = ('{"a":1,"b":2} {"a":3,"b":4}{"a":5,"b":6}\n'
+          '{"a":7,"b":8}')
+  records, reasons = parse.parse_completion(text, ["a", "b"], cut=False)
+  assert records == [{
+      "a": 1,
+      "b": 2
+  }, {
+      "a": 3,
+      "b": 4
+  }, {
+      "a": 5,
+      "b": 6
+  }, {
+      "a": 7,
+      "b": 8
+  }]
+  assert not reasons
+
+
+@pytest.mark.parametrize(
+    ("broken", "reason"),
+    [
+        ('{"a":1,"b":"never closed}', parse.INVALID_JSON),
+        ('{"a":1,"a":2,"b":3}', parse.DUPLICATE_COLUMN),
+        ('{"a":1,"b":2,"c":3}', parse.UNKNOWN_COLUMN),
+        ('{"a":1}', parse.MISSING_COLUMN),
+    ],
+)
+def test_a_broken_record_on_a_line_costs_itself_only(broken, reason):
+  good = '{"a":1,"b":2}'
+  records, reasons = parse.parse_completion(
+      f"{good} {broken} {good}", ["a", "b"], cut=False)
+  assert records == [{"a": 1, "b": 2}] * 2
+  assert reasons == {reason: 1}
+
+
+def test_the_cut_end_of_a_line_of_records_is_truncated():
+  text = '{"a":1,"b":2} {"a":3,"b":4} {"a":5,"b'
+  records, reasons = parse.parse_completion(text, ["a", "b"], cut=True)
+  assert records == [{"a": 1, "b": 2}, {"a": 3, "b": 4}]
+  assert reasons == {parse.TRUNCATED: 1}
+
+  # A broken record that is not the end is not the cut.
+  text = '{"a":1,"b":"x} {"a":3,"b":4} {"a":5,"b'
+  records, reasons = parse.parse_completion(text, ["a", "b"], cut=True)
+  assert records == [{"a": 3, "b": 4}]
+  assert reasons == {parse.INVALID_JSON: 1, parse.TRUNCATED: 1}
+
+
+def test_a_brace_inside_a_value_starts_no_record():
+  text = '{"a":"{ not a record","b":2} {"a":"x","b":"{\\"a\\":1}"}'
+  records, reasons = parse.parse_completion(text, ["a", "b"], cut=False)
+  assert [r["a"] for r in records] == ["{ not a record", "x"]
+  assert not reasons
+
+
 def test_tokens_around_an_object_do_not_hide_it():
   records, reasons = parse.parse_completion(
       'assistant {"a":1,"b":2} </s>', ["a", "b"], cut=False)

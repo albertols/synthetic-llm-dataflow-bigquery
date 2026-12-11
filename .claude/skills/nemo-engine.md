@@ -56,7 +56,9 @@ flowchart LR
 - **The prompt is NeMo's, recorded in the manifest.** Do not rebuild it in
   the engine.
 - **A refused record is drawn again, never repaired**; a short batch is
-  logged (`nemo_sampled short=`), never padded.
+  logged (`nemo_sampled short=`), never padded. Reading is not repairing:
+  a completion is a sequence of JSON objects, one a line or several on a
+  line (`parse.py`), and an integer written `3.0` is 3.
 - **A failed fit does not raise.** It leaves a failed manifest (not retried
   under that key) or nothing (retried by the next launch); the table's own
   batches then fail to the DLQ.

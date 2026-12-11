@@ -126,6 +126,8 @@ Three parties must agree on a table's adapter key and none can ask another, so t
 
 A record that is not a JSON object with exactly the manifest's columns, that holds a value outside its column's type, domain or range, or that the table's record model rejects, is dropped and counted by reason. The engine asks for more sequences within a bound and stops; a batch that comes out short is logged as short (`nemo_sampled`) and never padded.
 
+A completion is read as a sequence of JSON objects, and reading is not repairing. NSS teaches one record a line, which for a SentencePiece tokenizer is a line break and then a space before the next record; an adapter stopped early writes whole records with only the space between them. Each object is read where it starts, as it was written, whatever separates it from the one before, and a stretch that does not parse costs itself and not the records after it. NSS's own reader takes a line as one record and would refuse such a line whole: on the first table this was seen on, that was two records in three.
+
 One notation is read, not refused: an integer written as a float without a fraction. NSS teaches an integer column that holds NULLs as floats, so the model writes `3.0` for 3; the engine lands 3, and still refuses `3.5`. The campaign's first table with such a column lost nearly every record to `type:<column>` before this was read as the same value.
 
 ### D8 — a failed fit fails its own table

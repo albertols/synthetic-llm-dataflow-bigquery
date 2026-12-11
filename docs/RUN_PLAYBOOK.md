@@ -320,7 +320,9 @@ What a job's log shows, in order:
 |---|---|---|
 | `nemo_fit_planned` | launcher | per table: the adapter's key, how many columns the model writes, where the adapter goes |
 | `nemo_worker_image_unset` | launcher, WARNING | the image bakes no NeMo coordinate: workers run the main image and a fit fails there |
+| `nemo_fit_start` … `nemo_fit_plan` | worker, the table's `FitAdapter` step | the fit's process is up; then its rows, columns, tokens a record, records an example, device and precision |
 | `nemo_fit_begin` … `nemo_fit_progress` … `nemo_fit_done` | worker, the table's `FitAdapter` step | steps, loss, peak memory, what stopped the fit (`records`, or `seconds` at `nemo.fit_seconds_cap`) |
+| `nemo_fit_failed` | worker, ERROR | a fit that did not end by itself: `silent=True` (nothing printed for ten minutes) or `timed_out=True` (past its bound), and `where=` the frames it stood in. It is tried once more |
 | `nemo_fit_shrunk` | worker | the GPU ran out of memory: the fit started again with half as many records an example |
 | `nemo_fit_published` / `nemo_fit_cached` | worker | trained and stored, or found: a repeat launch on the same sample and settings shows `cached` for every table and trains nothing |
 | `vllm_adapters` | worker | the server starts with every fitted adapter of the job |

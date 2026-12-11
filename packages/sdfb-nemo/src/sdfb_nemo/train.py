@@ -128,6 +128,10 @@ def main(argv: list[str] | None = None) -> int:
   _end_with_parent()
   if job.get("stacks_path"):
     say_where_it_stops(Path(job["stacks_path"]))
+  # Before the imports below, which on a cold worker read gigabytes from
+  # the image and print nothing: the caller's log says the process is up,
+  # and its watch on the fit's silence starts from here.
+  print(json.dumps({"event": "nemo_fit_start", "key": job["key"]}), flush=True)
 
   # Before NeMo Safe Synthesizer, or anything of Hugging Face's, is imported.
   guards.apply()

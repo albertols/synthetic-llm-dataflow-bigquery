@@ -18,9 +18,15 @@ record only when it is exactly that: valid JSON, an object, each of the
 model's columns once and nothing else. Then each value must be of its
 column's kind, and inside what the reference sample holds for a category or
 a number. Nothing is repaired: a refused record is counted under a reason
-and drawn again by the engine (ADR 0054 D6).
+and drawn again by the engine (ADR 0054 D7).
 
-    reason                 the line
+A completion is read as a sequence of JSON objects. NeMo Safe Synthesizer
+teaches one a line; an adapter that has not learnt the line break writes
+them one after another on a line, with a space between, and each of those
+is still a whole record, read as it was written. On the first table this
+was seen on, two records in three were on such lines (2026-12-11).
+
+    reason                 the object, or the stretch of text
     invalid_json           does not parse
     truncated              is the cut end of a completion that ran out of
                            tokens
@@ -42,7 +48,7 @@ from __future__ import annotations
 import decimal
 import json
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 
 from sdfb_core.engines.b2_library.fidelity import ColumnKind, ColumnProfile
@@ -75,16 +81,23 @@ def _unique_pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
   return record
 
 
+_DECODER = json.JSONDecoder(object_pairs_hook=_unique_pairs)
+# How every record starts: where reading goes on after a stretch that did
+# not parse.
+_RECORD_START = '{"'
+
+
 def parse_completion(
     text: str,
     columns: Sequence[str],
     *,
     cut: bool,
 ) -> tuple[list[dict[str, object]], Counter[str]]:
-  """The records of one completion, and a count of the lines refused.
+  """The records of one completion, and a count of what was refused.
 
-    ``cut`` says the completion ended on its token budget: its last line is
-    then the start of a record, and is counted as ``truncated``.
+    ``cut`` says the completion ended on its token budget: what it was
+    writing last is then the start of a record, and is counted as
+    ``truncated``.
     """
   wanted = set(columns)
   records: list[dict[str, object]] = []
@@ -92,31 +105,57 @@ def parse_completion(
   lines = [line.strip() for line in text.splitlines()]
   lines = [line for line in lines if line]
   for position, line in enumerate(lines):
-    last_of_cut = cut and position == len(lines) - 1
-    try:
-      parsed = json.loads(_object_text(line), object_pairs_hook=_unique_pairs)
-    except _DuplicateKeyError:
-      reasons[DUPLICATE_COLUMN] += 1
-      continue
-    except ValueError:
-      reasons[TRUNCATED if last_of_cut else INVALID_JSON] += 1
-      continue
-    if not isinstance(parsed, dict):
-      reasons[NOT_OBJECT] += 1
-    elif set(parsed) - wanted:
-      reasons[UNKNOWN_COLUMN] += 1
-    elif wanted - set(parsed):
-      reasons[TRUNCATED if last_of_cut else MISSING_COLUMN] += 1
-    else:
-      records.append(parsed)
+    last_line = cut and position == len(lines) - 1
+    for parsed, reason, at_end in _objects(line):
+      cut_here = last_line and at_end
+      if reason == INVALID_JSON:
+        reasons[TRUNCATED if cut_here else INVALID_JSON] += 1
+      elif reason is not None:
+        reasons[reason] += 1
+      elif not isinstance(parsed, dict):
+        reasons[NOT_OBJECT] += 1
+      elif set(parsed) - wanted:
+        reasons[UNKNOWN_COLUMN] += 1
+      elif wanted - set(parsed):
+        reasons[TRUNCATED if cut_here else MISSING_COLUMN] += 1
+      else:
+        records.append(parsed)
   return records, reasons
 
 
-def _object_text(line: str) -> str:
-  """The line from its first brace to its last: a model may put a token
-    before or after the object, and an object is still an object."""
-  start, end = line.find("{"), line.rfind("}")
-  return line[start:end + 1] if 0 <= start < end else line
+def _objects(line: str) -> Iterator[tuple[object, str | None, bool]]:
+  """What one line holds, in order: ``(value, None, at_end)`` for each JSON
+    value on it, ``(None, reason, at_end)`` for a stretch that is not one.
+    ``at_end`` says nothing follows it on the line.
+
+    Objects are read where they start, whatever stands between them: a
+    space where the model left the line break out, a token it put before
+    or after. After a stretch that does not parse, reading goes on at the
+    next record's start, so one broken record costs itself and not the
+    ones written after it.
+    """
+  start = line.find("{")
+  if start < 0:
+    # No object on the line: the line itself, which may be other JSON.
+    try:
+      yield json.loads(line), None, True
+    except ValueError:
+      yield None, INVALID_JSON, True
+    return
+  while start >= 0:
+    try:
+      parsed, end = _DECODER.raw_decode(line, start)
+    except ValueError as error:
+      reason = (
+          DUPLICATE_COLUMN
+          if isinstance(error, _DuplicateKeyError) else INVALID_JSON)
+      following = line.find(_RECORD_START, start + 1)
+      yield None, reason, following < 0
+      start = following
+      continue
+    following = line.find("{", end)
+    yield parsed, None, following < 0
+    start = following
 
 
 @dataclass(frozen=True)

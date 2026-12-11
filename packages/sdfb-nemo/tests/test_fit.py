@@ -83,7 +83,9 @@ def test_a_fit_leaves_an_adapter_and_a_manifest_generation_can_replay(
   adapter = json.loads((out / "adapter_config.json").read_text("utf-8"))
   assert adapter["r"] == 8 and adapter["use_rslora"] is True
   names = [event["event"] for event in _events(done.stdout)]
-  assert names[0] == "nemo_fit_plan" and names[-1] == "nemo_fit_done"
+  # The process says it is up before it imports anything heavy.
+  assert names[:2] == ["nemo_fit_start", "nemo_fit_plan"]
+  assert names[-1] == "nemo_fit_done"
 
 
 def test_a_record_longer_than_the_served_context_is_refused_once(job, tmp_path):
