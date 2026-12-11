@@ -54,7 +54,7 @@
     {"name": "encoding_plan_digest", "type": "STRING", "mode": "NULLABLE", "description": "Digest of the column-encoding plan used for this table's metrics."},
     {"name": "table_score", "type": "FLOAT64", "mode": "NULLABLE", "description": "Aggregate score for this table, rolled up from its metrics."}
   ]},
-  {"name": "engine", "type": "STRING", "mode": "NULLABLE", "description": "b1_rag | b2_library — generation engine used."},
+  {"name": "engine", "type": "STRING", "mode": "NULLABLE", "description": "b1_rag | b2_library | b5_nemo_safe_synthesizer — generation engine used."},
   {"name": "llm_model_uri", "type": "STRING", "mode": "NULLABLE", "description": "gs:// URI of the LLM weights used for generation."},
   {"name": "embedder_id", "type": "STRING", "mode": "NULLABLE", "description": "Embedder id used for B.1 RAG retrieval."},
   {"name": "seed", "type": "STRING", "mode": "NULLABLE", "description": "value | derived"},

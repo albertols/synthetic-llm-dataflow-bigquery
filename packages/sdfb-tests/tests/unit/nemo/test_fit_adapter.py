@@ -1,0 +1,201 @@
+#  Copyright 2026 The synthetic-llm-dataflow-bigquery Authors
+#
+#  Licensed under the Apache License, Version 2.0 (the "License");
+#  you may not use this file except in compliance with the License.
+#  You may obtain a copy of the License at
+#
+#      https://www.apache.org/licenses/LICENSE-2.0
+#
+#  Unless required by applicable law or agreed to in writing, software
+#  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#  See the License for the specific language governing permissions and
+#  limitations under the License.
+"""The fit stage: one fit per adapter key, whoever asks and however often.
+"""
+
+# Test module: white-box access is intentional.
+# pylint: disable=protected-access
+
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+
+import pytest
+from sdfb_beam.dofns import adapters as adapters_mod
+from sdfb_beam.dofns.adapters import (
+    STATUS_CACHED,
+    STATUS_FAILED,
+    STATUS_FITTED,
+    FitAdapterDoFn,
+    ModelServerUpError,
+)
+from sdfb_beam.nemo.fake_trainer import FakeAdapterTrainer
+from sdfb_beam.nemo.launch import plan_table
+from sdfb_beam.nemo.trainer import UNFITTABLE
+from sdfb_core.engines.b5_nemo_safe_synthesizer import (
+    MANIFEST_NAME,
+    AdapterManifest,
+    failed_manifest,
+)
+
+from .conftest import orders_config
+
+
+class _Counting(FakeAdapterTrainer):
+  """The fake trainer, counting its fits and keeping what it was given."""
+
+  def __init__(self, statuses=()) -> None:
+    self.calls: list[dict] = []
+    self.statuses = list(statuses)
+
+  def fit(self, plan, rows, out_dir, *, base_model_dir="", scratch_dir=""):
+    self.calls.append({
+        "rows": len(rows),
+        "base_model_dir": base_model_dir,
+        "scratch_dir": scratch_dir,
+    })
+    status = self.statuses.pop(0) if self.statuses else 0
+    if status == 0:
+      return super().fit(plan, rows, out_dir)
+    if status == UNFITTABLE:
+      Path(out_dir).mkdir(parents=True)
+      (Path(out_dir) / MANIFEST_NAME).write_text(
+          failed_manifest(plan.spec.key(),
+                          "a record is too long").model_dump_json())
+    return status
+
+
+def _stage(adapters_root, rows, trainer, **kwargs):
+  _, fit = plan_table(
+      orders_config(), rows, [], root=adapters_root, client_type="fake")
+  dofn = FitAdapterDoFn(fit.plan, rows, fit.store, trainer, **kwargs)
+  return dofn, fit
+
+
+def _run(dofn) -> dict:
+  (row,) = list(dofn.process(None))
+  return row
+
+
+def test_the_first_launch_fits_and_the_next_one_reads(adapters_root, rows,
+                                                      caplog):
+  trainer = _Counting()
+  dofn, fit = _stage(adapters_root, rows, trainer)
+
+  with caplog.at_level(logging.INFO, logger="sdfb.milestone"):
+    first = _run(dofn)
+    second = _run(dofn)
+
+  assert first["status"] == STATUS_FITTED
+  assert second["status"] == STATUS_CACHED
+  assert len(trainer.calls) == 1
+  assert trainer.calls[0]["rows"] == len(rows)
+  assert trainer.calls[0]["base_model_dir"] == "models/tinyllama-test/v1"
+  assert first["adapter"] == fit.plan.spec.adapter_name()
+  assert first["location"] == fit.store.location(fit.plan.spec.store_path())
+  manifest = AdapterManifest.model_validate_json(
+      fit.store.read_manifest(fit.plan.spec.store_path()))
+  assert manifest.fitted and manifest.fit.rows == len(rows)
+  assert "nemo_fit_published" in caplog.text
+  assert "nemo_fit_cached" in caplog.text
+  # The scratch directory held the training rows: it is gone.
+  assert not Path(trainer.calls[0]["scratch_dir"]).parent.exists()
+
+
+def test_a_table_that_cannot_be_fitted_is_tried_once(adapters_root, rows):
+  trainer = _Counting([UNFITTABLE])
+  dofn, fit = _stage(adapters_root, rows, trainer)
+
+  assert _run(dofn)["status"] == STATUS_FAILED
+  assert _run(dofn)["status"] == STATUS_FAILED
+
+  assert len(trainer.calls) == 1
+  manifest = AdapterManifest.model_validate_json(
+      fit.store.read_manifest(fit.plan.spec.store_path()))
+  assert not manifest.fitted
+  assert manifest.fit.reason == "a record is too long"
+
+
+def test_a_fit_that_dies_is_tried_again_and_then_given_up(
+    adapters_root, rows, caplog):
+  trainer = _Counting([1, 1, 0])
+  dofn, fit = _stage(adapters_root, rows, trainer)
+
+  with caplog.at_level(logging.INFO, logger="sdfb.milestone"):
+    row = _run(dofn)
+
+  # The job goes on without this table's adapter: no raise, nothing stored,
+  # so the next launch fits again.
+  assert row["status"] == STATUS_FAILED
+  assert len(trainer.calls) == adapters_mod._ATTEMPTS == 2
+  assert fit.store.read_manifest(fit.plan.spec.store_path()) is None
+  assert caplog.text.count("nemo_fit_attempt_failed") == 2
+  assert _run(dofn)["status"] == STATUS_FITTED
+
+
+def test_a_second_attempt_can_succeed(adapters_root, rows):
+  trainer = _Counting([1, 0])
+  dofn, _ = _stage(adapters_root, rows, trainer)
+
+  assert _run(dofn)["status"] == STATUS_FITTED
+  assert len(trainer.calls) == 2
+
+
+def test_one_fit_at_a_time_on_a_machine(adapters_root, rows, monkeypatch):
+  held = adapters_mod._PortMutex("127.0.0.1", adapters_mod.FIT_LOCK_PORT)
+  assert held.try_acquire()
+  trainer = _Counting()
+  dofn, fit = _stage(adapters_root, rows, trainer)
+  waits = []
+
+  def publish_while_waiting(seconds):
+    # The process holding the lock finishes this very fit meanwhile.
+    waits.append(seconds)
+    out = Path(adapters_root).parent / "theirs"
+    FakeAdapterTrainer().fit(fit.plan, rows, str(out))
+    fit.store.publish(fit.plan.spec.store_path(), str(out))
+    held.release()
+
+  monkeypatch.setattr(adapters_mod.time, "sleep", publish_while_waiting)
+
+  assert _run(dofn)["status"] == STATUS_CACHED
+  assert waits and not trainer.calls
+
+
+class _Up:
+  status = 200
+
+  def __enter__(self):
+    return self
+
+  def __exit__(self, *_):
+    return False
+
+
+def test_a_fit_does_not_start_beside_a_model_server(adapters_root, rows,
+                                                    monkeypatch):
+
+  class _Client:
+    base_url = "http://127.0.0.1:8000/v1"
+
+  monkeypatch.setattr(adapters_mod, "urlopen", lambda *_a, **_k: _Up())
+  trainer = _Counting()
+  dofn, _ = _stage(adapters_root, rows, trainer, model_client=_Client())
+
+  with pytest.raises(ModelServerUpError, match="needs the machine's GPU"):
+    _run(dofn)
+
+  assert not trainer.calls
+  # The lock is released on the way out: the next attempt is not stuck.
+  lock = adapters_mod._PortMutex("127.0.0.1", adapters_mod.FIT_LOCK_PORT)
+  assert lock.try_acquire()
+  lock.release()
+
+
+def test_a_client_with_no_server_does_not_stop_a_fit(adapters_root, rows):
+  # The fake client has no address; a vLLM client whose server is down
+  # answers nothing.
+  dofn, _ = _stage(adapters_root, rows, _Counting(), model_client=object())
+  assert _run(dofn)["status"] == STATUS_FITTED

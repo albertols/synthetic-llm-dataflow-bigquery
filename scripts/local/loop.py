@@ -103,6 +103,7 @@ import emulator_shims
 import history
 import pools
 import row_checks
+import run_local
 import runlock
 import seed_emulators
 import sweeps
@@ -896,6 +897,8 @@ def launch_argv(args: argparse.Namespace, run_id: str,
     argv += ["--relationships", args.relationships]
   if args.config:
     argv += ["--config", args.config]
+  if getattr(args, "model", None):
+    argv += ["--model", args.model]
   return [
       *argv, "--", f"--reference_rows_limit={args.reference_rows}", *passthrough
   ]
@@ -1605,7 +1608,12 @@ def _launch_arguments(sub: argparse.ArgumentParser) -> None:
       "--landing_dataset",
       help="default: the landing dataset of --source_dataset")
   sub.add_argument(
-      "--engine", default="b1_rag", choices=["b1_rag", "b2_library"])
+      "--engine", default="b1_rag", choices=list(run_local.ENGINES))
+  sub.add_argument(
+      "--model",
+      help="weights directory for the launch, relative to the repository "
+      "root (default: run_local.py's). b5_nemo_safe_synthesizer fine-tunes "
+      "it, so name one this machine can train")
   sub.add_argument("--num_rows", type=int, default=5_000)
   sub.add_argument(
       "--relationships",

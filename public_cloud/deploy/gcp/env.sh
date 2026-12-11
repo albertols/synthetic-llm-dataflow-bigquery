@@ -42,6 +42,10 @@ IMAGE_NAME="sdfb-python"
 # — falls back to deriving from HEAD only if nothing was ever persisted.
 IMAGE_TAG="${IMAGE_TAG:-$( [ -f "${_GCP_DIR}/journal/image_tag" ] && cat "${_GCP_DIR}/journal/image_tag" || echo "personal-$(git rev-parse --short HEAD 2>/dev/null || echo dev)" )}"
 IMAGE_URI="${REGION}-docker.pkg.dev/${PROJECT_ID}/${GAR_REPO}/${IMAGE_NAME}:${IMAGE_TAG}"
+# The worker image of b5_nemo_safe_synthesizer (ADR 0054): another image NAME
+# at the same tag, so the keep-newest-1 cleanup policy keeps one of each.
+NEMO_IMAGE_NAME="${IMAGE_NAME}-nemo"
+NEMO_IMAGE_URI="${REGION}-docker.pkg.dev/${PROJECT_ID}/${GAR_REPO}/${NEMO_IMAGE_NAME}:${IMAGE_TAG}"
 
 WORKER_SA_NAME="sdfb-dataflow-worker"
 WORKER_SA="${WORKER_SA_NAME}@${PROJECT_ID}.iam.gserviceaccount.com"

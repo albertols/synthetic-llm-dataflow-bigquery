@@ -46,10 +46,18 @@ const REWRITTEN_PROSE: Record<string, Partial<Record<ProseField, string>>> = {
   build_rag_layer: {
     up: "true: chunks and vectors persist, and later runs read them instead of re-embedding; a no-op without rag_chunks_table.",
   },
+  // ADR 0054 adds the a100 profile, for the engine that fine-tunes on the workers.
   gpu: {
     purpose: "The workers' GPU; a null vllm_dtype follows it.",
-    up: "l4: bfloat16, more VRAM.",
+    up: "l4: bfloat16, more VRAM. a100: 40 GB, the GPU fine-tuning is written for.",
     down: "t4: cheaper; float16 only, no Gemma.",
+  },
+  // ADR 0054 adds a third engine to the list the purpose names.
+  engine: {
+    purpose:
+      "Which GenerationEngine runs, by its ENGINE_REGISTRY name: b1_rag (retrieval plus bounded LLM pools), " +
+      "b2_library (the sdgx wrapper) or b5_nemo_safe_synthesizer (a base model fine-tuned once per table " +
+      "writes the rows, opt-in; the nemo section).",
   },
   sdk_containers: {
     purpose: "SDK processes per worker.",
@@ -69,9 +77,10 @@ const REWRITTEN_TIPS: Record<string, string | undefined> = {
   build_rag_layer: undefined,
   vllm_dtype: undefined,
   gpu:
-    "The Composer DAG picks the worker machine and accelerator from it (l4 or t4); the launcher derives a " +
-    "null vllm_dtype from it (t4 → float16, l4 → bfloat16) and records it. Gemma cannot run on a T4, and " +
-    "models too large for its VRAM fit only an L4.",
+    "The Composer DAG picks the worker machine and accelerator from it (l4, t4 or a100); the launcher " +
+    "derives a null vllm_dtype from it (t4 → float16, l4 and a100 → bfloat16) and records it. Gemma cannot " +
+    "run on a T4, and models too large for its VRAM fit only an L4 or an A100. An A100 attaches to an A2 " +
+    "machine, where the region has one.",
   sdk_containers:
     "The worker topology of a vLLM launch: the Composer DAG turns single into the " +
     "no_use_multiple_sdk_containers experiment. multi lets generation escape the one-interpreter GIL " +

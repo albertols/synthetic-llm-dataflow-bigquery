@@ -414,7 +414,14 @@ def test_the_stores_are_omitted_when_the_import_left_them_empty(deployed):
         "gpu": "t4"
     }, "n1-standard-8", M.T4_ACCELERATOR),
     ({
+        "gpu": "a100"
+    }, "a2-highgpu-1g", M.A100_ACCELERATOR),
+    ({
         "client_type": "fake"
+    }, "e2-standard-8", None),
+    ({
+        "client_type": "fake",
+        "gpu": "a100"
     }, "e2-standard-8", None),
 ])
 def test_the_environment_follows_the_gpu_and_the_client(params, machine,

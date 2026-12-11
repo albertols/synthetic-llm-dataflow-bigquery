@@ -34,7 +34,12 @@ constrained-decoding-enabled vLLM.
 
 The class is a structural `ModelClient` (Protocol; runtime-checkable).
 It does not subclass anything from `sdfb_core.engines.base` — engines
-test interchangeability via `isinstance(client, ModelClient)`.
+test interchangeability via `isinstance(client, ModelClient)`. It is a
+`TextCompletionClient` too (ADR 0054): `complete_text` answers a schema
+prompt with JSON lines of the same rows.
+
+Design: docs/DESIGN.md §2 Engines
+(ADR 0054).
 """
 
 # f-string fields keep single quotes: yapf 0.43 cannot parse PEP 701
@@ -45,7 +50,18 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
+from collections.abc import Sequence
 from typing import Any
+
+from sdfb_core.engines.base import Completion
+
+# The columns a schema prompt names, as NeMo Safe Synthesizer writes one:
+# `"column":<unk>` for each (ADR 0054).
+_PROMPT_COLUMN = re.compile(r'"([^"]+)":<unk>')
+# Records in one fake completion: more than one, so a caller that expects
+# several rows per completion is exercised.
+FAKE_RECORDS_PER_COMPLETION = 3
 
 
 class FakeModelClient:
@@ -69,6 +85,11 @@ class FakeModelClient:
     self._mode: str = "canned" if responses else "echo"
     self._idx: int = 0
     self.call_count: int = 0
+    # ADR 0054 — the rows `complete_text` echoes for one adapter, by the
+    # name requests send as `model`. A launch with the fake client fills
+    # it per table (`sdfb_beam.nemo.launch.serve_adapters`), so one fake
+    # serves every table of a job as a model server serves every adapter.
+    self.adapter_pools: dict[str, list[dict]] = {}
 
   @property
   def mode(self) -> str:
@@ -104,6 +125,53 @@ class FakeModelClient:
       h = self._hash(prompt, json_schema, i, seed)
       out.append(pool[h % len(pool)])
     return out
+
+  def complete_text(
+      self,
+      prompt: str,
+      *,
+      # TextCompletionClient Protocol signature; the fake ignores the
+      # sampling knobs and serves any model name.
+      model: str,
+      seeds: Sequence[int],
+      max_tokens: int,  # pylint: disable=unused-argument
+      temperature: float,  # pylint: disable=unused-argument
+      top_p: float = 1.0,  # pylint: disable=unused-argument
+      repetition_penalty: float = 1.0,  # pylint: disable=unused-argument
+      max_in_flight: int = 64,  # pylint: disable=unused-argument
+  ) -> list[Completion]:
+    """One completion per seed, as a fine-tuned row model writes them:
+        `FAKE_RECORDS_PER_COMPLETION` JSON lines, each holding the columns
+        the prompt names. The values are this fake's own rows: the canned
+        ones in order, or a pool's picked by hash of (prompt, seed,
+        position), so the same seed gives the same text. The pool is
+        ``model``'s when `adapter_pools` holds one, the fake's own
+        otherwise."""
+    self.call_count += 1
+    columns = _PROMPT_COLUMN.findall(prompt)
+    adapter_pool = self.adapter_pools.get(model)
+    completions = []
+    for seed in seeds:
+      lines = []
+      for position in range(FAKE_RECORDS_PER_COMPLETION):
+        if adapter_pool:
+          row = adapter_pool[self._hash(prompt, {}, position, seed) %
+                             len(adapter_pool)]
+        elif self._mode == "canned":
+          assert self._responses is not None
+          row = self._responses[self._idx % len(self._responses)]
+          self._idx += 1
+        else:
+          assert self._reference_pool is not None
+          pool = self._reference_pool
+          row = pool[self._hash(prompt, {}, position, seed) % len(pool)]
+        lines.append(
+            json.dumps({name: row.get(name) for name in columns},
+                       default=str,
+                       separators=(",", ":")))
+      completions.append(
+          Completion(text="\n".join(lines), finish_reason="stop"))
+    return completions
 
   @staticmethod
   def _hash(

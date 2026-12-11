@@ -79,6 +79,10 @@ export const ADRS: Readonly<Record<string, { file: string; title: string }>> = {
     file: "0051-column-routes-on-record.md",
     title: "A generation records how it produced each column, and the evaluation reads it",
   },
+  "0054": {
+    file: "0054-b5-nemo-safe-synthesizer.md",
+    title: "b5_nemo_safe_synthesizer: a base model fine-tuned once per table writes the rows",
+  },
 };
 
 export const adrLink = (number: string): ConceptLink | null => {

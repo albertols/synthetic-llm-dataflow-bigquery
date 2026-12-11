@@ -28,10 +28,10 @@ downstream may notice. YAML-native values (`true`, `4096`, `[a, b]`) are
 coerced to those encodings on the way in. This module imports nothing from
 sdfb_core but `config.defaults`: everything else may import it.
 
-Design: docs/DESIGN.md §3 Serving; §4 Relational generation; §5 Fidelity;
-§8 Configuration
+Design: docs/DESIGN.md §2 Engines; §3 Serving; §4 Relational generation;
+§5 Fidelity; §8 Configuration
 (ADR 0014, 0023, 0028, 0030, 0031, 0033, 0037, 0038, 0043, 0045, 0047, 0048,
-0050).
+0050, 0054).
 """
 from __future__ import annotations
 
@@ -115,11 +115,30 @@ def _row_docs(value: Any) -> Any:
   return value
 
 
+def _whole_number(value: Any) -> Any:
+  """A whole number written as text reads as the number, so a value that
+    is one of a few numbers survives the trip through a command line."""
+  if isinstance(value, str) and value.strip().isdigit():
+    return int(value)
+  return value
+
+
 CliBoolFalse = Annotated[str, _true_or("false")]
 # The server flags the client or a key of their own already set: naming one
 # in `serving.vllm_server_args` would say it twice.
-OWNED_SERVER_FLAGS = frozenset(
-    {"model", "served-model-name", "host", "port", "dtype", "max-model-len"})
+OWNED_SERVER_FLAGS = frozenset({
+    "model",
+    "served-model-name",
+    "host",
+    "port",
+    "dtype",
+    "max-model-len",
+    # ADR 0054: the adapters of a b5_nemo_safe_synthesizer launch.
+    "enable-lora",
+    "lora-modules",
+    "max-loras",
+    "max-lora-rank"
+})
 _SERVER_FLAG = re.compile(r"[a-z][a-z0-9-]*")
 
 
@@ -414,6 +433,37 @@ class RagSettings(_Section):
   embedder_min_free_vram: int = _const(ge=0)
 
 
+class NemoSettings(_Section):
+  """b5_nemo_safe_synthesizer (ADR 0054): a base model fine-tuned once per
+  table with NeMo Safe Synthesizer writes the rows. Read by that engine and
+  its fit stage only; every key is a file key."""
+  SECTION = "nemo"
+  # Where a fitted adapter is kept and found again: a gs:// prefix or a
+  # local directory. Empty: under the launch's temp location on Dataflow,
+  # under output/ in a checkout.
+  adapters_uri: str = _const()
+  # Who writes a free-text column: the fine-tuned model with the rest of
+  # the row, or b2_library's pool path.
+  text_columns: Literal["model", "pool"] = _const()
+  # Source records the fit shows the model (NeMo's
+  # num_input_records_to_sample). None = NeMo's own rule.
+  fit_records: int | None = _const(ge=1)
+  # One table's fit stops here even when records remain.
+  fit_seconds_cap: int = _const(ge=1)
+  # Records in a training example, hence in a completion (NeMo's
+  # max_sequences_per_example). None = as many as the served context holds,
+  # at most NeMo's ten.
+  records_per_example: int | None = _const(ge=1)
+  # The adapter's rank, which the model server is started with as its
+  # --max-lora-rank. Its text reads as the number: a flag carries every
+  # value as text.
+  lora_rank: Annotated[Literal[8, 16, 32, 64],
+                       BeforeValidator(_whole_number)] = _const()
+  row_temperature: float = _const(gt=0.0)
+  # Completions one request keeps in flight on the server.
+  sequences_per_request: int = _const(ge=1)
+
+
 class GuardrailSettings(_Section):
   """The gate: environment tier, uniqueness and the landing write mode."""
   SECTION = "guardrails"
@@ -471,10 +521,15 @@ class RelationalSettings(_Section):
 
 
 VllmDtype = Literal["auto", "float16", "bfloat16"]
-GpuProfile = Literal["l4", "t4"]
+GpuProfile = Literal["l4", "t4", "a100"]
 # The dtype each GPU profile runs when vllm_dtype is null: a T4 has no
-# bfloat16, an L4 does (and bf16 checkpoints keep their own precision).
-DTYPE_OF_GPU: dict[str, VllmDtype] = {"t4": "float16", "l4": "bfloat16"}
+# bfloat16, an L4 and an A100 do (and bf16 checkpoints keep their own
+# precision).
+DTYPE_OF_GPU: dict[str, VllmDtype] = {
+    "t4": "float16",
+    "l4": "bfloat16",
+    "a100": "bfloat16"
+}
 
 
 class ServingSettings(_Section):
@@ -516,6 +571,7 @@ SECTION_TYPES: dict[str, type[_Section]] = {
     "generation": GenerationSettings,
     "free_text": FreeTextSettings,
     "rag": RagSettings,
+    "nemo": NemoSettings,
     "guardrails": GuardrailSettings,
     "relational": RelationalSettings,
     "serving": ServingSettings,
@@ -534,6 +590,7 @@ class GeneratorConfig(BaseModel):
   generation: GenerationSettings = Field(default_factory=GenerationSettings)
   free_text: FreeTextSettings = Field(default_factory=FreeTextSettings)
   rag: RagSettings = Field(default_factory=RagSettings)
+  nemo: NemoSettings = Field(default_factory=NemoSettings)
   guardrails: GuardrailSettings = Field(default_factory=GuardrailSettings)
   relational: RelationalSettings = Field(default_factory=RelationalSettings)
   serving: ServingSettings = Field(default_factory=ServingSettings)

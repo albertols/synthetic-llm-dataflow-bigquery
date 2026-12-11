@@ -1,0 +1,189 @@
+{
+ "$defs": {
+  "FitReport": {
+   "description": "How a fit went.",
+   "properties": {
+    "device": {
+     "default": "",
+     "title": "Device",
+     "type": "string"
+    },
+    "examples": {
+     "default": 0,
+     "title": "Examples",
+     "type": "integer"
+    },
+    "loss_first": {
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Loss First"
+    },
+    "loss_last": {
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Loss Last"
+    },
+    "optimizer_steps": {
+     "default": 0,
+     "title": "Optimizer Steps",
+     "type": "integer"
+    },
+    "peak_memory_gb": {
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Peak Memory Gb"
+    },
+    "precision": {
+     "default": "",
+     "title": "Precision",
+     "type": "string"
+    },
+    "reason": {
+     "default": "",
+     "title": "Reason",
+     "type": "string"
+    },
+    "records": {
+     "default": 0,
+     "title": "Records",
+     "type": "integer"
+    },
+    "rows": {
+     "default": 0,
+     "title": "Rows",
+     "type": "integer"
+    },
+    "seconds": {
+     "default": 0.0,
+     "title": "Seconds",
+     "type": "number"
+    },
+    "status": {
+     "enum": [
+      "fitted",
+      "failed"
+     ],
+     "title": "Status",
+     "type": "string"
+    },
+    "stopped_by": {
+     "default": "",
+     "title": "Stopped By",
+     "type": "string"
+    },
+    "tokens_per_record_max": {
+     "default": 0,
+     "title": "Tokens Per Record Max",
+     "type": "integer"
+    },
+    "tokens_per_record_mean": {
+     "default": 0.0,
+     "title": "Tokens Per Record Mean",
+     "type": "number"
+    }
+   },
+   "required": [
+    "status"
+   ],
+   "title": "FitReport",
+   "type": "object"
+  }
+ },
+ "description": "What generation needs from a fit, and the fit's report.",
+ "properties": {
+  "base_family": {
+   "default": "",
+   "title": "Base Family",
+   "type": "string"
+  },
+  "columns": {
+   "default": [],
+   "items": {
+    "type": "string"
+   },
+   "title": "Columns",
+   "type": "array"
+  },
+  "context_tokens": {
+   "default": 0,
+   "title": "Context Tokens",
+   "type": "integer"
+  },
+  "fit": {
+   "$ref": "#/$defs/FitReport"
+  },
+  "key": {
+   "title": "Key",
+   "type": "string"
+  },
+  "manifest_version": {
+   "default": 1,
+   "title": "Manifest Version",
+   "type": "integer"
+  },
+  "max_tokens": {
+   "default": 0,
+   "title": "Max Tokens",
+   "type": "integer"
+  },
+  "prompt": {
+   "default": "",
+   "title": "Prompt",
+   "type": "string"
+  },
+  "records_per_example": {
+   "default": 1,
+   "title": "Records Per Example",
+   "type": "integer"
+  },
+  "repetition_penalty": {
+   "default": 1.0,
+   "title": "Repetition Penalty",
+   "type": "number"
+  },
+  "temperature": {
+   "default": 0.9,
+   "title": "Temperature",
+   "type": "number"
+  },
+  "top_p": {
+   "default": 1.0,
+   "title": "Top P",
+   "type": "number"
+  },
+  "versions": {
+   "additionalProperties": {
+    "type": "string"
+   },
+   "title": "Versions",
+   "type": "object"
+  }
+ },
+ "required": [
+  "key",
+  "fit"
+ ],
+ "title": "AdapterManifest",
+ "type": "object"
+}

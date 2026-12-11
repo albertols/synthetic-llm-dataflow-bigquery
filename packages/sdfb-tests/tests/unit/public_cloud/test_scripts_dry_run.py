@@ -225,6 +225,16 @@ def test_build_and_template_scripts_dry_run():
           "sdfb-python:testtag") in r.stdout
   assert "_GIT_COMMIT=" in r.stdout and "_GIT_BRANCH=" in r.stdout
 
+  # ADR 0054: the b5 worker image, on top of the one just built, under its
+  # own image name at the same tag.
+  r = run_script("06b_build_nemo_image.sh")
+  assert r.returncode == 0, r.stderr
+  assert "builds submit" in r.stdout and "build_nemo_image.yaml" in r.stdout
+  assert ("_NEMO_IMAGE_URI=us-central1-docker.pkg.dev/sdfb-e2e-test123/sdfb/"
+          "sdfb-python-nemo:testtag") in r.stdout
+  assert ("_IMAGE_URI=us-central1-docker.pkg.dev/sdfb-e2e-test123/sdfb/"
+          "sdfb-python:testtag") in r.stdout
+
   r = run_script("07_build_flex_template.sh")
   assert r.returncode == 0, r.stderr
   assert ("flex-template build "

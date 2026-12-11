@@ -113,6 +113,43 @@ flowchart TB
   worker log (`b2_backend_fallback reason=sdgx_incompatible`).
 - Each run logs one `generation_plan` line naming the strategy chosen for every
   column, so the synthesis is auditable from worker logs.
+- **`b5_nemo_safe_synthesizer`** is the exception to the claim above, and it
+  is opt-in ([ADR 0054](adr/0054-b5-nemo-safe-synthesizer.md)). NVIDIA NeMo
+  Safe Synthesizer fine-tunes the launch's base model on a table once, in a
+  stage of its own ahead of generation, and the job's vLLM server writes rows
+  through that adapter; a record that does not parse into typed values is
+  drawn again and never repaired. Keys, foreign keys and fan-out stay with
+  `b2_library`'s code.
+
+**The fit is a stage, not a setup.** An engine is built once per SDK process,
+so a fit in `setup()` would train a table once per vCPU. Under b5 each table's
+fit is a branch with one trigger element, and every table's generation waits
+on all of them through a side input:
+
+```mermaid
+flowchart LR
+  classDef beam  fill:#eb6834,color:#fff,stroke:#b44f26
+  classDef gpu   fill:#7a3fd1,color:#fff,stroke:#5a2f9d
+  classDef store fill:#2a78d6,color:#fff,stroke:#1d5599
+
+  T1["🧺 orders trigger"]:::beam --> F1["🔀 orders/FitAdapter"]:::beam
+  T2["🧺 items trigger"]:::beam --> F2["🔀 items/FitAdapter"]:::beam
+  F1 --> N["🧠 fit process<br/>one at a time"]:::gpu
+  F2 --> N
+  N --> A[("🪣 adapter store")]:::store
+  F1 --> G["🔀 AdapterFits<br/>Flatten, no shuffle"]:::beam
+  F2 --> G
+  G -. "AsList gate" .-> W1["🔀 orders/Generate"]:::beam
+  G -. "AsList gate" .-> W2["🔀 items/Generate"]:::beam
+  A --> S["🧠 vLLM server<br/>base + adapters"]:::gpu
+  S <--> W1
+  S <--> W2
+```
+
+A fit is found again by the hash of what decides it (the reference digest, the
+columns the model writes, the base model, the served context, the `nemo` keys),
+so a repeat launch trains nothing. A fit that fails leaves its own table's
+requests to fail in the engine; the other tables land.
 
 **Row documents: one value, two sides.** The launcher resolves
 `--rag_row_docs_limit` once per table, clamped to the reference sample, and
@@ -141,7 +178,11 @@ each one logs: [`RUN_PLAYBOOK.md` §6e](RUN_PLAYBOOK.md#6e---rag_row_docs_limit-
 
 Code: [`sdfb_core/engines/base.py`](../packages/sdfb-core/src/sdfb_core/engines/base.py),
 [`engines/b1_rag/`](../packages/sdfb-core/src/sdfb_core/engines/b1_rag),
-[`engines/b2_library/`](../packages/sdfb-core/src/sdfb_core/engines/b2_library).
+[`engines/b2_library/`](../packages/sdfb-core/src/sdfb_core/engines/b2_library),
+[`engines/b5_nemo_safe_synthesizer/`](../packages/sdfb-core/src/sdfb_core/engines/b5_nemo_safe_synthesizer),
+[`sdfb_beam/nemo/`](../packages/sdfb-beam/src/sdfb_beam/nemo),
+[`dofns/adapters.py`](../packages/sdfb-beam/src/sdfb_beam/dofns/adapters.py),
+[`packages/sdfb-nemo/`](../packages/sdfb-nemo).
 
 ## 3. Serving: a vLLM server owned by the engine
 
@@ -857,6 +898,7 @@ record; the section is where this document summarizes it.
 | 0048 | [§5 Fidelity](#5-fidelity-value-pools-and-constraints) | [The columns of a row are drawn together](adr/0048-row-coherent-sampling.md) |
 | 0050 | [§5 Fidelity](#5-fidelity-value-pools-and-constraints) | [What `b1_rag` asks the model is measurable, a pool round is sized from what the pool misses, and the server takes flags from the config](adr/0050-llm-requests-sized-and-observable.md) |
 | 0051 | [§11 Evaluation (sdfb-evaluation)](#11-evaluation-sdfb-evaluation) | [A generation records how it produced each column, and the evaluation reads it](adr/0051-column-routes-on-record.md) |
+| 0054 | [§2 Engines](#2-engines-and-the-llm-as-a-distribution-estimator) | [NeMo Safe Synthesizer fine-tunes a base model once per table, inside the job, and the job's vLLM server writes the rows (`b5_nemo_safe_synthesizer`)](adr/0054-b5-nemo-safe-synthesizer.md) |
 <!-- adr-map:end -->
 
 ## 10. Figure provenance

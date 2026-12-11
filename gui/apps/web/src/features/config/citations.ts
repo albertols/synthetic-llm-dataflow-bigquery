@@ -9,10 +9,10 @@ export type Citation = { source: string; excerpt: string };
 const PIPELINE = "packages/sdfb-beam/src/sdfb_beam/pipeline.py";
 
 export const CITES = {
-  fkIntegrityLine: { source: `${PIPELINE}:430`, excerpt: "# Line 4 of defense (ADR 0031)" },
-  panderaBatch: { source: `${PIPELINE}:452`, excerpt: "beam.BatchElements(" },
-  uniquenessLine: { source: `${PIPELINE}:460`, excerpt: "# Line 3 of defense" },
-  gateAfterLoad: { source: `${PIPELINE}:566`, excerpt: "# Order the gate AFTER the FILE_LOADS load jobs commit" },
+  fkIntegrityLine: { source: `${PIPELINE}:511`, excerpt: "# Line 4 of defense (ADR 0031)" },
+  panderaBatch: { source: `${PIPELINE}:533`, excerpt: "beam.BatchElements(" },
+  uniquenessLine: { source: `${PIPELINE}:541`, excerpt: "# Line 3 of defense" },
+  gateAfterLoad: { source: `${PIPELINE}:647`, excerpt: "# Order the gate AFTER the FILE_LOADS load jobs commit" },
   loadSafety: {
     source: "packages/sdfb-beam/src/sdfb_beam/dofns/validate_record.py:66",
     excerpt: "# Load-safety bound",

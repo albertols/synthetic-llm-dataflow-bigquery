@@ -125,10 +125,10 @@
     {
       "name": "engine",
       "label": "Generation engine",
-      "helpText": "b1_rag (RAG over reference rows) or b2_library (CTGAN/SDV-family wrapper). Generation defaults to b1_rag when it is omitted.",
+      "helpText": "b1_rag (RAG over reference rows), b2_library (CTGAN/SDV-family wrapper) or b5_nemo_safe_synthesizer (NeMo Safe Synthesizer fine-tunes model_uri once per table; workers run the NeMo image). Generation defaults to b1_rag when it is omitted.",
       "isOptional": true,
       "regexes": [
-        "^(b1_rag|b2_library)$"
+        "^(b1_rag|b2_library|b5_nemo_safe_synthesizer)$"
       ]
     },
     {
@@ -209,10 +209,10 @@
     {
       "name": "gpu",
       "label": "Worker GPU profile",
-      "helpText": "l4 or t4: the workers' GPU. The launcher derives vllm_dtype from it when vllm_dtype is omitted, and records it; the worker machine and accelerator are the launch's own (workerMachineType, the accelerator experiment). Omitted: config/generator.yaml's default.",
+      "helpText": "l4, t4 or a100: the workers' GPU. The launcher derives vllm_dtype from it when vllm_dtype is omitted, and records it; the worker machine and accelerator are the launch's own (workerMachineType, the accelerator experiment). Omitted: config/generator.yaml's default.",
       "isOptional": true,
       "regexes": [
-        "^(l4|t4)$"
+        "^(l4|t4|a100)$"
       ]
     },
     {

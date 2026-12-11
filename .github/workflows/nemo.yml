@@ -1,0 +1,73 @@
+#  Copyright 2026 The synthetic-llm-dataflow-bigquery Authors
+#
+#  Licensed under the Apache License, Version 2.0 (the "License");
+#  you may not use this file except in compliance with the License.
+#  You may obtain a copy of the License at
+#
+#      https://www.apache.org/licenses/LICENSE-2.0
+#
+#  Unless required by applicable law or agreed to in writing, software
+#  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#  See the License for the specific language governing permissions and
+#  limitations under the License.
+
+name: NeMo runtime
+
+# packages/sdfb-nemo (ADR 0054): the environment NVIDIA NeMo Safe Synthesizer
+# fine-tunes in, for `b5_nemo_safe_synthesizer`. A standalone uv project with
+# its own lock, like packages/sdfb-evaluation, and a heavy one (its own torch):
+# it runs here, on its own paths, and not on every pull request.
+#
+#   lock       the lock is the one `uv lock` gives at the image's uv version
+#   alone      nothing of the generator's workspace is importable in it
+#   pytest     a real fit of a two-layer random model on the CPU through
+#              NeMo's own training backend, the refusals that must leave a
+#              failed manifest, and the checks that hold this package's
+#              constants equal to NeMo's (model families, minimum rows, the
+#              methods `backend.py` overrides)
+#
+# What is NOT here: a fit on a GPU. That is the worker image's build-time
+# check (docker/nemo/Dockerfile) and the Dataflow run (docs/RUN_PLAYBOOK.md).
+# The generator's side of the contract (the manifest schema, the constants
+# both sides hold) is in the default gate: tests/unit/nemo/.
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - "packages/sdfb-nemo/**"
+      - ".github/workflows/nemo.yml"
+  pull_request:
+    paths:
+      - "packages/sdfb-nemo/**"
+      - ".github/workflows/nemo.yml"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  UV_PYTHON_PREFERENCE: only-managed
+
+jobs:
+  runtime:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v6
+        with:
+          # The version docker/Dockerfile installs: the lock is its lock.
+          version: "0.11.15"
+          enable-cache: true
+          cache-dependency-glob: packages/sdfb-nemo/uv.lock
+          python-version: "3.14"
+      - name: Lock is current
+        run: uv lock --project packages/sdfb-nemo --check
+      - name: Sync (frozen)
+        run: uv sync --project packages/sdfb-nemo --frozen
+      - name: Stands alone
+        run: uv run --project packages/sdfb-nemo --frozen python -c "import importlib.util as u; assert not (u.find_spec('sdfb_core') or u.find_spec('sdfb_beam') or u.find_spec('sdfb_tests') or u.find_spec('vllm'))"
+      - name: Pytest
+        run: uv run --project packages/sdfb-nemo --frozen pytest packages/sdfb-nemo/tests -q
