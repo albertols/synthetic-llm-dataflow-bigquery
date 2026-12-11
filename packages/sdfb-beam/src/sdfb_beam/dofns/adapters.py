@@ -46,6 +46,7 @@ Design: docs/DESIGN.md §2 Engines; §6 Throughput
 from __future__ import annotations
 
 import logging
+import os
 import shutil
 import tempfile
 import time
@@ -72,8 +73,11 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 logger = logging.getLogger(__name__)
 
 # One fit at a time on a machine: a worker has one GPU, and the SDK
-# containers of a worker share a loopback, not a filesystem (ADR 0034).
+# containers of a worker share a loopback, not a filesystem (ADR 0034). The
+# port is the lock; the environment can name another, for a machine where
+# 8003 is taken and for tests, which must not wait on a real fit.
 FIT_LOCK_PORT = 8003
+LOCK_PORT_ENV = "SDFB_NEMO_FIT_LOCK_PORT"
 _LOCK_HOST = "127.0.0.1"
 _LOCK_POLL_SECONDS = 5.0
 _LOCK_NOTE_SECONDS = 120.0
@@ -84,6 +88,11 @@ STATUS_FITTED = "fitted"
 STATUS_CACHED = "cached"
 STATUS_FAILED = "failed"
 STATUS_NO_MODEL = "no_model"
+
+
+def fit_lock_port() -> int:
+  """The loopback port that is this machine's fit lock."""
+  return int(os.environ.get(LOCK_PORT_ENV) or FIT_LOCK_PORT)
 
 
 class ModelServerUpError(RuntimeError):
@@ -155,7 +164,7 @@ class FitAdapterDoFn(beam.DoFn):
     held = self._stored(plan)
     if held is not None:
       return {**row, "status": held}
-    lock = _PortMutex(_LOCK_HOST, FIT_LOCK_PORT)
+    lock = _PortMutex(_LOCK_HOST, fit_lock_port())
     self._acquire(lock, table)
     try:
       # Another process of this machine may have fitted it meanwhile.
@@ -265,10 +274,12 @@ class FitAdapterDoFn(beam.DoFn):
 
 __all__ = [
     "FIT_LOCK_PORT",
+    "LOCK_PORT_ENV",
     "STATUS_CACHED",
     "STATUS_FAILED",
     "STATUS_FITTED",
     "STATUS_NO_MODEL",
     "FitAdapterDoFn",
     "ModelServerUpError",
+    "fit_lock_port",
 ]

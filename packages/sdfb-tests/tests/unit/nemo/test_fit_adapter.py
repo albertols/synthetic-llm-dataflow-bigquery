@@ -144,7 +144,7 @@ def test_a_second_attempt_can_succeed(adapters_root, rows):
 
 
 def test_one_fit_at_a_time_on_a_machine(adapters_root, rows, monkeypatch):
-  held = adapters_mod._PortMutex("127.0.0.1", adapters_mod.FIT_LOCK_PORT)
+  held = adapters_mod._PortMutex("127.0.0.1", adapters_mod.fit_lock_port())
   assert held.try_acquire()
   trainer = _Counting()
   dofn, fit = _stage(adapters_root, rows, trainer)
@@ -189,7 +189,7 @@ def test_a_fit_does_not_start_beside_a_model_server(adapters_root, rows,
 
   assert not trainer.calls
   # The lock is released on the way out: the next attempt is not stuck.
-  lock = adapters_mod._PortMutex("127.0.0.1", adapters_mod.FIT_LOCK_PORT)
+  lock = adapters_mod._PortMutex("127.0.0.1", adapters_mod.fit_lock_port())
   assert lock.try_acquire()
   lock.release()
 
@@ -199,3 +199,10 @@ def test_a_client_with_no_server_does_not_stop_a_fit(adapters_root, rows):
   # answers nothing.
   dofn, _ = _stage(adapters_root, rows, _Counting(), model_client=object())
   assert _run(dofn)["status"] == STATUS_FITTED
+
+
+def test_the_lock_is_port_8003_unless_the_environment_names_another(
+    monkeypatch, private_fit_lock):
+  assert adapters_mod.fit_lock_port() == private_fit_lock
+  monkeypatch.delenv(adapters_mod.LOCK_PORT_ENV)
+  assert adapters_mod.fit_lock_port() == adapters_mod.FIT_LOCK_PORT == 8003

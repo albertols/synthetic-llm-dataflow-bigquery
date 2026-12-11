@@ -19,7 +19,10 @@
 
 from __future__ import annotations
 
+import socket
+
 import pytest
+from sdfb_beam.dofns.adapters import LOCK_PORT_ENV
 from sdfb_beam.dofns.uniqueness import MODE_STREAMING
 from sdfb_beam.pipeline import PipelineConfig
 from sdfb_core.contracts import TableSchema
@@ -102,6 +105,18 @@ def orders_config(**updates) -> PipelineConfig:
       "uniqueness_mode": MODE_STREAMING,
   }
   return PipelineConfig(**{**values, **updates})
+
+
+@pytest.fixture(autouse=True)
+def private_fit_lock(monkeypatch) -> int:
+  """A fit lock of this test's own: the machine-wide one may be held by a
+    real fit (a local launch running beside the tests), and a test's own
+    fits must neither wait on it nor take it."""
+  with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+    probe.bind(("127.0.0.1", 0))
+    port = probe.getsockname()[1]
+  monkeypatch.setenv(LOCK_PORT_ENV, str(port))
+  return port
 
 
 @pytest.fixture

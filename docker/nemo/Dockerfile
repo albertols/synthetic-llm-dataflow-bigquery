@@ -46,7 +46,8 @@
 #
 # No system CUDA install, as in the base image: torch's wheels bring their
 # CUDA runtime, the NVIDIA driver is the worker's (`install-nvidia-driver`).
-# NeMo's torch is a CUDA 13 build: the worker's driver must support it.
+# NeMo's torch is built for CUDA 13.0, as the base image's own torch is (both
+# locks hold cuda-toolkit 13.0): the worker's driver needs nothing new.
 
 ARG BASE_IMAGE
 FROM ${BASE_IMAGE}

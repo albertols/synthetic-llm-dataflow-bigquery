@@ -27,8 +27,14 @@ name: NeMo runtime
 #              constants equal to NeMo's (model families, minimum rows, the
 #              methods `backend.py` overrides)
 #
-# What is NOT here: a fit on a GPU. That is the worker image's build-time
-# check (docker/nemo/Dockerfile) and the Dataflow run (docs/RUN_PLAYBOOK.md).
+#   image      docker/nemo/Dockerfile builds: on a stand-in for the project's
+#              image (its Python and its uv, nothing else), so the build is
+#              the Dockerfile's own steps: the environment from the lock, and
+#              the self-check that imports the training stack and names the
+#              methods `backend.py` overrides
+#
+# What is NOT here: a fit on a GPU, and the real base image. Those are the
+# deployment's build (docs/RUN_PLAYBOOK.md §0c) and the Dataflow run.
 # The generator's side of the contract (the manifest schema, the constants
 # both sides hold) is in the default gate: tests/unit/nemo/.
 
@@ -37,10 +43,12 @@ on:
     branches: [master]
     paths:
       - "packages/sdfb-nemo/**"
+      - "docker/nemo/**"
       - ".github/workflows/nemo.yml"
   pull_request:
     paths:
       - "packages/sdfb-nemo/**"
+      - "docker/nemo/**"
       - ".github/workflows/nemo.yml"
 
 concurrency:
@@ -71,3 +79,28 @@ jobs:
         run: uv run --project packages/sdfb-nemo --frozen python -c "import importlib.util as u; assert not (u.find_spec('sdfb_core') or u.find_spec('sdfb_beam') or u.find_spec('sdfb_tests') or u.find_spec('vllm'))"
       - name: Pytest
         run: uv run --project packages/sdfb-nemo --frozen pytest packages/sdfb-nemo/tests -q
+
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - name: A stand-in for the project's image
+        # docker/Dockerfile's interpreter and uv, and none of its 15 GB: what
+        # docker/nemo/Dockerfile needs from its base to run its own steps.
+        run: |
+          printf '%s\n' \
+            'FROM python:3.14-slim' \
+            'RUN pip install --no-cache-dir uv==0.11.15' \
+            'WORKDIR /workspace' \
+            | docker build -t sdfb-base-standin -
+      - name: Build docker/nemo/Dockerfile on it
+        run: |
+          docker build -f docker/nemo/Dockerfile \
+            --build-arg BASE_IMAGE=sdfb-base-standin \
+            -t sdfb-nemo-check .
+      - name: The image names the interpreter the fit stage runs
+        run: |
+          docker run --rm --entrypoint sh sdfb-nemo-check -c \
+            'test -x "$SDFB_NEMO_PYTHON" && PYTHONPATH= "$SDFB_NEMO_PYTHON" -m sdfb_nemo.train --help'
+
