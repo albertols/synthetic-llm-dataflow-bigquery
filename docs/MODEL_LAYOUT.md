@@ -38,6 +38,8 @@ gs://{bucket}/synthetic/models/
 │       └── model.safetensors    # AWQ-quantized; may be sharded depending on packer
 ├── qwen2.5/7b-it/v1/            # Optional cross-family check (Apache-2.0)
 │   └── … (same layout)
+├── smollm3/3b/v1/               # Base model of b5_nemo_safe_synthesizer (ADR 0054)
+│   └── … (same layout, plus chat_template.jinja)
 └── embedders/
     └── bge-small-en-v1.5/v1/    # For B.1 RAG
         ├── config.json
@@ -51,6 +53,7 @@ Rules:
 - The addressable unit is the **`{family}/{model}/{version}/` triple**. The pipeline flag is `--model_uri=gs://{bucket}/synthetic/models/gemma4/e4b-it/v1/`.
 - Version directories are **immutable**. New version = new directory. Never overwrite `v1/` — bump to `v2/`.
 - Worker `setup()` runs **one** `gsutil -m cp -r {model_uri}/ /local-ssd/model/` per worker lifetime; vLLM loads from the local-SSD path.
+- **A base model that `b5_nemo_safe_synthesizer` fine-tunes names its family in its path** ([ADR 0054](adr/0054-b5-nemo-safe-synthesizer.md)): NeMo Safe Synthesizer picks the prompt template and the special tokens by finding `smollm3`, `qwen`, `mistral`, `tinyllama`, `llama32`, `smollm2`, `nemotron` or `granite` in `serving.model_uri`, and a launch whose path holds none is stopped before a worker starts. The same directory is fine-tuned by the fit stage and served by vLLM; the adapters it produces are not weights of this layout, they live under `nemo.adapters_uri`.
 
 ## Local layout on the M4
 

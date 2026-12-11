@@ -4,7 +4,7 @@
 
 ## Mission
 
-Generate fictitious-but-realistic synthetic rows for a target BigQuery table, driven by its DDL plus a live reference sample. Pipeline runs on Apache Beam (Python SDK) on Google Cloud Dataflow with L4 GPU workers; LLM inference happens **inside** the DAG: the generation `DoFn`'s engine calls a `ModelClient` that owns a vLLM server on the worker — O(1) calls per run, so this is deliberately **not** `RunInference` with a `ModelHandler` (ADR 0014). Two engines coexist behind one interface: B.1 (RAG) and B.2 (library-wrapper).
+Generate fictitious-but-realistic synthetic rows for a target BigQuery table, driven by its DDL plus a live reference sample. Pipeline runs on Apache Beam (Python SDK) on Google Cloud Dataflow with L4 GPU workers; LLM inference happens **inside** the DAG: the generation `DoFn`'s engine calls a `ModelClient` that owns a vLLM server on the worker — O(1) calls per run, so this is deliberately **not** `RunInference` with a `ModelHandler` (ADR 0014). Two engines coexist behind one interface: B.1 (RAG) and B.2 (library-wrapper). A third is opt-in: `b5_nemo_safe_synthesizer` (ADR 0054), where NVIDIA NeMo Safe Synthesizer fine-tunes the launch's base model once per table in a fit stage of the DAG and the same vLLM server writes the rows through that adapter.
 
 ## Hard constraints — do not violate without explicit user confirmation
 
@@ -71,6 +71,14 @@ uv run --project packages/sdfb-evaluation pytest packages/sdfb-evaluation/tests 
 uv run --project packages/sdfb-evaluation mypy packages/sdfb-evaluation/src   # hard CI gate — expect 0 errors
 ```
 
+NeMo runtime (standalone, not a workspace member — ADR 0054; **not in `run_gates.py`**, it has its own path-filtered workflow `nemo.yml`):
+
+```bash
+uv sync --project packages/sdfb-nemo          # once: its own torch, about 1.2 GB on a Mac
+uv run --project packages/sdfb-nemo --frozen pytest packages/sdfb-nemo/tests -q   # a real CPU fit of a random two-layer model
+uvx uv@0.11.15 lock --project packages/sdfb-nemo   # after a change to its pyproject
+```
+
 Python is **Google style, 2-space indent** (yapf `--style yapf`, pylint with
 `dsg/pylintrc`, the Dataflow Solution Guides' config). Format with
 `uv run yapf -i -r --style yapf <paths>`; add a pylint pragma only for an
@@ -92,6 +100,8 @@ packages/sdfb-evaluation/  STANDALONE (own lock, same Python 3.14 and Beam pin a
                        tables against the source -> `synthetic_data_quality.evaluation_*`.
 ```
 
+`packages/sdfb-nemo/` is a second standalone project (own lock, Python 3.14, excluded from the workspace, ADR 0054): NVIDIA NeMo Safe Synthesizer's fine-tuning for `b5_nemo_safe_synthesizer`, run as a process by the fit stage (`python -m sdfb_nemo.train --job job.json`). It imports none of the others and none of them imports it; the engine itself is pure Python in `sdfb-core`.
+
 Import direction is **strict**: `sdfb-beam` depends on `sdfb-core`, never the other way. Engines live in `sdfb-core` (pure-Python); only the DoFn wrappers and the `ModelClient` implementations live in `sdfb-beam`.
 
 ## Entry points
@@ -101,6 +111,7 @@ Import direction is **strict**: `sdfb-beam` depends on `sdfb-core`, never the ot
 - `packages/sdfb-core/src/sdfb_core/record.py` — the generation record (the `validation_runs` record columns and the config snapshot, ADR 0044); `sdfb_core/version.py` — `generator_version`.
 - `packages/sdfb-beam/src/sdfb_beam/pipeline.py` — `build_pipeline()` composer.
 - `packages/sdfb-beam/src/sdfb_beam/ddl/cli.py` — DDL extractor CLI.
+- `packages/sdfb-core/src/sdfb_core/engines/b5_nemo_safe_synthesizer/` — the b5 engine (plan the fit, replay its manifest, parse, refuse); `packages/sdfb-beam/src/sdfb_beam/dofns/adapters.py` — its fit stage; `packages/sdfb-beam/src/sdfb_beam/nemo/` — the adapter store, the subprocess trainer and the launch side; `packages/sdfb-nemo/` — the NeMo environment; `docker/nemo/Dockerfile` — the b5 worker image (ADR 0054).
 - `composer/synthetic_beam_bigquery.py` — the one generation DAG (`tables=explicit` keeps master's chain, `tables=all` runs batch jobs; ADR 0045 D6), with `composer/sdfb_batches.py` (its launch helpers and planner mirror) and `composer/sdfb_env.yaml` (the env overlay workflow 3's `sed` fills; the DAG itself has no marker).
 - `packages/sdfb-core/src/sdfb_core/launch/` — whole-model launches (selection, per-table source and rows, the batch planner, ADR 0045); `scripts/launch/run_model.py` — the CLI runner.
 - `scripts/local/run_local.py` — the same launcher on the Apple Silicon local stack (emulator shims, `FnApiRunner`, `client_type=vllm_local`; ADR 0047); `packages/sdfb-beam/src/sdfb_beam/handlers/vllm_local_client.py` — its model client; `scripts/local/peek.py` — read-only look at the emulators; `scripts/local/public_data.py` — the public tables.
@@ -150,6 +161,8 @@ M1 is complete end to end, laptop and Dataflow. The work since has been relation
 - Do not write a DoFn that constructs the engine inside `process()`. Engines are heavy; build them in `setup()`.
 - Do not call `WriteToBigQuery` with `STREAMING_INSERTS` for batch synthetic. Use `FILE_LOADS` (cheaper, batch-shaped).
 - Do not catch `ValidationError` and silently drop. Always route to a tagged DLQ output with full error context.
+- Do not import `nemo_safe_synthesizer`, or anything of `packages/sdfb-nemo`, into `sdfb-core` or `sdfb-beam`: it pins another pandas, torch and transformers and replaces the root logger's handlers. The fit is a process; the two sides meet in a job file and a manifest (ADR 0054).
+- Do not fit a model in an engine's `setup()`: an engine is built once per SDK process. A fit is a stage of the DAG (`FitAdapterDoFn`), gated ahead of generation.
 - Do not add feature flags or abstractions for hypothetical future cases. Three similar lines beat a premature abstraction.
 - Do not propose Vertex AI, Dataplex, Looker/Looker Studio or any other managed dashboard service, OpenLineage, Marquez, Dagster, or external LLM APIs. Out of scope. Visualizing the project's BigQuery tables belongs in the self-hosted GUI (`gui/`, ADR 0042), read-only.
 
@@ -167,6 +180,7 @@ M1 is complete end to end, laptop and Dataflow. The work since has been relation
 - **What's the current scope and what's deferred** → [`docs/ROADMAP.md`](docs/ROADMAP.md).
 - **Running the pipeline on a Mac with a real LLM and no GCP** (vllm-metal behind the production client, BigQuery/GCS emulators, public relational data, inspecting what landed, the opt-in tests) → [`docs/LOCAL_STACK.md`](docs/LOCAL_STACK.md) · setup: [`MAC_SETUP_FROM_SCRATCH.md`](MAC_SETUP_FROM_SCRATCH.md) §11 · [ADR 0047](docs/adr/0047-local-macos-inference-and-emulators.md) · why vllm-metal: [`docs/designs/2026-12-01-local-llm-server-bakeoff.md`](docs/designs/2026-12-01-local-llm-server-bakeoff.md).
 - **What `b1_rag` asks the model, what a pool request costs and how to size it, flags for the vLLM server** → [ADR 0050](docs/adr/0050-llm-requests-sized-and-observable.md) · measured on the local loop: [`docs/designs/2026-12-04-llm-requests-b1.md`](docs/designs/2026-12-04-llm-requests-b1.md) · the probe: `scripts/local/pool_ladder.py` ([`docs/LOCAL_STACK.md`](docs/LOCAL_STACK.md) §8).
+- **A fine-tuned row model (`b5_nemo_safe_synthesizer`)**: what it decides, the fit stage and its gate, adapters on the server's command line, what is open → [ADR 0054](docs/adr/0054-b5-nemo-safe-synthesizer.md) · on a Mac: [`docs/LOCAL_STACK.md`](docs/LOCAL_STACK.md) §5 · its worker image, a launch and its milestones: [`docs/RUN_PLAYBOOK.md`](docs/RUN_PLAYBOOK.md) §0c · the runtime: [`packages/sdfb-nemo/README.md`](packages/sdfb-nemo/README.md).
 - **Judging an engine change on a Mac** (generate, evaluate offline, compare two runs or two seed sweeps; the run history and the GUI on it; the skew scenarios; what the engines score before any change) → [`docs/LOCAL_STACK.md`](docs/LOCAL_STACK.md) §8 · baseline: [`docs/designs/2026-12-03-local-inner-loop-baseline.md`](docs/designs/2026-12-03-local-inner-loop-baseline.md) · a million rows on the emulators: [`docs/designs/2026-12-03-local-loop-at-scale.md`](docs/designs/2026-12-03-local-loop-at-scale.md). Both report prompts have a local stack variant.
 - **Personal-GCP E2E runs (T4, cost-capped)** → [`public_cloud/deploy/gcp/README.md`](public_cloud/deploy/gcp/README.md).
 - **Syncing a release into the Dataflow Solution Guides** (this repo is the golden source; the DSG copy is generated, never hand-edited) → `/dsg-sync <tag>` · skill [`.claude/skills/dsg-sync/SKILL.md`](.claude/skills/dsg-sync/SKILL.md) · [ADR 0040](docs/adr/0040-dsg-donation-golden-source-sync.md). DSG-only files live in `dsg/`.

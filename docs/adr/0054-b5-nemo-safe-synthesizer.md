@@ -1,6 +1,6 @@
 # ADR 0054 — `b5_nemo_safe_synthesizer`: NVIDIA NeMo Safe Synthesizer fine-tunes a base model once per table, inside the job, and the job's own vLLM server writes the rows through that adapter
 
-**Status:** PROPOSED (2026-12-11), being built on `feat/b5-nemo-safe-synthesizer`. In: the engine, the fit runtime (`packages/sdfb-nemo`), the fit stage and its gate in the DAG, the adapter store, adapters on the model server's command line, the launcher's side, and their tests on fakes and on a CPU. **Open, in [Acceptance](#acceptance):** a real fit driven through the Beam stage, the launch surfaces (Composer, Flex template, local loop), the worker image, and every Dataflow run. Until those close, nothing here is a claim about a GPU.
+**Status:** PROPOSED (2026-12-11), on `feat/b5-nemo-safe-synthesizer`. In, and proved on the local stack with a real model: the engine, the fit runtime (`packages/sdfb-nemo`), the fit stage and its gate in the DAG, the adapter store, adapters on the model server's command line, the launcher's side and every launch surface (Composer DAG, Flex template, local loop), the worker image's Dockerfile and its build scripts. **Open, in [Acceptance](#acceptance):** anything on CUDA. No image has been built, no fit has run on an NVIDIA GPU and no job has run on Dataflow, so nothing here is a claim about a GPU.
 **Exception to:** [ADR 0013](0013-distribution-estimator-spine.md), which forbids routing the bulk rows through per-row decoding. This engine does exactly that, opt-in. ADR 0013 stays in force for `b1_rag` and `b2_library`, and `b1_rag` stays the default.
 **Keeps:** [ADR 0001](0001-no-managed-gcp-services.md) (nothing managed, no external API: training and sampling happen on the worker) · [ADR 0006](0006-generation-engine-abc.md) (the `GenerationEngine` contract, unchanged) · [`docs/MODEL_LAYOUT.md`](../MODEL_LAYOUT.md) (weights from GCS, never the Hub) · [ADR 0014](0014-vllm-model-client-owns-server.md) (the client owns the server; `ModelClient` itself is untouched) · [ADR 0031](0031-joint-fk-key-draws.md), [0036](0036-parent-driven-fanout-generation.md), [0037](0037-multi-parent-children.md), [0046](0046-driving-key-candidate-keys.md) (keys by construction) · [ADR 0034](0034-generation-throughput-single-barrier-shared-engines.md) (one server per worker, shared across SDK processes) · [ADR 0041](0041-evaluation-standalone-package.md) (the standalone-project pattern, reused for the runtime).
 
@@ -173,6 +173,8 @@ flowchart LR
 
 The fit is told the served context (`serving.vllm_max_model_len`) and trains inside it, since the server rejects a request whose prompt and budget exceed it.
 
+A training step's memory grows with the length of an example, and NSS's own recipe assumes a 40 GB GPU. When `nemo.records_per_example` is unset, a fit that runs out of accelerator memory starts again with half as many records an example (`nemo_fit_shrunk`), down to one; the manifest records the number the adapter was trained with, which is also how many records a completion then holds. A number the launch set is never changed: such a fit fails and says so.
+
 ## Alternatives considered
 
 - **Call NSS's own `generate`.** It imports its pinned vLLM in the calling process and holds the GPU beside this job's server. Rejected: one more server per worker for the same work, and no way to share it across SDK processes.
@@ -203,9 +205,11 @@ Closed by tests on this branch:
 - A CPU fit of a random two-layer model through the real NSS backend leaves an adapter and a manifest that validates against the engine's schema; the three refusals of D8 each leave a failed manifest.
 - On DirectRunner with fakes: both fits published before the first batch of either table; a second launch fits nothing; a failed fit sends its own table to the DLQ and the other lands every row; a child's key column holds its parent's landed keys.
 
+- On the local stack with a real model (2026-12-11, `scripts/local/run_local.py`, TinyLlama on Metal, the public card-payments table): the fit ran inside `FitAdapterDoFn`, the adapter was published, the local server started with it, every row asked for landed with unique keys and an empty DLQ; the same launch again found the adapter (`nemo_fit_cached`) and trained nothing.
+
 Open:
 
-1. A real fit through `FitAdapterDoFn` on the local stack, served by the local model server, landing rows on the emulators.
-2. The local campaign against the stored sweeps of the other engines, with copy readings for both modes of D11.
-3. The worker image's vLLM serves an NSS adapter (rank-stabilised LoRA) over `/v1/completions` on a CUDA machine.
-4. A Dataflow launch on GPU workers: one table, then a relational model, with `nemo_fit_published` once per table and a second launch that fits nothing.
+1. The local campaign against the stored sweeps of the other engines, with copy readings for both modes of D11.
+2. The worker image builds, and its vLLM serves an NSS adapter (rank-stabilised LoRA) over `/v1/completions` on a CUDA machine.
+3. A fit on CUDA at each precision: bfloat16 (L4, A100) and float16 with the adapter in float32 (T4); the memory rule of D12 (`nemo_fit_shrunk`) on a GPU that needs it.
+4. A Dataflow launch on GPU workers: one table, then a relational model, with `nemo_fit_published` once per table and a second launch that fits nothing (tiers `B5S0`, `B5T4`, `B5T4w` of `public_cloud/deploy/gcp/tiers.yaml`).

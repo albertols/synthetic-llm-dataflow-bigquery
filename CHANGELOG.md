@@ -9,6 +9,17 @@ Measured numbers behind these releases live in [`docs/releases/`](docs/releases/
 ## [Unreleased]
 
 ### 🚀 Added
+- **`engine=b5_nemo_safe_synthesizer`: NVIDIA NeMo Safe Synthesizer fine-tunes the launch's base model once per table, inside the job, and the job's own vLLM server writes the rows** ([ADR 0054](docs/adr/0054-b5-nemo-safe-synthesizer.md)). Opt-in; `b1_rag` stays the default.
+  - **A fit stage ahead of generation.** `FitAdapterDoFn` (`sdfb_beam/dofns/adapters.py`) is one branch per table with one trigger element, and every table's generation waits on all of them through a side input: no shuffle is added, and no table generates, hence no model server starts, beside a fit. An adapter is stored under the hash of what decides it (reference digest, columns the model writes, base model, served context, GPU profile, the `nemo` keys), so a repeat launch trains nothing. A fit that cannot succeed leaves a manifest that says why and is not tried again; a fit that fails sends its own table's requests to the DLQ (`engine_failure`) and the other tables land.
+  - **NeMo runs in an environment of its own**, [`packages/sdfb-nemo`](packages/sdfb-nemo/README.md): a standalone uv project with its own lock (the pattern of `packages/sdfb-evaluation`), since NeMo pins another pandas, torch and transformers than the workspace. The fit is a process (`python -m sdfb_nemo.train --job job.json`), offline and with telemetry off, and leaves a manifest holding the prompt, the token budget and the sampling values NeMo itself would use: the engine replays it and holds no copy of NeMo's templates.
+  - **Adapters on the model server's command line.** `VLLMModelClient` and `VLLMLocalModelClient` start the server with every fitted adapter of the launch (`--enable-lora --lora-modules name=path …`) and gain `complete_text` (`TextCompletionClient`, beside `ModelClient`, which is unchanged): one seeded completion per request on `/v1/completions`, the prompt sent as written. The four LoRA flags are the client's own and `serving.vllm_server_args` refuses them.
+  - **Keys stay by construction.** The engine subclasses `B2LibraryEngine`: primary keys, foreign-key tuples, fan-out, candidate keys and constants are `b2_library`'s, and the model writes the other columns. A record that does not parse into typed values inside its column's domain is drawn again within a bound and never repaired; a short batch is logged as short (`nemo_sampled`).
+  - **Eight settings**, the `nemo` section of `generator.yaml` (`adapters_uri`, `text_columns`, `fit_records`, `fit_seconds_cap`, `records_per_example`, `lora_rank`, `row_temperature`, `sequences_per_request`), each in the setting catalogue and the GUI's CONFIG tab.
+  - **A worker image for it**, [`docker/nemo/Dockerfile`](docker/nemo/Dockerfile): the project's image plus the NeMo environment, under its own image name, pulled by b5 workers only. `docker/Dockerfile` bakes its coordinate (`SDFB_NEMO_SDK_CONTAINER_IMAGE`) and the launcher pins a b5 launch's workers to it. The build imports the training stack and fails on a NeMo release the code was not written against.
+  - **The fit adapts to the GPU.** A fit that runs out of accelerator memory starts again with half as many records an example (`nemo_fit_shrunk`) unless `nemo.records_per_example` fixes the number; under float16 (a T4) the adapter's weights stay float32; on CUDA with accelerated bfloat16 the settings are NeMo's own.
+  - **Launch surfaces**: the engine name in the Composer DAG's `engine` parameter and the Flex template's check; `scripts/local/run_local.py` and `scripts/local/loop.py` (`--engine b5_nemo_safe_synthesizer --model <dir>`, with [`config/generator.local.nemo.example.yaml`](config/generator.local.nemo.example.yaml)); on the personal GCP path `05b_stage_nemo_model.sh`, `06b_build_nemo_image.sh` and the tiers `B5S0`, `B5T4`, `B5T4w`; a path-filtered CI workflow for the runtime ([`nemo.yml`](.github/workflows/nemo.yml)).
+  - **Proved so far on the local stack only** (a real fit on Metal through the fit stage, rows landed on the emulators, a second launch that trains nothing). No image has been built and nothing has run on CUDA or on Dataflow: [ADR 0054](docs/adr/0054-b5-nemo-safe-synthesizer.md#acceptance) lists what is open.
+- **`serving.gpu: a100`**: a third GPU profile (`a2-highgpu-1g` with one NVIDIA A100 40 GB, bfloat16), the GPU NeMo Safe Synthesizer's fine-tuning is written for. `launch_environment` reads the machine and the accelerator from one table (`GPU_PROFILES`).
 
 ### 🔧 Changed
 
@@ -19,6 +30,7 @@ Measured numbers behind these releases live in [`docs/releases/`](docs/releases/
 ### 🗑️ Removed
 
 ### 📗 Docs
+- [`docs/RUN_PLAYBOOK.md`](docs/RUN_PLAYBOOK.md) §0c: the two edits to the untracked build workflow that produce the NeMo worker image, a b5 launch's config and the milestones of its log; [`docs/LOCAL_STACK.md`](docs/LOCAL_STACK.md) §5: the engine on a Mac; [`docs/MODEL_LAYOUT.md`](docs/MODEL_LAYOUT.md): a base model's path names its family; [`docs/DEPLOYMENT_PREREQUISITES.md`](docs/DEPLOYMENT_PREREQUISITES.md): the adapter prefix and the second image.
 
 ## [v0.13.0] — 2026-12-10
 

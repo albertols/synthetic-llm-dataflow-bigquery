@@ -305,6 +305,54 @@ uv run python scripts/local/peek.py fk scripts/local/relationships/thelook_inven
 
 Not covered by the public data: a true diamond (a *conditional* edge). `config/relationships/example_star_diamond.yaml` stays the reference for that shape. The star and inventory models land in their own datasets so that they do not replace `thelook_synthetic.products`, the catalog the first model reads.
 
+### A fine-tuned row model: `b5_nemo_safe_synthesizer`
+
+The engine of [ADR 0054](adr/0054-b5-nemo-safe-synthesizer.md) runs here end
+to end: NeMo Safe Synthesizer fine-tunes the launch's model on Metal, in a
+process of its own, and the local server then serves the model with the
+adapter. Development only, like the rest of the stack: NeMo supports neither
+macOS nor Metal, the fit here runs with three overrides
+(`packages/sdfb-nemo/README.md`), and a fit on this machine is a fraction of
+the one a GPU gives.
+
+Once:
+
+```bash
+uv sync --project packages/sdfb-nemo          # NeMo's own environment, about 1.2 GB
+```
+
+and a base model small enough to train on this machine, in `models/`, under a
+directory whose name holds its family (`smollm3`, `tinyllama`, `qwen`, ...).
+
+Then a launch names the engine, the model and the engine's config file:
+
+```bash
+uv run python scripts/local/run_local.py --table transactions --source_dataset payments \
+    --engine b5_nemo_safe_synthesizer --model models/tinyllama-1.1b-chat/v1 \
+    --config config/generator.local.nemo.example.yaml \
+    --num_rows 300 --pk_cols transaction_id -- --vllm_max_model_len=2048
+```
+
+`--vllm_max_model_len=2048` is TinyLlama's own context; a model with a longer
+one (SmolLM3) takes the default. With `--relationships` every table of the
+component is fitted before any generates, one fit at a time, and
+`scripts/local/loop.py run … --engine b5_nemo_safe_synthesizer --model <dir>`
+adds the evaluation and the scoreboard (§8).
+
+What happens, in the launch's own log:
+
+| Milestone | Meaning |
+|---|---|
+| `nemo_fit_planned` | per table: the adapter's key, the columns the model writes, where the adapter will be |
+| `nemo_fit_begin` … `nemo_fit_progress` … `nemo_fit_done` | the fit: steps, loss, memory, what stopped it (`records` or `seconds`) |
+| `nemo_fit_published` / `nemo_fit_cached` | the adapter is in `output/adapters/`; a second launch on the same sample and settings trains nothing |
+| `vllm_adapters` | the server starts with every fitted adapter of the launch |
+| `nemo_sampled` | per batch: sequences asked, records drawn, valid, refused by reason, rows short |
+
+No model server may be running when a fit starts (`scripts/local/stack.sh`
+shows one): a fit needs the machine's memory to itself, and the launch stops
+with that message.
+
 ### Putting the model in the loop
 
 With the product's defaults the public tables need **no LLM call at all**: every text column is grown from its shape (`freetext_pool_skipped_expandable` and `llm_route_unused` in the log), and the server is never started. To make the model write the text:
