@@ -24,7 +24,10 @@ A completion is read as a sequence of JSON objects. NeMo Safe Synthesizer
 teaches one a line; an adapter that has not learnt the line break writes
 them one after another on a line, with a space between, and each of those
 is still a whole record, read as it was written. On the first table this
-was seen on, two records in three were on such lines (2026-12-11).
+was seen on, two records in three were on such lines (2026-12-11). The
+whitespace inside a record is not part of it either: a record a model
+spreads over lines, or one a server's guide lets hold spaces, is that
+record.
 
     reason                 the object, or the stretch of text
     invalid_json           does not parse
@@ -103,60 +106,76 @@ def parse_completion(
   wanted = set(columns)
   records: list[dict[str, object]] = []
   reasons: Counter[str] = Counter()
-  lines = [line.strip() for line in text.splitlines()]
-  lines = [line for line in lines if line]
-  for position, line in enumerate(lines):
-    last_line = cut and position == len(lines) - 1
-    for parsed, reason, at_end in _objects(line):
-      cut_here = last_line and at_end
-      if reason == INVALID_JSON:
-        reasons[TRUNCATED if cut_here else INVALID_JSON] += 1
-      elif reason is not None:
-        reasons[reason] += 1
-      elif not isinstance(parsed, dict):
-        reasons[NOT_OBJECT] += 1
-      elif set(parsed) - wanted:
-        reasons[UNKNOWN_COLUMN] += 1
-      elif wanted - set(parsed):
-        reasons[TRUNCATED if cut_here else MISSING_COLUMN] += 1
-      else:
-        records.append(parsed)
+  for parsed, reason, at_end in _values(text):
+    cut_here = cut and at_end
+    if reason == INVALID_JSON:
+      reasons[TRUNCATED if cut_here else INVALID_JSON] += 1
+    elif reason is not None:
+      reasons[reason] += 1
+    elif not isinstance(parsed, dict):
+      reasons[NOT_OBJECT] += 1
+    elif set(parsed) - wanted:
+      reasons[UNKNOWN_COLUMN] += 1
+    elif wanted - set(parsed):
+      reasons[TRUNCATED if cut_here else MISSING_COLUMN] += 1
+    else:
+      records.append(parsed)
   return records, reasons
 
 
-def _objects(line: str) -> Iterator[tuple[object, str | None, bool]]:
-  """What one line holds, in order: ``(value, None, at_end)`` for each JSON
-    value on it, ``(None, reason, at_end)`` for a stretch that is not one.
-    ``at_end`` says nothing follows it on the line.
+def _values(text: str) -> Iterator[tuple[object, str | None, bool]]:
+  """What a completion holds, in order: ``(value, None, at_end)`` for each
+    JSON object in it, and for a line that holds none and is other JSON;
+    ``(None, reason, at_end)`` for a stretch that is not one. ``at_end``
+    says nothing follows it.
 
-    Objects are read where they start, whatever stands between them: a
-    space where the model left the line break out, a token it put before
-    or after. After a stretch that does not parse, reading goes on at the
-    next record's start, so one broken record costs itself and not the
-    ones written after it.
+    Objects are read where they start, whatever stands between them or
+    inside them: a line break, a space where the model left the line break
+    out, a token it put before or after, the whitespace a server's guide
+    lets a record hold. After a stretch that does not parse, reading goes
+    on at the next record's start, so one broken record costs itself and
+    not the ones written after it.
     """
-  start = line.find("{")
-  if start < 0:
-    # No object on the line: the line itself, which may be other JSON.
+  position, after_object = 0, False
+  while True:
+    start = text.find("{", position)
+    gap = text[position:] if start < 0 else text[position:start]
+    lines = _whole_lines(gap, after_object, before_object=start >= 0)
+    for index, line in enumerate(lines):
+      last = start < 0 and index == len(lines) - 1
+      try:
+        yield json.loads(line), None, last
+      except ValueError:
+        yield None, INVALID_JSON, last
+    if start < 0:
+      return
     try:
-      yield json.loads(line), None, True
-    except ValueError:
-      yield None, INVALID_JSON, True
-    return
-  while start >= 0:
-    try:
-      parsed, end = _DECODER.raw_decode(line, start)
+      parsed, end = _DECODER.raw_decode(text, start)
     except ValueError as error:
       reason = (
           DUPLICATE_COLUMN
           if isinstance(error, _DuplicateKeyError) else INVALID_JSON)
-      following = line.find(_RECORD_START, start + 1)
+      following = text.find(_RECORD_START, start + 1)
       yield None, reason, following < 0
-      start = following
+      if following < 0:
+        return
+      position, after_object = following, False
       continue
-    following = line.find("{", end)
-    yield parsed, None, following < 0
-    start = following
+    yield parsed, None, not text[end:].strip()
+    position, after_object = end, True
+
+
+def _whole_lines(gap: str, after_object: bool,
+                 before_object: bool) -> list[str]:
+  """The lines of the text between two objects that hold no part of either:
+    what shares a line with an object (a token before or after it) is not
+    one of them."""
+  pieces = gap.split("\n")
+  if after_object:
+    pieces = pieces[1:]
+  if before_object:
+    pieces = pieces[:-1]
+  return [piece.strip() for piece in pieces if piece.strip()]
 
 
 @dataclass(frozen=True)

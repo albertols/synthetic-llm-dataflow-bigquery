@@ -368,6 +368,34 @@ def test_the_cut_end_of_a_line_of_records_is_truncated():
   assert reasons == {parse.INVALID_JSON: 1, parse.TRUNCATED: 1}
 
 
+def test_whitespace_inside_a_record_is_not_part_of_it():
+  # A record a model spreads over lines, or one a guide that allows
+  # whitespace lets it write, is that record.
+  text = ('{"a":1,"b":2}\n'
+          '{\n  "a": 3,\n  "b": 4\n}\n'
+          '{ "a" : 5 , "b" : 6 } {"a":7,\n"b":8}')
+  records, reasons = parse.parse_completion(text, ["a", "b"], cut=False)
+  assert [(r["a"], r["b"]) for r in records] == [(1, 2), (3, 4), (5, 6), (7, 8)]
+  assert not reasons
+
+  # One that never closes is one stretch, and the cut end when it is last.
+  spread = '{"a":1,"b":2}\n{\n  "a": 3,\n  "b'
+  records, reasons = parse.parse_completion(spread, ["a", "b"], cut=True)
+  assert records == [{"a": 1, "b": 2}]
+  assert reasons == {parse.TRUNCATED: 1}
+
+
+def test_lines_that_hold_no_record_are_counted_each():
+  text = 'Here are the rows:\n{"a":1,"b":2}\n[1,2]\nand that is all'
+  records, reasons = parse.parse_completion(text, ["a", "b"], cut=False)
+  assert records == [{"a": 1, "b": 2}]
+  assert reasons == {parse.INVALID_JSON: 2, parse.NOT_OBJECT: 1}
+
+  # No object at all: every line, and the last one is the cut end.
+  _, reasons = parse.parse_completion("no\nrecord", ["a", "b"], cut=True)
+  assert reasons == {parse.INVALID_JSON: 1, parse.TRUNCATED: 1}
+
+
 def test_a_brace_inside_a_value_starts_no_record():
   text = '{"a":"{ not a record","b":2} {"a":"x","b":"{\\"a\\":1}"}'
   records, reasons = parse.parse_completion(text, ["a", "b"], cut=False)
