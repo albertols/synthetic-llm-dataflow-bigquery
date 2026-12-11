@@ -1,0 +1,680 @@
+#!/usr/bin/env python
+#  Copyright 2026 The synthetic-llm-dataflow-bigquery Authors
+#
+#  Licensed under the Apache License, Version 2.0 (the "License");
+#  you may not use this file except in compliance with the License.
+#  You may obtain a copy of the License at
+#
+#      https://www.apache.org/licenses/LICENSE-2.0
+#
+#  Unless required by applicable law or agreed to in writing, software
+#  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#  See the License for the specific language governing permissions and
+#  limitations under the License.
+"""Regenerate the figures of the b5_nemo_safe_synthesizer evidence
+(design 2026-12-11).
+
+    uv run --no-sync python3 scripts/doc/make_b5_nemo_figures.py
+    uv run --no-sync python3 scripts/doc/make_b5_nemo_figures.py --table
+    uv run --no-sync python3 scripts/doc/make_b5_nemo_figures.py --doc
+
+Writes, under docs/designs/assets/, one figure per claim:
+
+  b5-nemo-realism.png
+      On the card payments, the fine-tuned row model is the engine a
+      classifier tells from the source least, and the only one whose rows
+      keep zip, city and state together.
+  b5-nemo-records.png
+      What the engine accepts of what the model writes: nearly everything on
+      a narrow table after fifty optimizer steps, and what it refuses, by
+      reason.
+  b5-nemo-launch.png
+      A cold launch is mostly the fit; a launch that finds its adapter is
+      generation only.
+
+`--doc` writes the markdown tables of the design document between their
+markers (`--table` prints them), so those are generated too, not typed.
+
+Every number is in `MEASURED`. The b5 launches are runs of
+`scripts/local/loop.py` and `scripts/local/run_local.py` on the Apple Silicon
+local stack (`runs/local_loop/<RUN>/`, local and gitignored; their names are
+in the design document): the fit and sampling numbers are the sums of the
+launch's own `nemo_ready` and `nemo_sampled` milestones, the readings are the
+evaluator's, from the run's scoreboard. The other engines' readings are the
+means of their stored five-seed sweeps on the same table
+(`runs/local_loop/_sweeps/`), as `docs/designs/2026-12-08-engines-compared.md`
+reads them.
+
+Palette: one hue per engine, the engines-compared figures' own, with one more
+for b5; the OKLab separation check runs over the neighbours in that order on
+each regeneration, and every mark is labelled, so no reading relies on hue.
+"""
+
+# pyplot must be imported after matplotlib.use("Agg") selects the headless backend.
+# pylint: disable=wrong-import-position
+
+from __future__ import annotations
+
+import itertools
+import math
+import sys
+from pathlib import Path
+from typing import NamedTuple
+
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+
+ASSETS = Path(__file__).resolve().parents[2] / "docs" / "designs" / "assets"
+DOC = (
+    Path(__file__).resolve().parents[2] / "docs" / "designs" /
+    "2026-12-11-b5-nemo-safe-synthesizer.md")
+
+INK, MUTED, GRID, SURFACE = "#1c2530", "#5b6672", "#dfe4ea", "#ffffff"
+# What the engine refuses, where a figure sets it beside what it accepts.
+REFUSED_GREY = "#b8c0c9"
+CVD_FLOOR = 15.0
+SRGB_CUTOFF = 0.04045
+# A share below this is written with a decimal; a stacked part narrower than
+# these (of the axis) carries no label inside it.
+ONE_DECIMAL_BELOW = 0.1
+LABEL_FROM_SHARE = 0.045
+LABEL_FROM_WIDTH = 0.07
+
+# One hue per engine, in this order everywhere: the first four are the
+# engines-compared figures' (scripts/doc/make_engines_compared_figures.py).
+ENGINES: dict[str, tuple[str, str]] = {
+    "b1": ("b1_rag", "#2a78d6"),
+    "b2": ("b2_library", "#1baf7a"),
+    "b3": ("b3_diffusion", "#7a3fd1"),
+    "b4": ("b4_great", "#eb6834"),
+    "b5": ("b5_nemo_safe_synthesizer", "#c2185b"),
+}
+
+# ============================================================================
+# MEASURED
+# ============================================================================
+
+
+class Fit(NamedTuple):
+  """One table's fit, as the launch's `nemo_ready` milestone gives it."""
+  steps: int  # optimizer steps taken
+  seconds: float
+  loss_first: float
+  loss_last: float
+  stopped_by: str  # "seconds" (nemo.fit_seconds_cap) or "records"
+  records_per_example: int
+
+
+class Launch(NamedTuple):
+  """One b5 launch on the local stack: a table, its fit when the launch
+    trained, and the sums of its `nemo_sampled` milestones."""
+  run: str
+  table: str
+  base: str
+  columns: int  # the columns the model writes
+  fit: Fit | None  # None: the adapter was found (`nemo_fit_cached`)
+  requested: int  # rows asked of the model
+  drawn: int  # records the model wrote
+  valid: int  # records the engine accepted
+  short: int  # rows the batches came out short of
+  reasons: dict[str, int]  # refusals by reason
+  launch_s: float  # the whole launch
+  generate_s: float  # first to last `nemo_sampled`
+
+
+# What a refusal reason is, for the figure: the record is not a JSON object
+# of the table's columns, or a value is outside its column's type, domain or
+# range.
+MALFORMED = ("invalid_json", "truncated", "not_object")
+WRONG_COLUMNS = ("unknown_column", "missing_column", "duplicate_column")
+
+# The first real launches (2026-12-11, Apple M6, TinyLlama 1.1B on Metal,
+# vllm-metal 0.34). `smoke` trained for four minutes (nemo.fit_seconds_cap
+# 240), on the table alone, so the two key columns of the model below were
+# the model's too; `payments` is the relational launch of the campaign
+# (cards -> transactions, 12 cards asked), fitted for fifteen minutes.
+LAUNCHES: dict[str, Launch] = {
+    "smoke":
+        Launch(
+            run="b5-smoke-2 (run_local.py)",
+            table="payments.transactions",
+            base="TinyLlama 1.1B",
+            columns=11,
+            fit=Fit(11, 248.1, 0.8951, 0.6955, "seconds", 10),
+            requested=300,
+            drawn=607,
+            valid=385,
+            short=0,
+            reasons={
+                "unknown_column": 64,
+                "invalid_json": 44,
+                "missing_column": 36,
+                "truncated": 24,
+                "range:user_id": 22,
+                "domain:channel": 20,
+                "not_object": 8,
+                "record_model": 1,
+                "type:user_id": 1,
+                "duplicate_column": 1,
+                "type:zip": 1,
+            },
+            launch_s=376.0,
+            generate_s=110.2),
+    "smoke_again":
+        Launch(
+            run="b5-smoke-3 (run_local.py)",
+            table="payments.transactions",
+            base="TinyLlama 1.1B",
+            columns=11,
+            fit=None,
+            requested=300,
+            drawn=492,
+            valid=308,
+            short=0,
+            reasons={
+                "invalid_json": 73,
+                "range:user_id": 32,
+                "domain:channel": 22,
+                "truncated": 19,
+                "unknown_column": 14,
+                "type:user_id": 12,
+                "duplicate_column": 12,
+            },
+            launch_s=131.0,
+            generate_s=113.5),
+    "payments":
+        Launch(
+            run="20261211T154908Z-transactions-b5_nemo_safe_synthesizer-b5-tiny",
+            table="payments.transactions",
+            base="TinyLlama 1.1B",
+            columns=10,
+            fit=Fit(50, 913.8, 0.9019, 0.5287, "seconds", 10),
+            requested=4655,
+            drawn=5035,
+            valid=4832,
+            short=0,
+            reasons={
+                "invalid_json": 109,
+                "missing_column": 42,
+                "range:amount": 16,
+                "unknown_column": 16,
+                "type:merchant_state": 10,
+                "domain:channel": 6,
+                "truncated": 3,
+                "record_model": 1,
+            },
+            launch_s=1601.0,
+            generate_s=609.0),
+}
+
+
+class Spike(NamedTuple):
+  """One fit and one sampling of the feasibility spike: NeMo Safe
+    Synthesizer's own backend on Metal and vllm-metal serving its adapter,
+    before any engine code existed. `accepted` counts records that are a
+    JSON object of exactly the table's columns: the spike had no typed or
+    domain checks."""
+  table: str
+  base: str
+  columns: int
+  tokens_per_record: int
+  records_per_example: int
+  steps: int
+  fit_seconds: float
+  loss_first: float
+  loss_last: float
+  peak_gb: float
+  sequences: int  # completions asked of the server
+  accepted_share: float  # of the records they held
+  rows_per_second: float
+
+
+# 2026-12-11, Apple M6 (32 GB), NeMo Safe Synthesizer 0.2.1, torch 2.13 on
+# Metal, vllm-metal 0.34. Scratch scripts, not in the repository; the engine
+# and the runtime were written from what they showed.
+SPIKE: dict[str, Spike] = {
+    "narrow":
+        Spike("payments.transactions", "TinyLlama 1.1B", 10, 125, 10, 17, 315.7,
+              0.921, 0.658, 18.4, 64, 0.998, 10.3),
+    "wide":
+        Spike("mortgages.applications", "SmolLM3 3B", 99, 1464, 2, 22, 1812.5,
+              0.597, 0.261, 15.8, 24, 0.644, 0.12),
+}
+
+
+class Reading(NamedTuple):
+  """One engine on `payments.transactions`, the evaluator's readings: means
+    over the runs."""
+  runs: int
+  cards: int  # root rows asked of the launch
+  rows: int  # transactions landed (mean)
+  auc: float  # table.detection_auc; 0.5 is no better than chance
+  coverage: float  # row.coverage: source rows with a synthetic neighbour
+  trend: float  # table.pair_trend_score; 1 is the source
+  zip_state: float | None  # share of rows breaking zip -> merchant_state
+  zip_city: float | None  # share of rows breaking zip -> merchant_city
+  pmse: float  # table.pmse_ratio
+  dcr: float  # row.dcr_train_holdout_share; 0.5 is no leak
+
+
+# The other engines: their latest stored five-seed sweeps on this table
+# (b1-master, b2v2-copula, b3-fixed; 60 cards asked, about 26,000
+# transactions landed). b1's sweep predates the rule readings. b5: the
+# campaign's launch above, ONE run at 12 cards.
+PAYMENTS: dict[str, Reading] = {
+    "b1":
+        Reading(5, 60, 26000, 0.999, 0.044, 0.677, None, None, 152.4, 0.511),
+    "b2":
+        Reading(5, 60, 26000, 0.908, 0.001, 0.970, 1.000, 1.000, 552.0, 0.494),
+    "b3":
+        Reading(5, 60, 26000, 0.999, 0.046, 0.693, 0.957, 1.000, 162.3, 0.509),
+    "b5":
+        Reading(1, 12, 4655, 0.699, 0.311, 0.953, 0.000, 0.019, 12.0, 0.509),
+}
+
+# ============================================================================
+# Figures
+# ============================================================================
+
+
+def _style(ax, axis="x"):
+  ax.set_facecolor(SURFACE)
+  for side in ("top", "right", "left"):
+    ax.spines[side].set_visible(False)
+  ax.spines["bottom"].set_color(GRID)
+  ax.tick_params(colors=MUTED, labelsize=9, length=0)
+  ax.grid(axis=axis, color=GRID, linewidth=0.8, alpha=0.9)
+  ax.set_axisbelow(True)
+
+
+def _suptitle(fig, text, sub):
+  # Placed in inches from the top edge, so a short figure does not clip them.
+  height = fig.get_figheight()
+  fig.text(
+      0.015, 1 - 0.3 / height, text, color=INK, fontsize=12.5, fontweight="600")
+  fig.text(0.015, 1 - 0.52 / height, sub, color=MUTED, fontsize=9.5)
+
+
+def _legend(ax, tones, labels):
+  """The parts of a stacked bar, named above the plot."""
+  handles = [plt.Rectangle((0, 0), 1, 1, color=tone) for tone in tones]
+  legend = ax.legend(
+      handles,
+      labels,
+      loc="lower left",
+      bbox_to_anchor=(0.0, 1.0),
+      ncol=len(labels),
+      frameon=False,
+      fontsize=8.5,
+      handlelength=1.1,
+      handleheight=0.9,
+      columnspacing=1.6)
+  for text in legend.get_texts():
+    text.set_color(INK)
+
+
+def _save(fig, name: str) -> None:
+  path = ASSETS / f"b5-nemo-{name}.png"
+  fig.savefig(path, dpi=170, facecolor=SURFACE)
+  plt.close(fig)
+  print(f"wrote {path}")
+
+
+def _share(value: float) -> str:
+  if value >= ONE_DECIMAL_BELOW or value == 0:
+    return f"{100 * value:.0f}%"
+  return f"{100 * value:.1f}%"
+
+
+def fig_realism():
+  """Four readings of one table, one panel each, an engine a row."""
+  panels = (
+      ("auc", "a classifier tells the rows\nfrom the source (AUC)", (0.5, 1.0),
+       lambda v: f"{v:.2f}", "0.5 is chance: lower is closer"),
+      ("coverage", "source rows with a\nsynthetic neighbour", (0.0, 0.4),
+       _share, "higher is better"),
+      ("zip_city", "rows that break\nzip → city", (0.0, 1.0), _share,
+       "the source breaks none: lower is better"),
+      ("trend", "pair trend score", (0.0, 1.0), lambda v: f"{v:.2f}",
+       "1 is the source: higher is better"),
+  )
+  engines = [e for e in ENGINES if e in PAYMENTS]
+  fig, axes = plt.subplots(1, len(panels), figsize=(12.4, 4.0), sharey=True)
+  for ax, (field, title, limits, fmt, sense) in zip(axes, panels, strict=True):
+    _style(ax)
+    low, high = limits
+    for row, engine in enumerate(engines):
+      value = getattr(PAYMENTS[engine], field)
+      if value is None:
+        ax.text(
+            low + 0.02 * (high - low),
+            row,
+            "not read by that sweep",
+            va="center",
+            color=MUTED,
+            fontsize=8.5)
+        continue
+      ax.barh(
+          row,
+          value - low,
+          left=low,
+          color=ENGINES[engine][1],
+          height=0.6,
+          edgecolor=SURFACE,
+          linewidth=2)
+      ax.text(
+          max(value, low) + 0.025 * (high - low),
+          row,
+          fmt(value),
+          va="center",
+          color=INK,
+          fontsize=9)
+    ax.set_xlim(low, high + 0.2 * (high - low))
+    ticks = [low, (low + high) / 2, high]
+    ax.set_xticks(ticks, [_share(t) for t in ticks]
+                  if fmt is _share else [f"{t:g}" for t in ticks])
+    ax.set_title(title, color=INK, fontsize=9.5, loc="left")
+    ax.set_xlabel(sense, color=MUTED, fontsize=8.5)
+  axes[0].set_yticks(
+      range(len(engines)), [ENGINES[e][0] for e in engines],
+      color=INK,
+      fontsize=9.5)
+  axes[0].invert_yaxis()
+  b5 = PAYMENTS["b5"]
+  _suptitle(
+      fig, "On the card payments, the fine-tuned row model's rows are the "
+      "hardest to tell from the source",
+      f"payments.transactions, the evaluator's readings · b1, b2, b3: means of "
+      f"five seeds at 60 cards · b5: {b5.runs} run at {b5.cards} cards, "
+      f"{b5.rows:,} rows")
+  fig.subplots_adjust(left=0.165, right=0.99, top=0.72, bottom=0.15, wspace=0.1)
+  _save(fig, "realism")
+
+
+def _groups(launch: Launch) -> list[tuple[str, int]]:
+  """A launch's records by fate: accepted, then refused by kind."""
+  malformed = sum(launch.reasons.get(r, 0) for r in MALFORMED)
+  columns = sum(launch.reasons.get(r, 0) for r in WRONG_COLUMNS)
+  refused = launch.drawn - launch.valid
+  return [("accepted", launch.valid), ("not a JSON record", malformed),
+          ("wrong columns", columns),
+          ("a value outside its type, domain or range",
+           refused - malformed - columns)]
+
+
+def fig_records():
+  """Per launch: what the engine accepted of what the model wrote."""
+  shown = [k for k in ("smoke", "payments") if k in LAUNCHES]
+  fig, ax = plt.subplots(figsize=(11.6, 3.4))
+  _style(ax)
+  tones = [ENGINES["b5"][1], "#5b6672", "#8a96a3", REFUSED_GREY]
+  for row, key in enumerate(shown):
+    launch = LAUNCHES[key]
+    left = 0.0
+    for (_, count), tone in zip(_groups(launch), tones, strict=True):
+      share = count / launch.drawn
+      ax.barh(
+          row,
+          share,
+          left=left,
+          color=tone,
+          height=0.56,
+          edgecolor=SURFACE,
+          linewidth=2)
+      if share >= LABEL_FROM_SHARE:
+        ax.text(
+            left + share / 2,
+            row,
+            f"{_share(share)}",
+            ha="center",
+            va="center",
+            color=SURFACE if tone != REFUSED_GREY else INK,
+            fontsize=9)
+      left += share
+    fit = launch.fit
+    ax.text(
+        1.012,
+        row,
+        f"{launch.drawn:,} records, {launch.short} rows short",
+        va="center",
+        color=INK,
+        fontsize=9)
+    assert fit is not None
+    ax.text(
+        -0.012,
+        row, f"{fit.steps} optimizer steps\n{fit.seconds / 60:.0f} min of fit, "
+        f"{launch.columns} columns",
+        ha="right",
+        va="center",
+        color=INK,
+        fontsize=9)
+  _legend(ax, tones, [label for label, _ in _groups(LAUNCHES[shown[0]])])
+  ax.set_xlim(0, 1)
+  ax.set_ylim(len(shown) - 0.5, -0.5)
+  ax.set_yticks([])
+  ax.set_xticks([0, 0.25, 0.5, 0.75, 1], ["0", "25%", "50%", "75%", "100%"])
+  ax.set_xlabel(
+      "share of the records the model wrote", color=MUTED, fontsize=9.5)
+  _suptitle(
+      fig, "Fifty optimizer steps take a narrow table from two accepted "
+      "records in three to nearly all",
+      "payments.transactions, TinyLlama 1.1B fine-tuned on Metal · the same "
+      "table and model, two fits · a refused record is drawn again, never "
+      "repaired")
+  fig.subplots_adjust(left=0.2, right=0.8, top=0.66, bottom=0.2)
+  _save(fig, "records")
+
+
+def fig_launch():
+  """Where a launch's seconds go: cold, and with its adapter found."""
+  shown = [("smoke", "first launch:\nthe adapter is fitted"),
+           ("smoke_again", "the same launch again:\nthe adapter is found")]
+  fig, ax = plt.subplots(figsize=(11.6, 3.2))
+  _style(ax)
+  tones = [ENGINES["b5"][1], "#5b6672", REFUSED_GREY]
+  labels = ("fit", "rows through the adapter", "the rest of the launch")
+  longest = max(LAUNCHES[key].launch_s for key, _ in shown)
+  for row, (key, name) in enumerate(shown):
+    launch = LAUNCHES[key]
+    fit_s = launch.fit.seconds if launch.fit else 0.0
+    parts = (fit_s, launch.generate_s,
+             launch.launch_s - fit_s - launch.generate_s)
+    left = 0.0
+    for seconds, tone in zip(parts, tones, strict=True):
+      if seconds <= 0:
+        continue
+      ax.barh(
+          row,
+          seconds,
+          left=left,
+          color=tone,
+          height=0.56,
+          edgecolor=SURFACE,
+          linewidth=2)
+      if seconds / longest >= LABEL_FROM_WIDTH:
+        ax.text(
+            left + seconds / 2,
+            row,
+            f"{seconds / 60:.1f} min",
+            ha="center",
+            va="center",
+            color=SURFACE if tone != REFUSED_GREY else INK,
+            fontsize=8.5)
+      left += seconds
+    ax.text(
+        left + 0.012 * longest,
+        row,
+        f"{launch.launch_s / 60:.1f} min · {launch.requested:,} rows",
+        va="center",
+        color=INK,
+        fontsize=9)
+    ax.text(
+        -0.012 * longest,
+        row,
+        name,
+        ha="right",
+        va="center",
+        color=INK,
+        fontsize=9)
+  _legend(ax, tones, labels)
+  ax.set_xlim(0, longest * 1.2)
+  ax.set_ylim(len(shown) - 0.5, -0.5)
+  ax.set_yticks([])
+  ticks = list(range(0, int(longest) + 1, 60))
+  ax.set_xticks(ticks, [f"{t // 60}" for t in ticks])
+  ax.set_xlabel("minutes", color=MUTED, fontsize=9.5)
+  _suptitle(
+      fig, "A cold launch is mostly the fit; a launch that finds its adapter "
+      "is generation only",
+      "payments.transactions, 300 rows, on the local stack · the fit is "
+      "capped by nemo.fit_seconds_cap (4 min here) · the adapter is keyed by "
+      "what decides it")
+  fig.subplots_adjust(left=0.2, right=0.99, top=0.64, bottom=0.2)
+  _save(fig, "launch")
+
+
+# ============================================================================
+# Tables
+# ============================================================================
+
+
+def launches_table() -> str:
+  lines = [
+      "| launch | base model | columns the model writes | optimizer steps | "
+      "fit | loss | records written | accepted | rows short |",
+      "|---|---|---:|---:|---:|---|---:|---:|---:|",
+  ]
+  for launch in LAUNCHES.values():
+    fit = launch.fit
+    steps = str(fit.steps) if fit else "found"
+    seconds = f"{fit.seconds:,.0f} s" if fit else "—"
+    loss = f"{fit.loss_first:.2f} → {fit.loss_last:.2f}" if fit else "—"
+    accepted = 100 * launch.valid / launch.drawn
+    lines.append(
+        f"| `{launch.run}` | {launch.base} | {launch.columns} | {steps} | "
+        f"{seconds} | {loss} | {launch.drawn:,} | {launch.valid:,} "
+        f"({accepted:.0f} %) | {launch.short} |")
+  return "\n".join(lines)
+
+
+def readings_table() -> str:
+  lines = [
+      "| engine | runs | cards asked | detection AUC | pMSE ratio | "
+      "source rows with a neighbour | pair trend | breaks zip → state | "
+      "breaks zip → city | closer to the sample than to held-out rows |",
+      "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+  ]
+
+  def share(value):
+    return "not read" if value is None else f"{100 * value:.1f} %"
+
+  for engine, reading in PAYMENTS.items():
+    lines.append(
+        f"| `{ENGINES[engine][0]}` | {reading.runs} | {reading.cards} | "
+        f"{reading.auc:.3f} | {reading.pmse:,.1f} | "
+        f"{100 * reading.coverage:.1f} % | {reading.trend:.3f} | "
+        f"{share(reading.zip_state)} | {share(reading.zip_city)} | "
+        f"{reading.dcr:.3f} |")
+  return "\n".join(lines)
+
+
+def refusals_table() -> str:
+  lines = ["| launch | reason | records |", "|---|---|---:|"]
+  for launch in LAUNCHES.values():
+    for reason, count in sorted(
+        launch.reasons.items(), key=lambda item: -item[1]):
+      lines.append(f"| `{launch.run}` | `{reason}` | {count} |")
+  return "\n".join(lines)
+
+
+def spike_table() -> str:
+  lines = [
+      "| table | base model | columns | tokens a record | records an "
+      "example | optimizer steps | fit | loss | peak memory | completions "
+      "| well-formed records | rows a second |",
+      "|---|---|---:|---:|---:|---:|---:|---|---:|---:|---:|---:|",
+  ]
+  for spike in SPIKE.values():
+    lines.append(
+        f"| `{spike.table}` | {spike.base} | {spike.columns} | "
+        f"{spike.tokens_per_record:,} | {spike.records_per_example} | "
+        f"{spike.steps} | {spike.fit_seconds:,.0f} s | "
+        f"{spike.loss_first:.2f} → {spike.loss_last:.2f} | "
+        f"{spike.peak_gb:.1f} GB | {spike.sequences} | "
+        f"{100 * spike.accepted_share:.1f} % | {spike.rows_per_second:g} |")
+  return "\n".join(lines)
+
+
+TABLES = {
+    "spike": spike_table,
+    "launches": launches_table,
+    "readings": readings_table,
+    "refusals": refusals_table,
+}
+
+
+def write_doc() -> None:
+  """Puts each table between its `<!-- name:begin -->` and `<!-- name:end -->`
+    markers in the design document."""
+  text = DOC.read_text(encoding="utf-8")
+  for name, table in TABLES.items():
+    begin, end = f"<!-- {name}:begin -->", f"<!-- {name}:end -->"
+    if begin not in text:
+      continue
+    head, rest = text.split(begin, 1)
+    _, tail = rest.split(end, 1)
+    text = f"{head}{begin}\n{table()}\n{end}{tail}"
+  DOC.write_text(text, encoding="utf-8")
+  print(f"wrote the tables of {DOC.name}")
+
+
+def _srgb_to_oklab(hexstr):
+  r, g, b = (int(hexstr[i:i + 2], 16) / 255 for i in (1, 3, 5))
+
+  def lin(u):
+    return u / 12.92 if u <= SRGB_CUTOFF else ((u + 0.055) / 1.055)**2.4
+
+  r, g, b = lin(r), lin(g), lin(b)
+  l_ = math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b)
+  m = math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b)
+  s_ = math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b)
+  return (
+      0.2104542553 * l_ + 0.7936177850 * m - 0.0040720468 * s_,
+      1.9779984951 * l_ - 2.4285922050 * m + 0.4505937099 * s_,
+      0.0259040371 * l_ + 0.7827717662 * m - 0.8086757660 * s_,
+  )
+
+
+def _check_palette():
+  # Neighbours in the fixed order touch in every grouped figure; every mark
+  # is also labelled, so no pair relies on hue.
+  colors = [color for _, color in ENGINES.values()]
+  de, first, second = min(
+      (100 * math.dist(_srgb_to_oklab(a), _srgb_to_oklab(b)), a, b)
+      for a, b in itertools.pairwise(colors))
+  flag = "ok" if de >= CVD_FLOOR else "FAIL"
+  print(f"palette separation (OKLab dE x100, floor = {CVD_FLOOR:.0f}): worst "
+        f"touching pair {first} vs {second} dE = {de:5.1f}  {flag}")
+  if de < CVD_FLOOR:
+    raise SystemExit("palette separation below floor")
+
+
+def main() -> None:
+  if "--table" in sys.argv[1:]:
+    print("\n\n".join(table() for table in TABLES.values()))
+    return
+  if "--doc" in sys.argv[1:]:
+    write_doc()
+    return
+  ASSETS.mkdir(parents=True, exist_ok=True)
+  _check_palette()
+  fig_realism()
+  fig_records()
+  fig_launch()
+
+
+if __name__ == "__main__":
+  main()
