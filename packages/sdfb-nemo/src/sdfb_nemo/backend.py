@@ -157,26 +157,33 @@ class FitWatch(TrainerCallback):
       self.losses.append(float(logs["loss"]))
 
   def on_substep_end(self, args, state, control, **kwargs):
-    del args, state, control, kwargs
+    del args, control, kwargs
     self._release()
+    # Inside an optimizer step too: one step is several micro-batches, and
+    # the caller ends a fit it has not heard from for a while.
+    self._beat(int(state.global_step))
 
   def on_step_end(self, args, state, control, **kwargs):
     del args, kwargs
     self._release()
     self._measure()
     self.optimizer_steps = int(state.global_step)
-    now = time.monotonic()
-    if now - self.last_beat >= self.heartbeat_seconds:
-      self.last_beat = now
-      say("nemo_fit_progress",
-          step=self.optimizer_steps,
-          of=self.max_steps,
-          seconds=round(now - self.started, 1),
-          loss=self.losses[-1] if self.losses else None,
-          memory_gb=self.peak_memory_gb)
-    if now - self.started >= self.seconds_cap:
+    self._beat(self.optimizer_steps)
+    if time.monotonic() - self.started >= self.seconds_cap:
       self.stopped_by = STOPPED_BY_SECONDS
       control.should_training_stop = True
+
+  def _beat(self, step: int) -> None:
+    now = time.monotonic()
+    if now - self.last_beat < self.heartbeat_seconds:
+      return
+    self.last_beat = now
+    say("nemo_fit_progress",
+        step=step,
+        of=self.max_steps,
+        seconds=round(now - self.started, 1),
+        loss=self.losses[-1] if self.losses else None,
+        memory_gb=self.peak_memory_gb)
 
   def _release(self) -> None:
     # Metal keeps a buffer of every size it has handed out. With examples of

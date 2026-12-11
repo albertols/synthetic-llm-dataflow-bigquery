@@ -103,6 +103,7 @@ uv run python scripts/local/run_local.py --table transactions --source_dataset p
 |---|---|
 | `nemo_worker_image_unset` then `NemoRuntimeMissingError` on a worker | the main image bakes no `SDFB_NEMO_SDK_CONTAINER_IMAGE`: build `docker/nemo/Dockerfile` (RUN_PLAYBOOK §0c) |
 | `nemo_fit_unfittable` | the reason says which: a record longer than the served context, a base model of no family, memory at one record an example |
-| `nemo_fit_failed` twice, then `nemo_adapter_missing` | the fit's last lines are logged with it; nothing was stored, the next launch fits again |
+| `nemo_fit_failed` twice, then `nemo_adapter_missing` | `where=` names the frames a stopped fit stood in (`silent=True`: it printed nothing for ten minutes; `timed_out=True`: past its bound); a `nemo_fit_error` before it names an error's type and frames. NeMo's own output never leaves the worker. Nothing was stored, the next launch fits again |
+| a column lands never NULL, or always one value | `nemo_columns_left`: a column left as `constant` is `b2_library`'s; one value with NULLs in some rows is the model's |
 | the server exits at start with adapters | the image's vLLM could not load an adapter: the fallback of ADR 0054 (merge the adapter into the base) is not built |
 | `nemo_sampled short>0`, many `invalid_json` or `unknown_column` | an adapter stopped early by `nemo.fit_seconds_cap` (`fit_stopped_by=seconds`): raise the cap, or lower the table's width |

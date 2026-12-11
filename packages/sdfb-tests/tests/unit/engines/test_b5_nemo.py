@@ -41,6 +41,7 @@ from sdfb_core.engines.b5_nemo_safe_synthesizer import (
     failed_manifest,
     plan_fit,
 )
+from sdfb_core.engines.b2_library.fidelity import ColumnKind
 from sdfb_core.engines.b5_nemo_safe_synthesizer import frame, parse
 from sdfb_core.engines.base import FINISH_ERROR, Completion
 
@@ -179,6 +180,31 @@ def test_the_model_writes_the_columns_nothing_else_owns():
   assert by_name["shipped"].wire == frame.WIRE_BOOL
   assert by_name["updated_at"].wire == frame.WIRE_STR
   assert by_name["status"].nullable is False
+
+
+def test_a_column_of_one_value_and_nulls_is_the_models():
+  # `region` holds one value in every row: b2_library copies it. `flagged`
+  # holds one value in a few rows and NULL in the rest: which rows is
+  # something the model learns, and b2_library would land it never NULL.
+  ddl = _ddl()
+  ddl["schema"].append({"name": "flagged", "type": "INT64", "mode": "NULLABLE"})
+  rows = [{
+      **row, "flagged": 1 if i % 40 == 0 else None
+  } for i, row in enumerate(_rows())]
+  ctx = _ctx(table_schema=TableSchema.model_validate(ddl), reference_rows=rows)
+  profiles = profile_table(ctx.table_schema, ctx.reference_rows)
+  assert profiles["flagged"].kind is ColumnKind.CONSTANT
+
+  columns, left = frame.plan_model_columns(ctx, profiles)
+
+  assert [c.name for c in columns] == [*_MODEL_COLUMNS, "flagged"]
+  assert left["region"] == frame.LEFT_CONSTANT
+  # What the model may write there: the one value, or NULL.
+  checks = parse.column_checks(columns, profiles)
+  record = frame.encode_row(rows[0], columns)
+  assert record["flagged"] == 1 and parse.refusal(record, checks) is None
+  assert parse.refusal({**record, "flagged": None}, checks) is None
+  assert parse.refusal({**record, "flagged": 2}, checks) == "domain:flagged"
 
 
 def test_a_table_of_too_few_rows_has_no_model():

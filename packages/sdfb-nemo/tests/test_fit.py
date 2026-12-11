@@ -24,6 +24,9 @@ from __future__ import annotations
 
 import json
 import os
+import signal
+import subprocess
+import sys
 from pathlib import Path
 
 import jsonschema
@@ -315,3 +318,28 @@ def test_an_errors_event_carries_frames_and_only_this_packages_words():
   assert theirs["error"] == "JSONDecodeError"
   assert theirs["message"] == ""
   assert "decoder.py" in theirs["frames"]
+
+
+def test_a_fit_asked_to_stop_writes_where_it_was_and_still_ends(tmp_path):
+  stacks = tmp_path / "stacks.txt"
+  script = ("import sys, time\n"
+            "from pathlib import Path\n"
+            "from sdfb_nemo import train\n"
+            "train.say_where_it_stops(Path(sys.argv[1]))\n"
+            "def stand_still():\n"
+            "  print('ready', flush=True)\n"
+            "  time.sleep(60)\n"
+            "stand_still()\n")
+  with subprocess.Popen(
+      [sys.executable, "-c", script, str(stacks)],
+      stdout=subprocess.PIPE,
+      text=True) as process:
+    assert process.stdout is not None
+    assert process.stdout.readline().strip() == "ready"
+    process.send_signal(signal.SIGTERM)
+    status = process.wait(timeout=30)
+
+  # Ended by the signal, as a process without the handler would be.
+  assert status == -signal.SIGTERM
+  written = stacks.read_text(encoding="utf-8")
+  assert "Current thread" in written and "in stand_still" in written

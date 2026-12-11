@@ -31,7 +31,8 @@ are this package's: the caller turns them into its own log entries. The
 rest of the output is NeMo Safe Synthesizer's and stays on the machine. An
 error's event carries its type and the frames it passed through, and its
 message only when this package raised it: another library's may quote the
-data.
+data. A fit that is asked to stop, or dies of a fault, writes where each of
+its threads was to the job's `stacks_path`: frames again, and no value.
 
 Design: docs/DESIGN.md §2 Engines
 (ADR 0054).
@@ -40,6 +41,7 @@ Design: docs/DESIGN.md §2 Engines
 from __future__ import annotations
 
 import argparse
+import faulthandler
 import json
 import os
 import signal
@@ -48,6 +50,7 @@ import threading
 import time
 import traceback
 from pathlib import Path
+from typing import TextIO
 
 from sdfb_nemo import guards
 
@@ -57,6 +60,8 @@ UNFITTABLE = 2
 _PARENT_POLL_SECONDS = 5.0
 # The innermost frames an error's event names.
 _FRAMES = 6
+# The file `say_where_it_stops` writes to: open for the life of the process.
+_STACKS: list[TextIO] = []
 
 
 def _end_with_parent() -> None:
@@ -76,6 +81,24 @@ def _end_with_parent() -> None:
     os._exit(FAILED)  # pylint: disable=protected-access
 
   threading.Thread(target=watch, name="parent-watch", daemon=True).start()
+
+
+def say_where_it_stops(path: Path) -> None:
+  """Have this process write where each of its threads is, to ``path``, when
+    it is asked to stop (SIGTERM) or dies of a fault.
+
+    A fit that hangs is ended by its caller, and without this nothing says
+    where it was: the first one seen stood still for forty-five minutes
+    between its plan and its first step (2026-12-11). The handler is the
+    interpreter's own, so it runs while the main thread is inside a library
+    call; it writes file names, lines and function names, and the process
+    then ends as it would have.
+    """
+  handle = path.open("w", encoding="utf-8")
+  _STACKS.append(handle)
+  faulthandler.enable(file=handle, all_threads=True)
+  faulthandler.register(
+      signal.SIGTERM, file=handle, all_threads=True, chain=True)
 
 
 def _where(error: BaseException) -> dict[str, str]:
@@ -103,6 +126,8 @@ def main(argv: list[str] | None = None) -> int:
   args = parser.parse_args(argv)
   job = json.loads(args.job.read_text(encoding="utf-8"))
   _end_with_parent()
+  if job.get("stacks_path"):
+    say_where_it_stops(Path(job["stacks_path"]))
 
   # Before NeMo Safe Synthesizer, or anything of Hugging Face's, is imported.
   guards.apply()

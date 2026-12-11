@@ -24,8 +24,9 @@ A column is the model's unless something else owns it:
   keys          primary keys, identity columns, the columns of every declared
                 edge, a driven child's fan-out cells, adopted candidate keys
                 (ADR 0031, 0036, 0037, 0046): never the model's
-  constants     one value in the sample: b2_library copies it, and it would
-                only cost tokens in every row
+  constants     one value in every sampled row: b2_library copies it, and
+                it would only cost tokens in every row. One value in some
+                rows and NULL in the others is two states, and the model's
   no value      NULL on every sampled row
   few rows      every column, when the reference sample is under `MIN_ROWS`:
                 NeMo Safe Synthesizer does not train on less
@@ -146,7 +147,7 @@ def plan_model_columns(
       left[name] = LEFT_FEW_ROWS
     elif profile is None or not _has_value(ctx.reference_rows, name):
       left[name] = LEFT_NO_VALUE
-    elif profile.kind is ColumnKind.CONSTANT:
+    elif profile.kind is ColumnKind.CONSTANT and not _sometimes_null(profile):
       left[name] = LEFT_CONSTANT
     elif text_to_pool and profile.kind is ColumnKind.FREE_TEXT:
       left[name] = LEFT_TEXT_POOL
@@ -158,6 +159,17 @@ def plan_model_columns(
               wire=wire,
               nullable=field.is_nullable))
   return columns, left
+
+
+def _sometimes_null(profile: ColumnProfile) -> bool:
+  """Whether a column of one value is NULL in some rows and not in others.
+
+    It then has two states, and which rows hold which is something a row
+    model learns from the other columns. Left to b2_library it landed its
+    value in every row: a column NULL in 99.7 % of the source came out
+    never NULL (2026-12-11).
+    """
+  return profile.nullable and 0.0 < profile.null_fraction < 1.0
 
 
 def _has_value(rows: Sequence[Mapping[str, object]], name: str) -> bool:

@@ -31,8 +31,11 @@ image, that project's `.venv` in a checkout), and this module is its caller:
                      quote the data
     the lifetime     its own process group, ended with this call, the fit's
                      children included; the fit ends itself when this
-                     process dies; and a wall-clock bound above the fit's
-                     own cap
+                     process dies; a wall-clock bound above the fit's own
+                     cap; and a bound on its silence, since a fit that says
+                     nothing for ten minutes is standing still
+    the stop         a fit ended here writes where its threads were (frames,
+                     no value) to a file this module reads into the log
 """
 
 from __future__ import annotations
@@ -42,6 +45,7 @@ import contextvars
 import json
 import logging
 import os
+import re
 import signal
 import subprocess
 import threading
@@ -60,10 +64,20 @@ UNFITTABLE = 2
 _OWN_EVENTS = "nemo_fit"
 # Beyond the fit's own cap: loading the base model, tokenising, saving.
 _SETUP_SECONDS = 1800
+# A fit that prints nothing for this long is standing still, and is ended:
+# while it trains it says where it is every `heartbeat_seconds`, inside an
+# optimizer step too, and NeMo logs its own stages before that. The first
+# hang seen held a GPU for the whole wall-clock bound (2026-12-11).
+_SILENCE_SECONDS = 600.0
+_POLL_SECONDS = 5.0
 # A fit asked to stop gets this long before it is killed; the thread
 # reading its output gets this long to see the pipe close.
 _TERM_GRACE_S = 20
 _READER_GRACE_S = 30
+# The innermost frames named of a fit that was stopped.
+_FRAMES = 6
+_FRAME = re.compile(
+    r'^\s+File "(?P<file>.+)", line (?P<line>\d+) in (?P<name>.+)$')
 
 
 class NemoRuntimeMissingError(RuntimeError):
@@ -129,6 +143,7 @@ class SubprocessTrainer:
     rows_path.write_text(
         "\n".join(encode_rows(rows, plan.columns)), encoding="utf-8")
     job_path = scratch / "job.json"
+    stacks_path = scratch / "stacks.txt"
     job_path.write_text(
         json.dumps({
             "key": plan.spec.key(),
@@ -142,6 +157,7 @@ class SubprocessTrainer:
             "work_dir": str(scratch / "nemo"),
             "device": self.device,
             "heartbeat_seconds": self.heartbeat_seconds,
+            "stacks_path": str(stacks_path),
         }),
         encoding="utf-8")
     environment = {
@@ -170,17 +186,23 @@ class SubprocessTrainer:
     # can outlive it and keep the pipe open, and a read to end-of-file on
     # this thread would then never return. The thread runs in this one's
     # context, so its milestones keep the table's scope.
+    heard = [started]  # when the fit last printed a line
     reader = threading.Thread(
         target=contextvars.copy_context().run,
-        args=(self._follow, process.stdout, log_path),
+        args=(self._follow, process.stdout, log_path, heard),
         name="nemo-fit-output",
         daemon=True)
     reader.start()
-    timed_out = False
+    timed_out = silent = False
     try:
-      process.wait(timeout=bound)
-    except subprocess.TimeoutExpired:
-      timed_out = True
+      while not (timed_out or silent):
+        try:
+          process.wait(timeout=_POLL_SECONDS)
+          break
+        except subprocess.TimeoutExpired:
+          now = time.monotonic()
+          timed_out = now - started >= bound
+          silent = now - heard[0] >= _SILENCE_SECONDS
     finally:
       # Whatever is left of the fit's group ends here: the fit itself when
       # it outlived its bound, and any process it left behind.
@@ -203,15 +225,18 @@ class SubprocessTrainer:
           status=status,
           seconds=seconds,
           timed_out=timed_out,
+          silent=silent,
+          where=_stopped_at(stacks_path),
       )
     return status
 
   @staticmethod
-  def _follow(stream, log_path: Path) -> None:
+  def _follow(stream, log_path: Path, heard: list[float]) -> None:
     """Read the fit's output to its end: its own events become
         milestones, everything goes to ``log_path`` and nowhere else."""
     with log_path.open("w", encoding="utf-8") as log:
       for line in stream:
+        heard[0] = time.monotonic()
         log.write(line)
         event = _own_event(line.rstrip("\n"))
         if event is None:
@@ -233,6 +258,29 @@ def _own_event(line: str) -> dict | None:
                                                  "")).startswith(_OWN_EVENTS):
     return parsed
   return None
+
+
+def _stopped_at(stacks: Path) -> str:
+  """Where a fit that was stopped, or died of a fault, was: the innermost
+    frames of the thread that took the signal, as `file:line:function`.
+
+    Empty when the fit wrote nothing (it ended by itself, or was killed
+    before it could). File names, lines and function names only.
+    """
+  try:
+    text = stacks.read_text(encoding="utf-8", errors="replace")
+  except OSError:
+    return ""
+  frames: list[str] = []
+  for line in text.rpartition("Current thread")[2].splitlines()[1:]:
+    match = _FRAME.match(line)
+    if match is None:
+      break
+    file, number, function = match.group("file", "line", "name")
+    frames.append(f"{Path(file).name}:{number}:{function}")
+    if len(frames) == _FRAMES:
+      break
+  return " < ".join(frames)
 
 
 def _end_group(process: subprocess.Popen) -> None:

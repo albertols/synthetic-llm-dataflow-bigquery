@@ -145,6 +145,10 @@ def column_checks(
           wire_value(column, category) for category in profile.categories)
     elif profile is not None and profile.kind is ColumnKind.NUMERIC:
       minimum, maximum = profile.minimum, profile.maximum
+    elif (profile is not None and profile.kind is ColumnKind.CONSTANT and
+          profile.constant_value is not None):
+      # A column of one value the model writes because some rows are NULL.
+      domain = frozenset({wire_value(column, profile.constant_value)})
     checks.append(
         ColumnCheck(
             column=column, domain=domain, minimum=minimum, maximum=maximum))

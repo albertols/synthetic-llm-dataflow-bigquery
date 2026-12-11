@@ -46,14 +46,20 @@ from sdfb_beam.nemo.trainer import (
 from .conftest import MODEL_COLUMNS, orders_config
 
 _STAND_IN = textwrap.dedent('''
-    import json, os, sys, time
+    import faulthandler, json, os, signal, sys, time
     job = json.load(open(sys.argv[sys.argv.index("--job") + 1]))
     mode = os.environ.get("STAND_IN_MODE", "fit")
+    # As the real fit does: where it is, written when it is asked to stop.
+    stacks = open(job["stacks_path"], "w")
+    faulthandler.register(signal.SIGTERM, file=stacks, all_threads=True,
+                          chain=True)
     print(json.dumps({"event": "nemo_fit_plan", "key": job["key"]}), flush=True)
     print("NeMo says something of its own", flush=True)
     out = job["out_dir"]
-    if mode == "sleep":
+    def stand_still():
       time.sleep(60)
+    if mode == "sleep":
+      stand_still()
     if mode == "orphan":
       # A process the fit started, which outlives it and keeps the pipe.
       import subprocess
@@ -193,11 +199,60 @@ def test_a_fit_past_its_bound_is_ended(plan, rows, scratch, tmp_path,
   # The bound is the fit's own cap plus this: one second in all.
   monkeypatch.setattr(trainer_mod, "_SETUP_SECONDS",
                       1 - plan.spec.fit_seconds_cap)
+  monkeypatch.setattr(trainer_mod, "_POLL_SECONDS", 0.2)
   with caplog.at_level(logging.INFO, logger="sdfb.milestone"):
     status = _fit(plan, rows, scratch, tmp_path)
 
   assert status not in (FITTED, UNFITTABLE)
-  assert "timed_out=True" in caplog.text
+  assert "timed_out=True" in caplog.text and "silent=False" in caplog.text
+
+
+def test_a_fit_that_says_nothing_is_ended_and_says_where_it_stood(
+    plan, rows, scratch, tmp_path, monkeypatch, caplog):
+  # Well inside its wall-clock bound, and silent: the first hang seen held
+  # the GPU for the whole bound with nothing in the log to say where.
+  monkeypatch.setenv("STAND_IN_MODE", "sleep")
+  monkeypatch.setattr(trainer_mod, "_SILENCE_SECONDS", 1.0)
+  monkeypatch.setattr(trainer_mod, "_POLL_SECONDS", 0.2)
+  started = time.monotonic()
+  with caplog.at_level(logging.INFO, logger="sdfb.milestone"):
+    status = _fit(plan, rows, scratch, tmp_path)
+
+  assert status not in (FITTED, UNFITTABLE)
+  assert time.monotonic() - started < 30
+  failed = next(r.getMessage()
+                for r in caplog.records
+                if "nemo_fit_failed" in r.getMessage())
+  assert "silent=True" in failed and "timed_out=False" in failed
+  # File names, lines and function names: the frame the fit stood in.
+  assert "train.py:" in failed and "stand_still" in failed
+
+
+def test_a_fit_that_ends_by_itself_names_no_frame(plan, rows, scratch, tmp_path,
+                                                  monkeypatch, caplog):
+  monkeypatch.setenv("STAND_IN_MODE", "crash")
+  with caplog.at_level(logging.INFO, logger="sdfb.milestone"):
+    _fit(plan, rows, scratch, tmp_path)
+
+  assert "where=''" in caplog.text
+
+
+def test_only_frames_are_read_from_what_a_stopped_fit_wrote(tmp_path):
+  stacks = tmp_path / "stacks.txt"
+  stacks.write_text(
+      textwrap.dedent("""\
+          Thread 0x01 [watch] (most recent call first):
+            File "/opt/venv/lib/threading.py", line 1025 in run
+
+          Current thread 0x02 (most recent call first):
+            File "/opt/venv/lib/torch/nn/modules/module.py", line 1340 in to
+            File "/opt/venv/lib/sdfb_nemo/fit.py", line 262 in _train
+            File "/opt/venv/lib/sdfb_nemo/fit.py", line 340 in fit
+          """))
+
+  assert trainer_mod._stopped_at(stacks) == (
+      "module.py:1340:to < fit.py:262:_train < fit.py:340:fit")
+  assert trainer_mod._stopped_at(tmp_path / "none.txt") == ""
 
 
 def test_a_machine_without_the_environment_says_what_to_do(
