@@ -76,6 +76,7 @@ from sdfb_core.engines.b5_nemo_safe_synthesizer.parse import (
     parse_completion,
     record_schema,
     refusal,
+    utc_instants,
     whole_numbers,
 )
 from sdfb_core.engines.base import (
@@ -416,7 +417,7 @@ class B5NemoSafeSynthesizerEngine(B2LibraryEngine):
         reasons.update(why)
         drawn += len(records) + sum(why.values())
         for parsed in records:
-          record = whole_numbers(parsed, self._known)
+          record = utc_instants(whole_numbers(parsed, self._known), self._known)
           values = {name: record[name] for name in written}
           reason = refusal(record, self._checks) or self._refused_by_model(
               values, template)

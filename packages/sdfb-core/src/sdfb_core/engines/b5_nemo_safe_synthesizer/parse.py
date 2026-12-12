@@ -38,7 +38,9 @@ record.
     unknown_column         names a column the model does not write
     missing_column         leaves one out
     null:<column>          holds null where the column is REQUIRED
-    type:<column>          holds a value of another kind
+    type:<column>          holds a value of another kind, or a date or
+                           time in another notation than its column's
+                           (a TIMESTAMP with no offset)
     domain:<column>        holds a category the reference sample has not
     range:<column>         holds a number outside the reference sample's
 
@@ -48,6 +50,7 @@ Design: docs/DESIGN.md §2 Engines
 
 from __future__ import annotations
 
+import datetime as dt
 import decimal
 import json
 import math
@@ -299,6 +302,53 @@ def whole_numbers(record: Mapping[str, object],
   return out
 
 
+def utc_instants(record: Mapping[str, object],
+                 columns: Sequence[ModelColumn]) -> dict[str, object]:
+  """``record`` with a TIMESTAMP the model wrote with another offset, or
+    with `Z`, as the same instant in UTC, written as the model was taught.
+
+    The pipeline checks a batch's timestamps as one column, and a column
+    whose values do not share one notation fails as a whole, every row of
+    the batch with it: one value in 2,000 sent 2,000 rows to the DLQ on the
+    card payments (2026-12-12). A timestamp with no offset names no instant
+    and is not read here; `refusal` refuses it.
+    """
+  out = dict(record)
+  for column in columns:
+    value = out.get(column.name)
+    if column.bq_type == "TIMESTAMP" and isinstance(value, str):
+      instant = _instant(value)
+      if instant is not None:
+        out[column.name] = instant.astimezone(dt.UTC).isoformat()
+  return out
+
+
+def _instant(text: str) -> dt.datetime | None:
+  """``text`` as an instant: an ISO 8601 date and time with an offset."""
+  try:
+    parsed = dt.datetime.fromisoformat(text)
+  except ValueError:
+    return None
+  return parsed if parsed.tzinfo is not None else None
+
+
+def _of_calendar(bq_type: str, text: str) -> bool:
+  """Whether ``text`` is a value of a DATE, DATETIME or TIMESTAMP column in
+    the notation its other values share: a date; a date and time with no
+    offset; a date and time with one."""
+  if bq_type == "TIMESTAMP":
+    return _instant(text) is not None
+  try:
+    if bq_type == "DATE":
+      dt.date.fromisoformat(text)
+      return len(text) == len("2019-03-22")
+    if bq_type == "DATETIME":
+      return dt.datetime.fromisoformat(text).tzinfo is None
+  except ValueError:
+    return False
+  return True
+
+
 def refusal(record: Mapping[str, object],
             checks: Sequence[ColumnCheck]) -> str | None:
   """Why ``record`` is refused, or None when every value is acceptable."""
@@ -310,6 +360,8 @@ def refusal(record: Mapping[str, object],
         return f"null:{column.name}"
       continue
     if not _of_kind(column.wire, value):
+      return f"type:{column.name}"
+    if isinstance(value, str) and not _of_calendar(column.bq_type, value):
       return f"type:{column.name}"
     if check.domain is not None and value not in check.domain:
       return f"domain:{column.name}"
@@ -355,5 +407,6 @@ __all__ = [
     "parse_completion",
     "record_schema",
     "refusal",
+    "utc_instants",
     "whole_numbers",
 ]

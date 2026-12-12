@@ -185,6 +185,8 @@ def wire_value(column: ModelColumn, value: object) -> object:
     """
   if value is None:
     return None
+  if column.bq_type == "TIMESTAMP" and isinstance(value, (dt.datetime, str)):
+    return _instant(value)
   if column.wire == WIRE_STR:
     return _text(value)
   try:
@@ -196,6 +198,20 @@ def wire_value(column: ModelColumn, value: object) -> object:
   except (TypeError, ValueError, decimal.InvalidOperation) as error:
     raise ValueError(f"{column.name}: {type(value).__name__} value in a "
                      f"{column.bq_type} column") from error
+
+
+def _instant(value: dt.datetime | str) -> str:
+  """A TIMESTAMP as the model is taught it: an instant in UTC, with its
+    offset. BigQuery's TIMESTAMP is an instant in UTC whatever the client
+    hands back, so a value with no offset is read as UTC; the engine
+    refuses a timestamp the model writes without one
+    (`parse.utc_instants`). Text that is no date and time is a defect of
+    the sample, raised as one."""
+  if isinstance(value, str):
+    value = dt.datetime.fromisoformat(value)
+  if value.tzinfo is None:
+    value = value.replace(tzinfo=dt.UTC)
+  return value.astimezone(dt.UTC).isoformat()
 
 
 def _boolean(value: object) -> bool:

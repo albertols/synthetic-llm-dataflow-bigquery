@@ -779,6 +779,52 @@ def test_an_integer_written_as_a_float_is_that_integer(caplog):
   assert quantities and all(isinstance(q, int) for q in quantities)
 
 
+@pytest.mark.parametrize(
+    ("column", "written", "read"),
+    [
+        ("updated_at", "2026-01-01T10:30:00+02:00",
+         "2026-01-01T08:30:00+00:00"),
+        ("updated_at", "2026-01-01T08:30:00Z", "2026-01-01T08:30:00+00:00"),
+        ("updated_at", "2026-01-01T08:30:00.250000+00:00",
+         "2026-01-01T08:30:00.250000+00:00"),
+        ("updated_at", "2026-01-01T08:30:00", None),
+        ("updated_at", "2026-01-01", None),
+        ("ordered_on", "2026-01-03", "2026-01-03"),
+        ("ordered_on", "2026-01-03T00:00:00", None),
+    ],
+)
+def test_a_date_or_time_is_read_in_its_columns_notation_or_refused(
+    column, written, read):
+  # A batch's timestamps are checked as one column downstream: one value
+  # in another notation would fail the whole batch, so it is read as the
+  # same instant in UTC, or refused when it names no instant.
+  columns = plan_fit(_ctx()).columns
+  checks = parse.column_checks(columns, {})
+  record = frame.encode_row(_rows(1)[0], columns)
+  record[column] = written
+
+  out = parse.utc_instants(record, columns)
+
+  if read is None:
+    assert parse.refusal(out, checks) == f"type:{column}"
+  else:
+    assert out[column] == read
+    assert parse.refusal(out, checks) is None
+
+
+def test_a_timestamp_is_taught_as_an_instant_in_utc():
+  columns = {c.name: c for c in plan_fit(_ctx()).columns}
+  column = columns["updated_at"]
+  naive = dt.datetime(2026, 1, 1, 8, 30)
+  madrid = dt.datetime(
+      2026, 1, 1, 9, 30, tzinfo=dt.timezone(dt.timedelta(hours=1)))
+
+  assert frame.wire_value(column, naive) == "2026-01-01T08:30:00+00:00"
+  assert frame.wire_value(column, madrid) == "2026-01-01T08:30:00+00:00"
+  assert frame.wire_value(
+      column, "2026-01-01T08:30:00Z") == ("2026-01-01T08:30:00+00:00")
+
+
 def test_a_fraction_in_an_integer_column_is_still_refused():
   columns = plan_fit(_ctx()).columns
   checks = parse.column_checks(columns, {})

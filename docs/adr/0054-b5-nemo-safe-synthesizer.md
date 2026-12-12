@@ -128,6 +128,8 @@ A record that is not a JSON object with exactly the manifest's columns, that hol
 
 A completion is read as a sequence of JSON objects, and reading is not repairing. NSS teaches one record a line, which for a SentencePiece tokenizer is a line break and then a space before the next record; an adapter stopped early writes whole records with only the space between them. Each object is read where it starts, as it was written, whatever whitespace separates it from the one before or sits inside it (a record spread over lines is that record), and a stretch that does not parse costs itself and not the records after it. NSS's own reader takes a line as one record and would refuse such a line whole: on the first table this was seen on, that was two records in three.
 
+A date or a time is read in the one notation its column's values share, because the pipeline checks a batch's values of a column together and a column of mixed notations fails as a whole, every row of the batch with it. A TIMESTAMP with an offset other than UTC's, or with `Z`, is the same instant and is written in UTC; a TIMESTAMP with no offset names no instant and is refused (`type:<column>`), as is a DATETIME with one or a DATE with a time. On the card payments one such value in a few thousand sent whole batches to the DLQ as `schema.column` before this.
+
 One notation is read, not refused: an integer written as a float without a fraction. NSS teaches an integer column that holds NULLs as floats, so the model writes `3.0` for 3; the engine lands 3, and still refuses `3.5`. The campaign's first table with such a column lost nearly every record to `type:<column>` before this was read as the same value.
 
 ### D8 — a failed fit fails its own table
