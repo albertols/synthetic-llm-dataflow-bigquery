@@ -78,6 +78,9 @@ class FitSpec(BaseModel):
 
   model_config = ConfigDict(frozen=True, extra="forbid")
 
+  # The key hashes these fields, not the code that writes the training
+  # rows: a change to the text a reference row is taught as (`encode_rows`)
+  # bumps this, so no adapter fitted on the old text is found.
   spec_version: int = 1
   runtime: str = RUNTIME
   table: str

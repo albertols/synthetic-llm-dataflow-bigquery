@@ -223,6 +223,95 @@ LAUNCHES: dict[str, Launch] = {
             },
             launch_s=1601.0,
             generate_s=609.0),
+    # The same model at the other engines' size, on the engine after every
+    # fix of the campaign (6c8b49d, 2026-12-12): `loop.py sweep`, 60 cards
+    # asked, seeds 1 to 3 (sweep `20261212T042436Z-…-b5-tiny-60-final`).
+    # Each found the adapter `payments` fitted (key 76181f50…): the
+    # reference sample is the table's, whatever the cards asked.
+    "payments_seed1":
+        Launch(
+            run="20261212T042436Z-transactions-b5_nemo_safe_synthesizer-"
+            "b5-tiny-60-final",
+            table="payments.transactions",
+            base="TinyLlama 1.1B",
+            columns=10,
+            fit=Fit(50, 913.8, 0.9019, 0.5287, "seconds", 10),
+            requested=32328,
+            drawn=34188,
+            valid=33256,
+            short=0,
+            reasons={
+                "invalid_json": 270,
+                "missing_column": 212,
+                "unknown_column": 123,
+                "range:amount": 119,
+                "type:merchant_state": 79,
+                "domain:channel": 64,
+                "duplicate_column": 34,
+                "truncated": 20,
+                "type:occurred_at": 10,
+                "type:errors": 1,
+            },
+            launch_s=4436.9,
+            generate_s=4362.0,
+            found=True,
+            variant="60 cards, seed 1"),
+    "payments_seed2":
+        Launch(
+            run="20261212T053937Z-transactions-b5_nemo_safe_synthesizer-"
+            "b5-tiny-60-final",
+            table="payments.transactions",
+            base="TinyLlama 1.1B",
+            columns=10,
+            fit=Fit(50, 913.8, 0.9019, 0.5287, "seconds", 10),
+            requested=22842,
+            drawn=24436,
+            valid=23692,
+            short=0,
+            reasons={
+                "invalid_json": 292,
+                "missing_column": 116,
+                "range:amount": 106,
+                "unknown_column": 92,
+                "type:merchant_state": 45,
+                "domain:channel": 38,
+                "duplicate_column": 35,
+                "type:occurred_at": 11,
+                "truncated": 9,
+            },
+            launch_s=3011.4,
+            generate_s=2930.0,
+            found=True,
+            variant="60 cards, seed 2"),
+    "payments_seed3":
+        Launch(
+            run="20261212T063045Z-transactions-b5_nemo_safe_synthesizer-"
+            "b5-tiny-60-final",
+            table="payments.transactions",
+            base="TinyLlama 1.1B",
+            columns=10,
+            fit=Fit(50, 913.8, 0.9019, 0.5287, "seconds", 10),
+            requested=28380,
+            drawn=30168,
+            valid=29341,
+            short=0,
+            reasons={
+                "invalid_json": 243,
+                "missing_column": 211,
+                "unknown_column": 121,
+                "range:amount": 105,
+                "type:merchant_state": 52,
+                "domain:channel": 35,
+                "duplicate_column": 22,
+                "type:amount": 14,
+                "truncated": 13,
+                "type:occurred_at": 10,
+                "type:errors": 1,
+            },
+            launch_s=3683.5,
+            generate_s=3616.0,
+            found=True,
+            variant="60 cards, seed 3"),
     # Four lengths of fit on one table (2026-12-12): the card payments alone,
     # 2,000 reference rows, TinyLlama 1.1B, only nemo.fit_seconds_cap moving
     # (120, 240, 600, 900). Each read on the final engine; three of the four
@@ -906,7 +995,13 @@ class Keys(NamedTuple):
 
 
 KEYS: tuple[Keys, ...] = (
-    Keys("payments", "cards → transactions", 12, 4655, 0, 0, 387.9, 438.2),
+    Keys("payments", "cards → transactions", 12, 4655, 0, 0, 387.9, 438.17),
+    Keys("payments_seed1", "cards → transactions", 60, 32328, 0, 0, 538.8,
+         438.17),
+    Keys("payments_seed2", "cards → transactions", 60, 22842, 0, 0, 380.7,
+         438.17),
+    Keys("payments_seed3", "cards → transactions", 60, 28380, 0, 0, 473.0,
+         438.17),
     # The parent came out short (173 of 300 asked): its children are those
     # of the parents that landed.
     Keys("people", "accidents → people", 173, 412, 0, 0, 2.38, 2.35),
@@ -977,13 +1072,23 @@ FIXES: tuple[Fix, ...] = (
         "certificates_guided_first", "certificates_guided"),
 )
 
-# The third defect is not about what is accepted: a column NULL in nearly
+# The fourth defect is not about what is accepted: a column NULL in nearly
 # every source row was left to b2_library as a constant and landed never
 # NULL. `row.null_pattern_tvd` and `table.detection_auc` of
 # `accidents_es.people`, in the first launch and in the one after the fix
 # (LAUNCHES `people`, `people_again`). What is left after the fix is the
 # model writing NULL in two columns less often than the source.
 NULL_PATTERN_BEFORE, NULL_PATTERN_AFTER = 0.9973, 0.2038
+
+# The fifth is about rows landed, not lines accepted: a timestamp with no
+# offset in a batch failed the pipeline's check of the whole batch. Rows
+# sampled and landed in the first seed of the payments sweep at 60 cards,
+# before (`20261212T014749Z-…-b5-tiny-60`, 2,000 rows to the DLQ as
+# `schema.column`; its third seed lost 5,000 and failed the gate) and after
+# (LAUNCHES `payments_seed1`, none). Both found the same adapter.
+STAMPS_BEFORE = (21808, 19808)
+STAMPS_AFTER = (LAUNCHES["payments_seed1"].requested,
+                LAUNCHES["payments_seed1"].requested)
 PEOPLE_AUC_BEFORE, PEOPLE_AUC_AFTER = 1.0000, 0.7381
 
 
@@ -1123,7 +1228,9 @@ class Reading(NamedTuple):
 # The other engines: their latest stored five-seed sweeps on this table
 # (b1-master, b2v2-copula, b3-fixed; 60 cards asked, about 26,000
 # transactions landed). b1's sweep predates the rule readings. b5: the
-# campaign's launch above, ONE run at 12 cards.
+# means of its three-seed sweep at 60 cards (LAUNCHES `payments_seed1` to
+# `payments_seed3`, `sweep.json`), one adapter fitted for fifteen minutes.
+PAYMENTS_SEEDS = ("payments_seed1", "payments_seed2", "payments_seed3")
 PAYMENTS: dict[str, Reading] = {
     "b1":
         Reading(5, 60, 26000, 0.999, 0.044, 0.677, None, None, 152.4, 0.511),
@@ -1132,7 +1239,12 @@ PAYMENTS: dict[str, Reading] = {
     "b3":
         Reading(5, 60, 26000, 0.999, 0.046, 0.693, 0.957, 1.000, 162.3, 0.509),
     "b5":
-        Reading(1, 12, 4655, 0.699, 0.311, 0.953, 0.000, 0.019, 12.0, 0.509),
+        Reading(
+            len(PAYMENTS_SEEDS), 60,
+            round(
+                sum(LAUNCHES[key].requested for key in PAYMENTS_SEEDS) /
+                len(PAYMENTS_SEEDS)), 0.7605, 0.1942, 0.9388, 0.0009, 0.0215,
+            52.68, 0.5121),
 }
 
 # ============================================================================
@@ -1247,9 +1359,9 @@ def fig_realism():
   _suptitle(
       fig, "On the card payments, the fine-tuned row model's rows are the "
       "hardest to tell from the source",
-      f"payments.transactions, the evaluator's readings · b1, b2, b3: means of "
-      f"five seeds at 60 cards · b5: {b5.runs} run at {b5.cards} cards, "
-      f"{b5.rows:,} rows")
+      f"payments.transactions, the evaluator's readings, {b5.cards} cards "
+      f"asked · b1, b2, b3: means of 5 seeds · b5: means of {b5.runs} "
+      f"seeds, {b5.rows:,} rows a seed on average, one adapter")
   fig.subplots_adjust(left=0.165, right=0.99, top=0.72, bottom=0.15, wspace=0.1)
   _save(fig, "realism")
 
@@ -1270,8 +1382,9 @@ def _groups(launch: Launch) -> list[tuple[str, int]]:
 # where there is one.
 CAMPAIGN = ("thelook_orders", "thelook_order_items", "thelook_products",
             "thelook_users", "text_pool", "text_model", "people_again",
-            "payments", "accidents_again", "trips_again", "certificates_again",
-            "certificates_guided", "applications_again", "applications_guided")
+            "payments_seed1", "accidents_again", "trips_again",
+            "certificates_again", "certificates_guided", "applications_again",
+            "applications_guided")
 
 
 def fig_tables():
@@ -1397,10 +1510,34 @@ def fig_fit_length():
   _save(fig, "fit-length")
 
 
+def _before_after(ax, values: tuple[float, float], labels: tuple[str, str],
+                  title: str, reading: str) -> None:
+  """One reading before and after a fix: two bars, the second in b5's hue."""
+  _style(ax)
+  for at, (value, label) in enumerate(zip(values, labels, strict=True)):
+    ax.barh(
+        at,
+        value,
+        color=REFUSED_GREY if at == 0 else ENGINES["b5"][1],
+        height=0.62,
+        edgecolor=SURFACE,
+        linewidth=2)
+    ax.text(value + 0.02, at, label, va="center", color=INK, fontsize=8.5)
+  ax.set_xlim(0, 1.45)
+  ax.set_ylim(1.6, -0.6)
+  ax.set_yticks([])
+  ax.set_xticks([0, 0.5, 1], ["0", "50%", "100%"])
+  ax.set_title(title, color=INK, fontsize=8.5, loc="left")
+  ax.set_xlabel(reading, color=MUTED, fontsize=9)
+
+
 def fig_fixes():
   """Before and after each defect the first launches found."""
-  fig, (left, right) = plt.subplots(
-      1, 2, figsize=(12.4, 5.2), gridspec_kw={"width_ratios": [2.4, 1]})
+  fig = plt.figure(figsize=(12.4, 6.4))
+  grid = fig.add_gridspec(2, 2, width_ratios=[2.4, 1], hspace=1.25)
+  left = fig.add_subplot(grid[:, 0])
+  nulls = fig.add_subplot(grid[0, 1])
+  stamps = fig.add_subplot(grid[1, 1])
   tones = [ENGINES["b5"][1], "#5b6672", "#8a96a3", REFUSED_GREY]
   _style(left)
   row = 0
@@ -1450,44 +1587,32 @@ def fig_fixes():
   left.set_xticks([0, 0.5, 1], ["0", "50%", "100%"])
   left.set_xlabel("share of what the completions held", color=MUTED, fontsize=9)
 
-  _style(right)
-  values = (NULL_PATTERN_BEFORE, NULL_PATTERN_AFTER)
-  for at, (when,
-           value) in enumerate(zip(("before", "after"), values, strict=True)):
-    right.barh(
-        at,
-        value,
-        color=REFUSED_GREY if when == "before" else ENGINES["b5"][1],
-        height=0.62,
-        edgecolor=SURFACE,
-        linewidth=2)
-    right.text(
-        value + 0.02,
-        at,
-        f"{when}: {_share(value)}",
-        va="center",
-        color=INK,
-        fontsize=8.5)
-  right.set_xlim(0, 1.45)
-  right.set_ylim(1.6, -0.6)
-  right.set_yticks([])
-  right.set_xticks([0, 0.5, 1], ["0", "50%", "100%"])
-  right.set_title(
+  _before_after(
+      nulls, (NULL_PATTERN_BEFORE, NULL_PATTERN_AFTER),
+      (f"before: {_share(NULL_PATTERN_BEFORE)}",
+       f"after: {_share(NULL_PATTERN_AFTER)}"),
       "accidents_es.people\na column of one value and NULLs\nis the model's",
-      color=INK,
-      fontsize=8.5,
-      loc="left")
-  right.set_xlabel(
-      "distance between the NULL patterns of\nlanded and source rows (total variation)",
-      color=MUTED,
-      fontsize=9)
+      "distance between the NULL patterns of\nlanded and source rows "
+      "(total variation)")
+  landed = (STAMPS_BEFORE[1] / STAMPS_BEFORE[0],
+            STAMPS_AFTER[1] / STAMPS_AFTER[0])
+  _before_after(
+      stamps, landed,
+      (f"before: {_share(landed[0])}", f"after: {_share(landed[1])}"),
+      "payments.transactions, 60 cards\na timestamp is an instant in UTC;\n"
+      "one with no offset is refused", "rows landed of the rows sampled")
   _suptitle(
-      fig, "Four defects that launches on real tables found, before and "
+      fig, "Five defects that launches on real tables found, before and "
       "after each fix",
-      "the same adapter before and after on the left (a fix to how a "
-      "completion is read needs no new fit) · on the right the column was "
-      "fitted again")
-  fig.subplots_adjust(left=0.2, right=0.985, top=0.73, bottom=0.15, wspace=0.42)
+      "the same adapter before and after, but for the NULL pattern, where "
+      "the column was fitted again: a fix to how a completion is read or "
+      "guided needs no new fit")
+  fig.subplots_adjust(
+      left=0.2,
+      right=0.985,
+      top=1 - 1.25 / fig.get_figheight(),
+      bottom=0.72 / fig.get_figheight(),
+      wspace=0.42)
   _save(fig, "fixes")
 
 
@@ -1680,6 +1805,10 @@ def fixes_table() -> str:
     what = fix.what.replace("\n", " ")
     lines.append(f"| `{LAUNCHES[fix.after].table}` | {what} | "
                  f"{reading(fix.before)} | {reading(fix.after)} |")
+  lines.append(
+      "| `payments.transactions` | a timestamp is an instant in UTC; one with "
+      f"no offset is refused | {STAMPS_BEFORE[1]:,} of {STAMPS_BEFORE[0]:,} "
+      f"rows sampled landed | {STAMPS_AFTER[1]:,} of {STAMPS_AFTER[0]:,} |")
   lines.append(
       "| `accidents_es.people` | a column of one value and NULLs is the "
       f"model's | NULL-pattern distance {100 * NULL_PATTERN_BEFORE:.1f} %, "

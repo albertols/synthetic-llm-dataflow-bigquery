@@ -1,6 +1,6 @@
 # `b5_nemo_safe_synthesizer` on the local stack: what a fine-tuned row model lands
 
-**Status:** EVIDENCE (2026-12-11), the local campaign. Every number is a reading on the Apple Silicon local stack ([ADR 0047](../adr/0047-local-macos-inference-and-emulators.md)): NeMo Safe Synthesizer fine-tuning on Metal, vllm-metal serving, BigQuery and GCS emulators. **Nothing here is a reading on CUDA or on Dataflow**, and none can be turned into one: a fit on this machine is a fraction of the one NVIDIA's recipe gives on its own hardware.
+**Status:** EVIDENCE (2026-12-11 and 12), the local campaign. Every number is a reading on the Apple Silicon local stack ([ADR 0047](../adr/0047-local-macos-inference-and-emulators.md)): NeMo Safe Synthesizer fine-tuning on Metal, vllm-metal serving, BigQuery and GCS emulators. **Nothing here is a reading on CUDA or on Dataflow**, and none can be turned into one: a fit on this machine is a fraction of the one NVIDIA's recipe gives on its own hardware.
 **Decision record:** [ADR 0054](../adr/0054-b5-nemo-safe-synthesizer.md) (what the engine is, the fit stage, what is open).
 **Reads beside:** [`2026-12-08-engines-compared.md`](2026-12-08-engines-compared.md), whose stored sweeps of the other engines are the comparison here, on its protocol and with its evaluator.
 **Regenerate:** `uv run --no-sync python3 scripts/doc/make_b5_nemo_figures.py` (figures), `--doc` (the tables below). Every number is typed once, in that script's `MEASURED` block.
@@ -38,6 +38,9 @@ What each launch below is: the unchanged launcher on `FnApiRunner`, a real fit i
 | `payments.transactions` | `b5-smoke-2 (run_local.py)` | TinyLlama 1.1B | 11 | 11 | 248 s | 0.90 → 0.70 | `off` | 607 | 385 (63 %) | 300 of 300 |
 | `payments.transactions` | `b5-smoke-3 (run_local.py)` | TinyLlama 1.1B | 11 | found | — | — | `off` | 492 | 308 (63 %) | 300 of 300 |
 | `payments.transactions` | `20261211T154908Z-transactions-b5_nemo_safe_synthesizer-b5-tiny` | TinyLlama 1.1B | 10 | 50 | 914 s | 0.90 → 0.53 | `off` | 5,035 | 4,832 (96 %) | 4,655 of 4,655 |
+| `payments.transactions` | `20261212T042436Z-transactions-b5_nemo_safe_synthesizer-b5-tiny-60-final` | TinyLlama 1.1B | 10 | 50 (found) | 914 s | 0.90 → 0.53 | `off` | 34,188 | 33,256 (97 %) | 32,328 of 32,328 |
+| `payments.transactions` | `20261212T053937Z-transactions-b5_nemo_safe_synthesizer-b5-tiny-60-final` | TinyLlama 1.1B | 10 | 50 (found) | 914 s | 0.90 → 0.53 | `off` | 24,436 | 23,692 (97 %) | 22,842 of 22,842 |
+| `payments.transactions` | `20261212T063045Z-transactions-b5_nemo_safe_synthesizer-b5-tiny-60-final` | TinyLlama 1.1B | 10 | 50 (found) | 914 s | 0.90 → 0.53 | `off` | 30,168 | 29,341 (97 %) | 28,380 of 28,380 |
 | `payments.transactions` | `b5-cap120-final (run_local.py)` | TinyLlama 1.1B | 12 | 6 (found) | 144 s | 0.85 → 0.76 | `off` | 1,120 | 0 (0 %) | 0 of 300 |
 | `payments.transactions` | `b5-cap240-final (run_local.py)` | TinyLlama 1.1B | 12 | 11 | 262 s | 0.85 → 0.66 | `off` | 694 | 300 (43 %) | 300 of 300 |
 | `payments.transactions` | `b5-cap600-final (run_local.py)` | TinyLlama 1.1B | 12 | 26 (found) | 614 s | 0.85 → 0.60 | `off` | 345 | 312 (90 %) | 300 of 300 |
@@ -72,6 +75,9 @@ The first launches read a line as one record, so their counts are of lines; the 
 | `payments.transactions` | `b5-smoke-2 (run_local.py)` | 222 | `unknown_column` 64, `invalid_json` 44, `missing_column` 36, `truncated` 24, `range:user_id` 22, others 32 |
 | `payments.transactions` | `b5-smoke-3 (run_local.py)` | 184 | `invalid_json` 73, `range:user_id` 32, `domain:channel` 22, `truncated` 19, `unknown_column` 14, others 24 |
 | `payments.transactions` | `20261211T154908Z-transactions-b5_nemo_safe_synthesizer-b5-tiny` | 203 | `invalid_json` 109, `missing_column` 42, `range:amount` 16, `unknown_column` 16, `type:merchant_state` 10, others 10 |
+| `payments.transactions` | `20261212T042436Z-transactions-b5_nemo_safe_synthesizer-b5-tiny-60-final` | 932 | `invalid_json` 270, `missing_column` 212, `unknown_column` 123, `range:amount` 119, `type:merchant_state` 79, others 129 |
+| `payments.transactions` | `20261212T053937Z-transactions-b5_nemo_safe_synthesizer-b5-tiny-60-final` | 744 | `invalid_json` 292, `missing_column` 116, `range:amount` 106, `unknown_column` 92, `type:merchant_state` 45, others 93 |
+| `payments.transactions` | `20261212T063045Z-transactions-b5_nemo_safe_synthesizer-b5-tiny-60-final` | 827 | `invalid_json` 243, `missing_column` 211, `unknown_column` 121, `range:amount` 105, `type:merchant_state` 52, others 95 |
 | `payments.transactions` | `b5-cap120-final (run_local.py)` | 1,120 | `invalid_json` 977, `type:user_id` 49, `truncated` 27, `not_object` 26, `type:card_id` 24, others 17 |
 | `payments.transactions` | `b5-cap240-final (run_local.py)` | 394 | `invalid_json` 149, `unknown_column` 79, `missing_column` 50, `range:user_id` 34, `domain:merchant_state` 33, others 49 |
 | `payments.transactions` | `b5-cap600-final (run_local.py)` | 33 | `domain:channel` 9, `domain:merchant_state` 8, `domain:errors` 6, `range:user_id` 6, `record_model` 2, others 2 |
@@ -115,12 +121,12 @@ The first launches read a line as one record, so their counts are of lines; the 
 | `b1_rag` | 5 | 60 | 0.999 | 152.4 | 4.4 % | 0.677 | not read | not read | 0.511 |
 | `b2_library` | 5 | 60 | 0.908 | 552.0 | 0.1 % | 0.970 | 100.0 % | 100.0 % | 0.494 |
 | `b3_diffusion` | 5 | 60 | 0.999 | 162.3 | 4.6 % | 0.693 | 95.7 % | 100.0 % | 0.509 |
-| `b5_nemo_safe_synthesizer` | 1 | 12 | 0.699 | 12.0 | 31.1 % | 0.953 | 0.0 % | 1.9 % | 0.509 |
+| `b5_nemo_safe_synthesizer` | 3 | 60 | 0.760 | 52.7 | 19.4 % | 0.939 | 0.1 % | 2.1 % | 0.512 |
 <!-- readings:end -->
 
 How to read the row for b5, and what it does not say:
 
-- **It is one run at a fifth of the size.** The other engines' rows are means of five seeds at 60 cards; b5's is one launch at 12 cards, on an adapter stopped by the clock after fifty optimizer steps. The gaps above are many times the other engines' spread between seeds; the second pass of the campaign repeats b5 at their protocol.
+- **Three seeds at the other engines' size.** b5's row is the mean of three seeds at 60 cards, theirs of five. Every seed found one adapter, fitted once for fifteen minutes and stopped by the clock after fifty optimizer steps, and landed every row asked (§3). As for the other engines, b5's spread between seeds is in the third decimal on detection AUC and coverage, so the gaps above are not noise.
 - **Keys are not the model's.** `card_id` and `user_id` reach every transaction from its card, by `b2_library`'s code, as for the other engines. The readings above are about the ten columns the model writes.
 - **The model invents merchants.** It writes more distinct `merchant_id` values than the source holds, so the rule that a merchant has one category breaks in most rows. Identifier-like columns are what a row model has least reason to get right, and they are candidates for `b2_library`'s side of the row.
 - **No copy was found.** No landed row equals a source row, and landed rows are as close to held-out source rows as to the rows the adapter was fitted on. That is one table and one adapter trained briefly: the copy readings matter more as fits get longer.
@@ -157,7 +163,10 @@ The wide tables' rows are read in §5. Each b5 row above is one run. The other e
 <!-- keys:begin -->
 | edge | parents landed | children landed | rows sharing a primary key | children without their parent | children a parent that has one | in the source |
 |---|---:|---:|---:|---:|---:|---:|
-| cards → transactions | 12 | 4,655 | 0 | 0 | 387.90 | 438.20 |
+| cards → transactions | 12 | 4,655 | 0 | 0 | 387.90 | 438.17 |
+| cards → transactions | 60 | 32,328 | 0 | 0 | 538.80 | 438.17 |
+| cards → transactions | 60 | 22,842 | 0 | 0 | 380.70 | 438.17 |
+| cards → transactions | 60 | 28,380 | 0 | 0 | 473.00 | 438.17 |
 | accidents → people | 173 | 412 | 0 | 0 | 2.38 | 2.35 |
 | accidents → people | 2,500 | 5,894 | 0 | 0 | 2.36 | 2.35 |
 | distribution_centers → products | 10 | 3,203 | 0 | 0 | 320.30 | 341.00 |
@@ -231,7 +240,7 @@ A relational launch pays one capped fit a table before its first row, one after 
 
 ![b5-nemo-fixes](assets/b5-nemo-fixes.png)
 
-**Claim: four defects that no unit test had, each found by a launch on real data, took three tables from landing almost nothing to landing every row asked.** Two were in how a completion is read and one in what the guide says, so the adapter already fitted was sampled again; one was in which columns the model writes, so that table was fitted again.
+**Claim: five defects that no unit test had, each found by a launch on real data, took three tables from landing almost nothing to landing every row asked, a fourth from losing whole batches to the DLQ to losing none, and brought a fifth's NULL pattern most of the way to its source's.** Three were in how a completion is read and one in what the guide says, so the adapter already fitted was sampled again; one was in which columns the model writes, so that table was fitted again.
 
 <!-- fixes:begin -->
 | table | the fix | before | after |
@@ -239,6 +248,7 @@ A relational launch pays one capped fit a table before its first row, one after 
 | `nyc_taxi.trips` | an integer the model writes as 3.0 is 3 | 2 % of lines accepted, 77 of 1,024 rows landed | 96 % of lines accepted, 2,000 of 2,000 rows landed |
 | `accidents_es.accidents` | records on one line are each a record | 50 % of lines accepted, 173 of 300 rows landed | 78 % of lines accepted, 2,500 of 2,500 rows landed |
 | `housing_es.certificates` | the guide holds a number inside its range | 1 % of lines accepted, 4 of 150 rows landed | 99 % of lines accepted, 150 of 150 rows landed |
+| `payments.transactions` | a timestamp is an instant in UTC; one with no offset is refused | 19,808 of 21,808 rows sampled landed | 32,328 of 32,328 |
 | `accidents_es.people` | a column of one value and NULLs is the model's | NULL-pattern distance 99.7 %, detection AUC 1.00 | 20.4 %, 0.74 |
 <!-- fixes:end -->
 
@@ -304,9 +314,9 @@ The question the plan put first was whether NeMo's recipe writes valid rows on a
 | Figure | File | Content | Source |
 |---|---|---|---|
 | tables | `assets/b5-nemo-tables.png` | per campaign table, by width: the lines the model wrote by fate, and the rows landed of those asked | sums of `nemo_sampled` over each launch; `nemo_ready` for the fit |
-| realism | `assets/b5-nemo-realism.png` | four of the evaluator's readings on `payments.transactions`, an engine a row | b5: the campaign run named in the launches table; others: stored five-seed sweeps (`b1-master`, `b2v2-copula`, `b3-fixed`) |
+| realism | `assets/b5-nemo-realism.png` | four of the evaluator's readings on `payments.transactions`, an engine a row | b5: the three seeds of the sweep `20261212T042436Z-transactions-b5_nemo_safe_synthesizer-b5-tiny-60-final` (its `sweep.json`); others: stored five-seed sweeps (`b1-master`, `b2v2-copula`, `b3-fixed`) |
 | fit-length | `assets/b5-nemo-fit-length.png` | one table at four values of `nemo.fit_seconds_cap`: the accepted share of the lines the model wrote | sums of `nemo_sampled` over each launch; `nemo_ready` for the fit |
-| fixes | `assets/b5-nemo-fixes.png` | three tables before and after a fix to how a completion is read or guided, and one reading of a fourth before and after a fix to which columns the model writes | `nemo_sampled` sums of the launches named in `FIXES`; `row.null_pattern_tvd` of the two `people` launches |
+| fixes | `assets/b5-nemo-fixes.png` | three tables before and after a fix to how a completion is read or guided; the NULL pattern of a fourth before and after a fix to which columns the model writes; the rows landed of a fifth before and after a fix to how a timestamp is read | `nemo_sampled` sums of the launches named in `FIXES`; `row.null_pattern_tvd` of the two `people` launches; rows sampled and landed in the first seed of the two payments sweeps at 60 cards |
 | launch | `assets/b5-nemo-launch.png` | a launch's seconds: fit, rows, the rest | `nemo_ready`, `batch_done` and the launch's first and last log lines |
 
 The probe of §5 is a scratch script, not in the repository: it prints counts and no text of a completion. The key counts of §3 are computed from the landed rows of each run's fixture (`runs/local_loop/<RUN>/fixture/`), not read from a log. Palette: the engines-compared figures' hue per engine, plus one for b5, checked on each regeneration (OKLab separation between neighbours); every mark carries its value, and stacked parts have a legend. External sources are cited in [ADR 0054](../adr/0054-b5-nemo-safe-synthesizer.md).
