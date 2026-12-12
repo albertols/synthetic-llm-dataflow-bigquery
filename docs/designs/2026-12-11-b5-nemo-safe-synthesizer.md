@@ -30,30 +30,39 @@ What each launch below is: the unchanged launcher on `FnApiRunner`, a real fit i
 
 ![b5-nemo-tables](assets/b5-nemo-tables.png)
 
-**Claim: with every fit capped at fifteen minutes on this machine, the tables of 9 to 19 columns land every row asked, and the tables of 67 and 92 columns land none unguided.** One launch a table or relational model, `nemo.fit_seconds_cap: 900`. The clock stops every fit here long before a pass over its examples (`fit_stopped_by=seconds` on all of them): a narrow table gets tens of optimizer steps, a wide one, whose record is over a thousand tokens, a dozen. The figure shows each table's launch on the engine as it is after the campaign's fixes (§7) where there is one; the table below lists every launch, the first ones included.
+**Claim: with every fit capped at fifteen minutes on this machine, the tables of 7 to 19 columns land every row asked; the tables of 67 and 94 columns land none as the model writes them, and every row asked when each completion is held to the record's schema.** One launch a table or relational model, `nemo.fit_seconds_cap: 900`. The clock stops every fit here long before a pass over its examples (`fit_stopped_by=seconds` on all of them): a narrow table gets tens of optimizer steps, a wide one, whose record is over a thousand tokens, a dozen. The figure shows each table's launch on the engine as it is after the campaign's fixes (§7); the table below lists every launch, the first ones included.
 
 <!-- launches:begin -->
-| table | launch | base model | columns the model writes | optimizer steps | fit | loss | lines written | accepted | rows landed of asked |
-|---|---|---|---:|---:|---:|---|---:|---:|---:|
-| `payments.transactions` | `b5-smoke-2 (run_local.py)` | TinyLlama 1.1B | 11 | 11 | 248 s | 0.90 → 0.70 | 607 | 385 (63 %) | 300 of 300 |
-| `payments.transactions` | `b5-smoke-3 (run_local.py)` | TinyLlama 1.1B | 11 | found | — | — | 492 | 308 (63 %) | 300 of 300 |
-| `payments.transactions` | `20261211T154908Z-transactions-b5_nemo_safe_synthesizer-b5-tiny` | TinyLlama 1.1B | 10 | 50 | 914 s | 0.90 → 0.53 | 5,035 | 4,832 (96 %) | 4,655 of 4,655 |
-| `payments.transactions` | `b5-cap120-final (run_local.py)` | TinyLlama 1.1B | 12 | 6 (found) | 144 s | 0.85 → 0.76 | 1,120 | 0 (0 %) | 0 of 300 |
-| `payments.transactions` | `b5-cap240-final (run_local.py)` | TinyLlama 1.1B | 12 | 11 | 262 s | 0.85 → 0.66 | 694 | 300 (43 %) | 300 of 300 |
-| `payments.transactions` | `b5-cap600-final (run_local.py)` | TinyLlama 1.1B | 12 | 26 (found) | 614 s | 0.85 → 0.60 | 345 | 312 (90 %) | 300 of 300 |
-| `payments.transactions` | `b5-cap900-final (run_local.py)` | TinyLlama 1.1B | 12 | 39 (found) | 922 s | 0.85 → 0.60 | 325 | 310 (95 %) | 300 of 300 |
-| `nyc_taxi.trips` | `20261211T161640Z-trips-b5_nemo_safe_synthesizer-b5-tiny` | TinyLlama 1.1B | 19 | 26 | 928 s | 0.43 → 0.27 | 3,749 | 77 (2 %) | 77 of 1,024 |
-| `nyc_taxi.trips` | `20261211T165838Z-trips-b5_nemo_safe_synthesizer-b5-tiny` | TinyLlama 1.1B | 19 | 26 (found) | 928 s | 0.43 → 0.27 | 2,128 | 2,033 (96 %) | 2,000 of 2,000 |
-| `nyc_taxi.trips` | `20261211T221413Z-trips-b5_nemo_safe_synthesizer-b5-tiny-5000` | TinyLlama 1.1B | 19 | 26 (found) | 928 s | 0.43 → 0.27 | 5,401 | 5,114 (95 %) | 5,000 of 5,000 |
-| `accidents_es.accidents` | `20261211T170852Z-people-b5_nemo_safe_synthesizer-b5-tiny` | TinyLlama 1.1B | 10 | 39 | 905 s | 0.87 → 0.46 | 348 | 173 (50 %) | 173 of 300 |
-| `accidents_es.people` | `20261211T170852Z-people-b5_nemo_safe_synthesizer-b5-tiny` | TinyLlama 1.1B | 8 | 83 | 911 s | 0.45 → 0.10 | 444 | 424 (95 %) | 415 of 415 |
-| `accidents_es.accidents` | `20261211T213825Z-people-b5_nemo_safe_synthesizer-b5-tiny-2` | TinyLlama 1.1B | 10 | 39 (found) | 905 s | 0.87 → 0.46 | 3,284 | 2,549 (78 %) | 2,500 of 2,500 |
-| `accidents_es.people` | `20261211T213825Z-people-b5_nemo_safe_synthesizer-b5-tiny-2` | TinyLlama 1.1B | 9 | 70 | 909 s | 0.42 → 0.08 | 6,194 | 6,032 (97 %) | 5,927 of 5,927 |
-| `housing_es.certificates` | `20261211T192041Z-certificates-b5_nemo_safe_synthesizer-b5-smol` | SmolLM3 3B | 67 | 16 | 953 s | 0.89 → 0.63 | 1,873 | 0 (0 %) | 0 of 150 |
-| `mortgages.applications` | `20261211T183016Z-applications-b5_nemo_safe_synthesizer-b5-smol` | SmolLM3 3B | 92 | 13 | 916 s | 0.63 → 0.45 | 2,405 | 1 (0 %) | 1 of 150 |
+| table | launch | base model | columns the model writes | optimizer steps | fit | loss | record guide | lines written | accepted | rows landed of asked |
+|---|---|---|---:|---:|---:|---|---|---:|---:|---:|
+| `payments.transactions` | `b5-smoke-2 (run_local.py)` | TinyLlama 1.1B | 11 | 11 | 248 s | 0.90 → 0.70 | `off` | 607 | 385 (63 %) | 300 of 300 |
+| `payments.transactions` | `b5-smoke-3 (run_local.py)` | TinyLlama 1.1B | 11 | found | — | — | `off` | 492 | 308 (63 %) | 300 of 300 |
+| `payments.transactions` | `20261211T154908Z-transactions-b5_nemo_safe_synthesizer-b5-tiny` | TinyLlama 1.1B | 10 | 50 | 914 s | 0.90 → 0.53 | `off` | 5,035 | 4,832 (96 %) | 4,655 of 4,655 |
+| `payments.transactions` | `b5-cap120-final (run_local.py)` | TinyLlama 1.1B | 12 | 6 (found) | 144 s | 0.85 → 0.76 | `off` | 1,120 | 0 (0 %) | 0 of 300 |
+| `payments.transactions` | `b5-cap240-final (run_local.py)` | TinyLlama 1.1B | 12 | 11 | 262 s | 0.85 → 0.66 | `off` | 694 | 300 (43 %) | 300 of 300 |
+| `payments.transactions` | `b5-cap600-final (run_local.py)` | TinyLlama 1.1B | 12 | 26 (found) | 614 s | 0.85 → 0.60 | `off` | 345 | 312 (90 %) | 300 of 300 |
+| `payments.transactions` | `b5-cap900-final (run_local.py)` | TinyLlama 1.1B | 12 | 39 (found) | 922 s | 0.85 → 0.60 | `off` | 325 | 310 (95 %) | 300 of 300 |
+| `nyc_taxi.trips` | `20261211T161640Z-trips-b5_nemo_safe_synthesizer-b5-tiny` | TinyLlama 1.1B | 19 | 26 | 928 s | 0.43 → 0.27 | `off` | 3,749 | 77 (2 %) | 77 of 1,024 |
+| `nyc_taxi.trips` | `20261211T165838Z-trips-b5_nemo_safe_synthesizer-b5-tiny` | TinyLlama 1.1B | 19 | 26 (found) | 928 s | 0.43 → 0.27 | `off` | 2,128 | 2,033 (96 %) | 2,000 of 2,000 |
+| `nyc_taxi.trips` | `20261211T221413Z-trips-b5_nemo_safe_synthesizer-b5-tiny-5000` | TinyLlama 1.1B | 19 | 26 (found) | 928 s | 0.43 → 0.27 | `off` | 5,401 | 5,114 (95 %) | 5,000 of 5,000 |
+| `accidents_es.accidents` | `20261211T170852Z-people-b5_nemo_safe_synthesizer-b5-tiny` | TinyLlama 1.1B | 10 | 39 | 905 s | 0.87 → 0.46 | `off` | 348 | 173 (50 %) | 173 of 300 |
+| `accidents_es.people` | `20261211T170852Z-people-b5_nemo_safe_synthesizer-b5-tiny` | TinyLlama 1.1B | 8 | 83 | 911 s | 0.45 → 0.10 | `off` | 444 | 424 (95 %) | 415 of 415 |
+| `accidents_es.accidents` | `20261211T213825Z-people-b5_nemo_safe_synthesizer-b5-tiny-2` | TinyLlama 1.1B | 10 | 39 (found) | 905 s | 0.87 → 0.46 | `off` | 3,284 | 2,549 (78 %) | 2,500 of 2,500 |
+| `accidents_es.people` | `20261211T213825Z-people-b5_nemo_safe_synthesizer-b5-tiny-2` | TinyLlama 1.1B | 9 | 70 | 909 s | 0.42 → 0.08 | `off` | 6,194 | 6,032 (97 %) | 5,927 of 5,927 |
+| `housing_es.certificates` | `20261211T192041Z-certificates-b5_nemo_safe_synthesizer-b5-smol` | SmolLM3 3B | 67 | 16 | 953 s | 0.89 → 0.63 | `off` | 1,873 | 0 (0 %) | 0 of 150 |
+| `thelook_ecommerce.users` | `20261212T010029Z-order_items-b5_nemo_safe_synthesizer-b5-tiny-2` | TinyLlama 1.1B | 14 | 33 (found) | 926 s | 1.03 → 0.79 | `off` | 229 | 201 (88 %) | 200 of 200 |
+| `thelook_ecommerce.orders` | `20261212T010029Z-order_items-b5_nemo_safe_synthesizer-b5-tiny-2` | TinyLlama 1.1B | 7 | 66 (found) | 913 s | 0.46 → 0.28 | `off` | 268 | 266 (99 %) | 265 of 265 |
+| `thelook_ecommerce.products` | `20261212T010029Z-order_items-b5_nemo_safe_synthesizer-b5-tiny-2` | TinyLlama 1.1B | 7 | 61 (found) | 910 s | 1.97 → 1.56 | `off` | 5,572 | 3,307 (59 %) | 3,203 of 3,203 |
+| `thelook_ecommerce.order_items` | `20261212T010029Z-order_items-b5_nemo_safe_synthesizer-b5-tiny-2` | TinyLlama 1.1B | 7 | 51 (found) | 905 s | 0.65 → 0.46 | `off` | 519 | 492 (95 %) | 380 of 380 |
+| `housing_es.certificates` | `20261212T003503Z-certificates-b5_nemo_safe_synthesizer-b5-smol-2` | SmolLM3 3B | 67 | 16 (found) | 953 s | 0.89 → 0.63 | `off` | 250 | 0 (0 %) | 0 of 40 |
+| `mortgages.applications` | `20261212T004709Z-applications-b5_nemo_safe_synthesizer-b5-smol-2` | SmolLM3 3B | 94 | 13 (found) | 950 s | 0.61 → 0.44 | `off` | 300 | 1 (0 %) | 1 of 40 |
+| `housing_es.certificates` | `20261211T232352Z-certificates-b5_nemo_safe_synthesizer-b5-smol-guided` | SmolLM3 3B | 67 | 16 (found) | 953 s | 0.89 → 0.63 | `schema` | 600 | 4 (1 %) | 4 of 150 |
+| `housing_es.certificates` | `20261211T235833Z-certificates-b5_nemo_safe_synthesizer-b5-smol-guided` | SmolLM3 3B | 67 | 16 (found) | 953 s | 0.89 → 0.63 | `schema` | 153 | 151 (99 %) | 150 of 150 |
+| `mortgages.applications` | `20261212T000609Z-applications-b5_nemo_safe_synthesizer-b5-smol-guided` | SmolLM3 3B | 94 | 13 | 950 s | 0.61 → 0.44 | `schema` | 265 | 153 (58 %) | 150 of 150 |
+| `mortgages.applications` | `20261211T183016Z-applications-b5_nemo_safe_synthesizer-b5-smol` | SmolLM3 3B | 92 | 13 | 916 s | 0.63 → 0.45 | `off` | 2,405 | 1 (0 %) | 1 of 150 |
 <!-- launches:end -->
 
-What is refused, by reason (`nemo_sampled`):
+The first launches read a line as one record, so their counts are of lines; the launches after §7's fix count every record and every stretch that is not one. What is refused, by reason (`nemo_sampled`):
 
 <!-- refusals:begin -->
 | table | launch | lines refused | most frequent reasons |
@@ -73,12 +82,22 @@ What is refused, by reason (`nemo_sampled`):
 | `accidents_es.accidents` | `20261211T213825Z-people-b5_nemo_safe_synthesizer-b5-tiny-2` | 735 | `range:coordenada_x_utm` 322, `truncated` 166, `domain:tipo_accidente` 49, `missing_column` 42, `range:coordenada_y_utm` 41, others 115 |
 | `accidents_es.people` | `20261211T213825Z-people-b5_nemo_safe_synthesizer-b5-tiny-2` | 162 | `domain:tipo_vehiculo` 67, `domain:tipo_persona` 29, `domain:lesividad` 19, `domain:rango_edad` 13, `domain:cod_lesividad` 11, others 23 |
 | `housing_es.certificates` | `20261211T192041Z-certificates-b5_nemo_safe_synthesizer-b5-smol` | 1,873 | `invalid_json` 1,131, `domain:comarca` 208, `domain:zona_climatica` 102, `unknown_column` 77, `domain:nom_provincia` 65, others 290 |
+| `thelook_ecommerce.users` | `20261212T010029Z-order_items-b5_nemo_safe_synthesizer-b5-tiny-2` | 28 | `type:postal_code` 9, `range:age` 7, `invalid_json` 6, `domain:country` 4, `range:latitude` 1, others 1 |
+| `thelook_ecommerce.orders` | `20261212T010029Z-order_items-b5_nemo_safe_synthesizer-b5-tiny-2` | 2 | `record_model` 2 |
+| `thelook_ecommerce.products` | `20261212T010029Z-order_items-b5_nemo_safe_synthesizer-b5-tiny-2` | 2,265 | `invalid_json` 1,163, `unknown_column` 707, `missing_column` 189, `duplicate_column` 86, `truncated` 56, others 64 |
+| `thelook_ecommerce.order_items` | `20261212T010029Z-order_items-b5_nemo_safe_synthesizer-b5-tiny-2` | 27 | `truncated` 10, `range:inventory_item_id` 7, `invalid_json` 4, `domain:status` 2, `record_model` 2, others 2 |
+| `housing_es.certificates` | `20261212T003503Z-certificates-b5_nemo_safe_synthesizer-b5-smol-2` | 250 | `domain:comarca` 63, `invalid_json` 58, `domain:zona_climatica` 27, `unknown_column` 22, `domain:codi_provincia` 22, others 58 |
+| `mortgages.applications` | `20261212T004709Z-applications-b5_nemo_safe_synthesizer-b5-smol-2` | 299 | `invalid_json` 158, `domain:derived_msa_md` 30, `missing_column` 29, `unknown_column` 29, `truncated` 22, others 31 |
+| `housing_es.certificates` | `20261211T232352Z-certificates-b5_nemo_safe_synthesizer-b5-smol-guided` | 596 | `range:valor_aillaments_cte` 478, `range:valor_finestres_cte` 84, `range:valor_aillaments` 16, `range:any_construccio` 7, `range:metres_cadastre` 4, others 7 |
+| `housing_es.certificates` | `20261211T235833Z-certificates-b5_nemo_safe_synthesizer-b5-smol-guided` | 2 | `record_model` 2 |
+| `mortgages.applications` | `20261212T000609Z-applications-b5_nemo_safe_synthesizer-b5-smol-guided` | 112 | `range:loan_amount` 46, `range:total_loan_costs` 35, `range:discount_points` 12, `truncated` 11, `range:property_value` 3, others 5 |
 | `mortgages.applications` | `20261211T183016Z-applications-b5_nemo_safe_synthesizer-b5-smol` | 2,404 | `invalid_json` 1,879, `missing_column` 168, `domain:derived_msa_md` 104, `truncated` 79, `unknown_column` 64, others 110 |
 <!-- refusals:end -->
 
-- **The narrow tables.** `people`, `transactions` and `trips` have nineteen lines accepted in twenty and land every row asked. The reasons name what is left: a handful of lines that are not the table's JSON, and values outside what the reference sample holds (`range:<column>`, `domain:<column>`), which the engine refuses by design, as `b2_library` never writes one.
+- **The narrow tables.** Eight tables of 7 to 19 columns land every row asked, most with nineteen records accepted in twenty. The reasons name what is left: a few stretches that are not the table's JSON, and values outside what the reference sample holds (`range:<column>`, `domain:<column>`), which the engine refuses by design, as `b2_library` never writes one.
+- **`products`: the one that works hardest.** Its column of product names is free text the model writes, its loss was still falling when the clock stopped the fit, and four records in ten are refused, most for not being the table's JSON or for naming other columns. Refused records are drawn again, so its 3,203 rows land all the same, at 1.7 records written a row.
 - **`accidents`.** Its records are twice as long as `people`'s, so the same fifteen minutes were half as many steps: three lines in four are accepted, and most of what is refused is a coordinate outside the sample's range or the cut end of a completion. Its first launch landed 173 rows of 300, for a reason that was the engine's and not the model's (§7).
-- **The wide tables.** Nothing lands unguided. What their adapters write, and what holding them to the record's schema does, is §5.
+- **The wide tables.** Nothing lands unguided; held to the record's schema (`record guide: schema` in the table), every row asked lands, on the same adapters. What they write either way, and what the guided rows are worth, is §5.
 
 ## 2. The one table measured against the other engines
 
@@ -102,7 +121,7 @@ How to read the row for b5, and what it does not say:
 - **The model invents merchants.** It writes more distinct `merchant_id` values than the source holds, so the rule that a merchant has one category breaks in most rows. Identifier-like columns are what a row model has least reason to get right, and they are candidates for `b2_library`'s side of the row.
 - **No copy was found.** No landed row equals a source row, and landed rows are as close to held-out source rows as to the rows the adapter was fitted on. That is one table and one adapter trained briefly: the copy readings matter more as fits get longer.
 
-### Two more tables at the other engines' size
+### More tables beside the other engines' stored sweeps
 
 <!-- beside:begin -->
 | table | asked | engine | runs | detection AUC | pMSE ratio | pair trend | source rows with a neighbour | synthetic rows near the source | NULL-pattern distance to the source | most broken rule | rows next to a source row | closer to the sample than to held-out rows |
@@ -114,22 +133,34 @@ How to read the row for b5, and what it does not say:
 | `nyc_taxi.trips` | 5,000 rows | `b1_rag` | 5 | 0.907 | 1.1 | 0.910 | 80.8 % | 52.3 % | 0.3 % | 1.3 % | 0.0 % | 0.507 |
 | `nyc_taxi.trips` | 5,000 rows | `b2_library` | 5 | 1.000 | 65.5 | 0.828 | 3.3 % | 1.7 % | 0.1 % | 41.2 % | 0.0 % | 0.495 |
 | `nyc_taxi.trips` | 5,000 rows | `b5_nemo_safe_synthesizer` | 1 | 0.960 | 30.8 | 0.811 | 50.6 % | 28.5 % | 2.3 % | 0.4 % | 0.0 % | 0.496 |
+| `housing_es.certificates` | 5,000 rows | `b1_rag` | 3 | 0.998 | 16.8 | 0.887 | 5.3 % | 1.4 % | not read | 87.4 % | 0.0 % | 0.505 |
+| `housing_es.certificates` | 5,000 rows | `b2_library` | 5 | 0.999 | 32.4 | 0.890 | 9.7 % | 2.7 % | not read | 100.0 % | 0.0 % | 0.503 |
+| `housing_es.certificates` | 5,000 rows | `b3_diffusion` | 5 | 0.999 | 19.4 | 0.923 | 27.5 % | 10.1 % | not read | 100.0 % | 0.0 % | 0.509 |
+| `housing_es.certificates` | 150 rows, guided | `b5_nemo_safe_synthesizer` | 1 | 0.996 | 1.3 | 0.674 | 3.3 % | 1.7 % | not read | 98.7 % | 0.0 % | 0.537 |
+| `mortgages.applications` | 5,000 rows | `b2_library` | 5 | 0.996 | 24.8 | 0.917 | 4.8 % | 1.3 % | not read | 82.0 % | 0.0 % | 0.496 |
+| `mortgages.applications` | 5,000 rows | `b3_diffusion` | 5 | 0.992 | 20.2 | 0.920 | 44.4 % | 19.1 % | not read | 100.0 % | 0.0 % | 0.506 |
+| `mortgages.applications` | 150 rows, guided | `b5_nemo_safe_synthesizer` | 1 | 1.000 | 1.2 | 0.718 | 0.0 % | 0.0 % | not read | 100.0 % | 0.0 % | 0.533 |
 <!-- beside:end -->
 
 **Claim: the row model breaks the rules a source row obeys least of any engine that learns them from data, and where it stands on the table-wide readings follows how far fifteen minutes took its adapter.** On the taxi trips the most broken rule of six (a pickup before its drop-off, a fare no larger than the total, columns that are NULL together) is broken in four rows in a thousand, against one in a hundred for `b1_rag` and four in ten for `b2_library`. On the table-wide readings `b1_rag`'s coupled rows are closer to the source there than b5's, whose adapter took 26 optimizer steps; on `people`, 70 steps on short records, b5 sits between `b2_library` and `b3_diffusion`, with more of its rows near the source than either and a NULL pattern further from it: it writes NULL in two columns about half as often as the source does.
 
-Each b5 row above is one run. The other engines' spread between seeds is in the third decimal on these readings, so the differences in the first decimal are not noise; the ones in the second may be.
+The wide tables' rows are read in §5. Each b5 row above is one run. The other engines' spread between seeds is in the third decimal on these readings, so the differences in the first decimal are not noise; the ones in the second may be.
 
 ## 3. Keys, in a relational launch
 
 **Claim: no relational launch landed a duplicate key or a child without its parent, including the one whose parent table came out short.** Keys are `b2_library`'s and the shared helpers', not the model's ([ADR 0054](../adr/0054-b5-nemo-safe-synthesizer.md) D6): a child's rows are generated from the keys its parent landed. Counted on the landed rows of each run's fixture:
 
 <!-- keys:begin -->
-| edge | parents landed | children landed | rows sharing a primary key | children without their parent | children a parent | in the source |
+| edge | parents landed | children landed | rows sharing a primary key | children without their parent | children a parent that has one | in the source |
 |---|---:|---:|---:|---:|---:|---:|
 | cards → transactions | 12 | 4,655 | 0 | 0 | 387.90 | 438.20 |
 | accidents → people | 173 | 412 | 0 | 0 | 2.38 | 2.35 |
 | accidents → people | 2,500 | 5,894 | 0 | 0 | 2.36 | 2.35 |
+| distribution_centers → products | 10 | 3,203 | 0 | 0 | 320.30 | 341.00 |
+| users → orders | 200 | 265 | 0 | 0 | 1.64 | 1.57 |
+| orders → order_items | 265 | 380 | 0 | 0 | 1.43 | 1.43 |
+| users → order_items | 200 | 380 | 0 | 0 | 2.35 | not measured |
+| products → order_items | 3,203 | 380 | 0 | 0 | 1.06 | not measured |
 <!-- keys:end -->
 
 The fan-out follows the source's, since the same code draws it for every engine.
@@ -148,7 +179,9 @@ The steps, not the minutes, are what carries over to another machine: `nemo_fit_
 
 ## 5. The wide tables
 
-**Claim: a wide table's adapter, after fifteen minutes of fit on this machine, has learnt the record's form and not its categories; held to the record's schema, the same adapter writes rows the engine accepts.** A scratch probe asked the server for sixteen completions of each wide adapter, as the engine does, and counted structure only:
+**Claim: a wide table's adapter, after fifteen minutes of fit on this machine, has learnt the record's form and not its values; held to the record's schema, the same adapter lands every row asked, and the rows it lands are only as good as those few steps.**
+
+What the adapters write, unguided. A scratch probe asked the server for sixteen completions of each, as the engine does, and counted structure only:
 
 <!-- probes:begin -->
 | table | columns | optimizer steps | `nemo.record_guide` | requests | seconds | records with every column | of those, every category one its column has | categories one their column has |
@@ -158,12 +191,13 @@ The steps, not the minutes, are what carries over to another machine: `nemo_fit_
 | `mortgages.applications` | 92 | 13 | `off` | 16 | 174 | 8 | 0 | 237 of 439 (54 %) |
 <!-- probes:end -->
 
-- **The form is there.** Unguided, most lines are a JSON object with every one of the table's columns: what the spike saw (§8).
-- **The values are not.** In a complete record, about one low-cardinality value in two is not a category of its column: a five-digit code that is no code of the table, a label that is nearly one. A record of 67 columns has dozens of chances to hold one, and the engine refuses it at the first. That is what §1's `domain:<column>` counts are, and why no row landed.
-- **Held to a schema, they are.** The probe's guided row gave the server the schema NeMo itself derives for the table: for a column with few values, only those values. Nearly every request then returns a record whose categories are the column's, and in less time, since a completion is one record and not two with what the model writes after them. `nemo.record_guide: schema` ([ADR 0054](../adr/0054-b5-nemo-safe-synthesizer.md) D13) is that, with a schema the engine builds from its own checks.
-- **One completion in sixteen wanders.** On `applications`, one unguided completion wrote a record one key a line for 277 lines, which is most of that launch's `invalid_json` count. A guide rules that out too.
+- **The form is there.** Most lines are a JSON object with every one of the table's columns: what the spike saw (§8).
+- **The values are not.** In a complete record, about one low-cardinality value in two is not a value of its column: a five-digit code that is no code of the table, a label that is nearly one. A record of 67 columns has dozens of chances to hold one, and the engine refuses it at the first. That is what §1's `domain:<column>` counts are, and why no row landed.
+- **One completion in sixteen wanders.** On `applications`, one unguided completion wrote a record one key a line for 277 lines.
 
-What the guide does not do is choose well among the categories: that is the adapter's, and sixteen steps taught it little. Whether a guided wide row is a good row is the evaluator's reading on a guided launch, which this document does not have yet.
+With `nemo.record_guide: schema` ([ADR 0054](../adr/0054-b5-nemo-safe-synthesizer.md) D13) the server holds each completion to one record of the table's schema, built from the engine's own checks: every column once, a category of the sample, a number inside the sample's range. The guided launches are in §1's table: both tables land the 150 rows asked. On `certificates` nearly every record is accepted. On `applications` four in ten are still refused, nearly all for a decimal (a NUMERIC column) outside the sample's range: a decimal travels as text, to keep its digits, and a schema cannot bound a number written as text.
+
+What a guided row is worth, beside the other engines' stored sweeps on the same tables (the last rows of §2's table): a classifier tells b5's guided rows from the source as surely as it tells theirs, and the rules a source row obeys (a county's code and its name, a municipality and its county) are broken in nearly every one. The guide makes each value a possible one; which values belong together is what the fit teaches, and a dozen steps taught little. Every engine here is far from a wide table's source; b5's distance is the one a longer fit is expected to close, and that has not been run.
 
 ## 6. What a launch costs
 
@@ -184,6 +218,7 @@ A relational launch pays one capped fit a table before its first row, one after 
 |---|---|---|---|
 | `nyc_taxi.trips` | an integer the model writes as 3.0 is 3 | 2 % of lines accepted, 77 of 1,024 rows landed | 96 % of lines accepted, 2,000 of 2,000 rows landed |
 | `accidents_es.accidents` | records on one line are each a record | 50 % of lines accepted, 173 of 300 rows landed | 78 % of lines accepted, 2,500 of 2,500 rows landed |
+| `housing_es.certificates` | the guide holds a number inside its range | 1 % of lines accepted, 4 of 150 rows landed | 99 % of lines accepted, 150 of 150 rows landed |
 | `accidents_es.people` | a column of one value and NULLs is the model's | NULL-pattern distance 99.7 %, detection AUC 1.00 | 20.4 %, 0.74 |
 <!-- fixes:end -->
 
@@ -227,8 +262,7 @@ The question the plan put first was whether NeMo's recipe writes valid rows on a
 ## 10. What this does not say
 
 - **Anything about a GPU.** Steps a minute, memory, the valid share an hour of fit reaches on an L4 or an A100: none is measured. The image has not been built, and the image's vLLM has not met a NeMo adapter (its source says it reads one: ADR 0054, Acceptance).
-- **That a wide table cannot land.** It did not land unguided inside fifteen minutes of fit on Metal; §5 says what that fit is short of, and what a guide does about it.
-- **What a guided wide row is worth.** §5 counts structure on sixteen requests; no guided launch has been scored yet.
+- **What a wide table's rows are after a real fit.** Fifteen minutes on Metal is a dozen optimizer steps on a wide table: enough to land rows with the guide, not enough for rows that resemble the source (§5). The fit NeMo's recipe gives on its own hardware has not been run.
 - **Free text.** `nemo.text_columns` has two settings ([ADR 0054](../adr/0054-b5-nemo-safe-synthesizer.md) D11) and neither has been compared on a table with model-written text.
 - **Seed spread for b5.** One run a table so far.
 

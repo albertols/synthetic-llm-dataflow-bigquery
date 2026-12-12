@@ -27,7 +27,8 @@ Writes, under docs/designs/assets/, one figure per claim:
       keep zip, city and state together.
   b5-nemo-tables.png
       With every fit capped at fifteen minutes on this machine, the narrow
-      tables land and the wide ones do not: the campaign's tables by width.
+      tables land and the wide ones land only when each completion is held
+      to the record's schema: the campaign's tables by width.
   b5-nemo-fit-length.png
       On one narrow table, the share of the lines the engine accepts
       against the length of the fit.
@@ -133,6 +134,8 @@ class Launch(NamedTuple):
   generate_s: float | None
   # The launch found the adapter `fit` describes; it did not train it.
   found: bool = False
+  # nemo.record_guide of the launch.
+  guide: str = "off"
 
 
 # What a refusal reason is, for the figure: the record is not a JSON object
@@ -592,6 +595,225 @@ LAUNCHES: dict[str, Launch] = {
             },
             launch_s=2778.4,
             generate_s=None),
+    # thelook's star (2026-12-12): users, a ten-row table of distribution
+    # centers (too few rows for a model: b2_library writes it), products,
+    # orders and order_items, one relational launch of 200 users on the
+    # final engine. Its four adapters were fitted by the first pass's launch
+    # of the same model (4,475 s, four fits of fifteen minutes) and found.
+    "thelook_users":
+        Launch(
+            run="20261212T010029Z-order_items-b5_nemo_safe_synthesizer-b5-tiny-2",
+            table="thelook_ecommerce.users",
+            base="TinyLlama 1.1B",
+            columns=14,
+            fit=Fit(33, 926.0, 1.0254, 0.7917, "seconds", 10),
+            requested=200,
+            drawn=229,
+            valid=201,
+            short=0,
+            reasons={
+                "type:postal_code": 9,
+                "range:age": 7,
+                "invalid_json": 6,
+                "domain:country": 4,
+                "range:latitude": 1,
+                "record_model": 1,
+            },
+            launch_s=692.5,
+            generate_s=None,
+            found=True),
+    "thelook_orders":
+        Launch(
+            run="20261212T010029Z-order_items-b5_nemo_safe_synthesizer-b5-tiny-2",
+            table="thelook_ecommerce.orders",
+            base="TinyLlama 1.1B",
+            columns=7,
+            fit=Fit(66, 913.0, 0.4575, 0.2827, "seconds", 10),
+            requested=265,
+            drawn=268,
+            valid=266,
+            short=0,
+            reasons={
+                "record_model": 2,
+            },
+            launch_s=692.5,
+            generate_s=None,
+            found=True),
+    "thelook_products":
+        Launch(
+            run="20261212T010029Z-order_items-b5_nemo_safe_synthesizer-b5-tiny-2",
+            table="thelook_ecommerce.products",
+            base="TinyLlama 1.1B",
+            columns=7,
+            fit=Fit(61, 909.6, 1.9696, 1.5597, "seconds", 10),
+            requested=3203,
+            drawn=5572,
+            valid=3307,
+            short=0,
+            reasons={
+                "invalid_json": 1163,
+                "unknown_column": 707,
+                "missing_column": 189,
+                "duplicate_column": 86,
+                "truncated": 56,
+                "domain:category": 50,
+                "type:cost": 8,
+                "domain:department": 5,
+                "range:cost": 1,
+            },
+            launch_s=692.5,
+            generate_s=443.0,
+            found=True),
+    "thelook_order_items":
+        Launch(
+            run="20261212T010029Z-order_items-b5_nemo_safe_synthesizer-b5-tiny-2",
+            table="thelook_ecommerce.order_items",
+            base="TinyLlama 1.1B",
+            columns=7,
+            fit=Fit(51, 904.7, 0.6514, 0.4571, "seconds", 10),
+            requested=380,
+            drawn=519,
+            valid=492,
+            short=0,
+            reasons={
+                "truncated": 10,
+                "range:inventory_item_id": 7,
+                "invalid_json": 4,
+                "domain:status": 2,
+                "record_model": 2,
+                "range:sale_price": 2,
+            },
+            launch_s=692.5,
+            generate_s=None,
+            found=True),
+    # The wide tables unguided again, on the final reader (2026-12-12), a few
+    # rows each: `certificates` on the first pass's adapter, `applications`
+    # on the 94-column adapter the guided launch below fitted.
+    "certificates_again":
+        Launch(
+            run="20261212T003503Z-certificates-b5_nemo_safe_synthesizer-b5-smol-2",
+            table="housing_es.certificates",
+            base="SmolLM3 3B",
+            columns=67,
+            fit=Fit(16, 953.2, 0.8902, 0.6349, "seconds", 2),
+            requested=40,
+            drawn=250,
+            valid=0,
+            short=40,
+            reasons={
+                "domain:comarca": 63,
+                "invalid_json": 58,
+                "domain:zona_climatica": 27,
+                "unknown_column": 22,
+                "domain:codi_provincia": 22,
+                "truncated": 17,
+                "domain:us_edifici": 15,
+                "domain:nom_provincia": 14,
+                "domain:eina_de_certificacio": 5,
+                "domain:codi_comarca": 4,
+                "missing_column": 2,
+                "domain:motiu_de_la_certificacio": 1,
+            },
+            launch_s=640.1,
+            generate_s=None,
+            found=True),
+    "applications_again":
+        Launch(
+            run="20261212T004709Z-applications-b5_nemo_safe_synthesizer-b5-smol-2",
+            table="mortgages.applications",
+            base="SmolLM3 3B",
+            columns=94,
+            fit=Fit(13, 949.6, 0.6104, 0.4421, "seconds", 2),
+            requested=40,
+            drawn=300,
+            valid=1,
+            short=39,
+            reasons={
+                "invalid_json": 158,
+                "domain:derived_msa_md": 30,
+                "missing_column": 29,
+                "unknown_column": 29,
+                "truncated": 22,
+                "range:application_id": 16,
+                "duplicate_column": 4,
+                "type:lei": 4,
+                "type:application_id": 4,
+                "type:derived_msa_md": 2,
+                "domain:county_code": 1,
+            },
+            launch_s=709.5,
+            generate_s=None,
+            found=True),
+    # The wide tables with each completion held to the record's schema
+    # (nemo.record_guide: schema), 2026-12-12. `certificates` on the adapter
+    # of the first pass, found. `applications` fitted again: with a column
+    # of one value and NULLs now the model's, its plan has 94 columns.
+    # `certificates_guided_first` is the first guided launch, whose schema
+    # held the categories and not the numbers' ranges.
+    "certificates_guided_first":
+        Launch(
+            run="20261211T232352Z-certificates-b5_nemo_safe_synthesizer-b5-smol-guided",
+            table="housing_es.certificates",
+            base="SmolLM3 3B",
+            columns=67,
+            fit=Fit(16, 953.2, 0.8902, 0.6349, "seconds", 2),
+            requested=150,
+            drawn=600,
+            valid=4,
+            short=146,
+            reasons={
+                "range:valor_aillaments_cte": 478,
+                "range:valor_finestres_cte": 84,
+                "range:valor_aillaments": 16,
+                "range:any_construccio": 7,
+                "range:metres_cadastre": 4,
+                "range:utm_y": 3,
+                "truncated": 3,
+                "range:utm_x": 1,
+            },
+            launch_s=1268.8,
+            generate_s=None,
+            found=True,
+            guide="schema"),
+    "certificates_guided":
+        Launch(
+            run="20261211T235833Z-certificates-b5_nemo_safe_synthesizer-b5-smol-guided",
+            table="housing_es.certificates",
+            base="SmolLM3 3B",
+            columns=67,
+            fit=Fit(16, 953.2, 0.8902, 0.6349, "seconds", 2),
+            requested=150,
+            drawn=153,
+            valid=151,
+            short=0,
+            reasons={"record_model": 2},
+            launch_s=365.5,
+            generate_s=None,
+            found=True,
+            guide="schema"),
+    "applications_guided":
+        Launch(
+            run="20261212T000609Z-applications-b5_nemo_safe_synthesizer-b5-smol-guided",
+            table="mortgages.applications",
+            base="SmolLM3 3B",
+            columns=94,
+            fit=Fit(13, 949.6, 0.6104, 0.4421, "seconds", 2),
+            requested=150,
+            drawn=265,
+            valid=153,
+            short=0,
+            reasons={
+                "range:loan_amount": 46,
+                "range:total_loan_costs": 35,
+                "range:discount_points": 12,
+                "truncated": 11,
+                "range:property_value": 3,
+                "range:total_points_and_fees": 3,
+                "range:lender_credits": 2,
+            },
+            launch_s=1641.9,
+            generate_s=None,
+            guide="schema"),
     "applications":
         Launch(
             run="20261211T183016Z-applications-b5_nemo_safe_synthesizer-b5-smol",
@@ -633,7 +855,9 @@ class Keys(NamedTuple):
   duplicate_keys: int  # child rows sharing a primary key
   orphans: int  # child rows whose parent did not land
   per_parent: float  # children a parent, landed
-  per_parent_source: float  # the same in the source (`fk_fanout_measured`)
+  # The same in the source (`fk_fanout_measured`); None where the launch
+  # did not measure that edge (its fan-out comes from another edge).
+  per_parent_source: float | None
 
 
 KEYS: tuple[Keys, ...] = (
@@ -643,6 +867,18 @@ KEYS: tuple[Keys, ...] = (
     Keys("people", "accidents → people", 173, 412, 0, 0, 2.38, 2.35),
     # The same model again at 2,500 accidents, after the fixes.
     Keys("people_again", "accidents → people", 2500, 5894, 0, 0, 2.36, 2.35),
+    # thelook's star: five edges, a child of three parents among them.
+    # "children a parent" counts the parents that have a child; the
+    # source's is `fk_fanout_measured`'s mean where the launch measured it.
+    Keys("thelook_products", "distribution_centers → products", 10, 3203, 0, 0,
+         320.30, 341.00),
+    Keys("thelook_orders", "users → orders", 200, 265, 0, 0, 1.64, 1.57),
+    Keys("thelook_order_items", "orders → order_items", 265, 380, 0, 0, 1.43,
+         1.43),
+    Keys("thelook_order_items", "users → order_items", 200, 380, 0, 0, 2.35,
+         None),
+    Keys("thelook_order_items", "products → order_items", 3203, 380, 0, 0, 1.06,
+         None),
 )
 
 
@@ -692,6 +928,8 @@ FIXES: tuple[Fix, ...] = (
     Fix("an integer the model\nwrites as 3.0 is 3", "trips_before", "trips"),
     Fix("records on one line\nare each a record", "accidents",
         "accidents_again"),
+    Fix("the guide holds a number\ninside its range",
+        "certificates_guided_first", "certificates_guided"),
 )
 
 # The third defect is not about what is accepted: a column NULL in nearly
@@ -718,8 +956,9 @@ class Beside(NamedTuple):
   coverage: float  # row.coverage: source rows with a synthetic neighbour
   density: float  # row.density: synthetic rows near the source
   # row.null_pattern_tvd: the total variation distance between the NULL
-  # patterns of landed and source rows; 0 is the source.
-  null_pattern: float
+  # patterns of landed and source rows; 0 is the source. None: not read
+  # on that table.
+  null_pattern: float | None
   worst_rule: float  # the most broken of the rules the source obeys
   near_match: float  # row.near_match_rate
   dcr: float  # row.dcr_train_holdout_share; 0.5 is no leak
@@ -743,6 +982,27 @@ BESIDE: tuple[Beside, ...] = (
            1.000, 65.5, 0.828, 0.033, 0.017, 0.001, 0.412, 0.000, 0.495),
     Beside("nyc_taxi.trips", "5,000 rows", "b5", "trips_again", 1, 0.960, 30.8,
            0.811, 0.506, 0.285, 0.023, 0.004, 0.000, 0.496),
+    # The wide tables. The other engines at 5,000 rows; b5 at 150 rows,
+    # guided, on an adapter of a dozen optimizer steps. The pMSE ratio and
+    # the two neighbour readings move with the number of rows landed, so
+    # across these sizes only the classifier, the pair trend and the rules
+    # read alike.
+    Beside("housing_es.certificates", "5,000 rows", "b1", "b39-codes-qwen", 3,
+           0.998, 16.8, 0.887, 0.053, 0.014, None, 0.874, 0.000, 0.505),
+    Beside("housing_es.certificates", "5,000 rows", "b2", "b2v2-copula", 5,
+           0.999, 32.4, 0.890, 0.097, 0.027, None, 1.000, 0.000, 0.503),
+    Beside("housing_es.certificates", "5,000 rows", "b3", "b3-fixed", 5, 0.999,
+           19.4, 0.923, 0.275, 0.101, None, 1.000, 0.000, 0.509),
+    Beside("housing_es.certificates", "150 rows, guided", "b5",
+           "certificates_guided", 1, 0.996, 1.3, 0.674, 0.033, 0.017, None,
+           0.987, 0.000, 0.537),
+    Beside("mortgages.applications", "5,000 rows", "b2", "b2v2-copula", 5,
+           0.996, 24.8, 0.917, 0.048, 0.013, None, 0.820, 0.000, 0.496),
+    Beside("mortgages.applications", "5,000 rows", "b3", "b3-fixed", 5, 0.992,
+           20.2, 0.920, 0.444, 0.191, None, 1.000, 0.000, 0.506),
+    Beside("mortgages.applications", "150 rows, guided", "b5",
+           "applications_guided", 1, 1.000, 1.2, 0.718, 0.000, 0.000, None,
+           1.000, 0.000, 0.533),
 )
 
 
@@ -940,15 +1200,17 @@ def _groups(launch: Launch) -> list[tuple[str, int]]:
 # The campaign's tables, each fitted for fifteen minutes on this machine:
 # the launch of each on the engine as it is after the campaign's fixes,
 # where there is one.
-CAMPAIGN = ("people_again", "payments", "accidents_again", "trips_again",
-            "certificates", "applications")
+CAMPAIGN = ("thelook_orders", "thelook_order_items", "thelook_products",
+            "thelook_users", "people_again", "payments", "accidents_again",
+            "trips_again", "certificates_again", "certificates_guided",
+            "applications_again", "applications_guided")
 
 
 def fig_tables():
   """Per campaign table, by width: what the engine accepted of what the
     model wrote, and the rows that landed of those asked."""
   shown = sorted((k for k in CAMPAIGN if k in LAUNCHES),
-                 key=lambda k: LAUNCHES[k].columns)
+                 key=lambda k: (LAUNCHES[k].columns, LAUNCHES[k].guide))
   fig, ax = plt.subplots(figsize=(12.4, 0.62 * len(shown) + 1.9))
   _style(ax)
   tones = [ENGINES["b5"][1], "#5b6672", "#8a96a3", REFUSED_GREY]
@@ -977,10 +1239,11 @@ def fig_tables():
       left += share
     fit = launch.fit
     assert fit is not None
+    guided = " · guided" if launch.guide == "schema" else ""
     ax.text(
         -0.012,
-        row, f"{launch.table}\n{launch.columns} columns · {fit.steps} steps · "
-        f"{launch.base}",
+        row, f"{launch.table}{guided}\n{launch.columns} columns · "
+        f"{fit.steps} steps · {launch.base}",
         ha="right",
         va="center",
         color=INK,
@@ -998,10 +1261,10 @@ def fig_tables():
   ax.set_ylim(len(shown) - 0.5, -0.5)
   ax.set_yticks([])
   ax.set_xticks([0, 0.25, 0.5, 0.75, 1], ["0", "25%", "50%", "75%", "100%"])
-  ax.set_xlabel("share of the lines the model wrote", color=MUTED, fontsize=9.5)
+  ax.set_xlabel("share of what the completions held", color=MUTED, fontsize=9.5)
   _suptitle(
-      fig, "Fifteen minutes of fit on this machine land the narrow tables "
-      "and none of the wide ones",
+      fig, "Fifteen minutes of fit land the narrow tables; the wide ones land "
+      "only held to the record's schema",
       "one launch a table, nemo.fit_seconds_cap 900, on Metal · tables by "
       "the number of columns the model writes · a refused record is drawn "
       "again within four draws a row, never repaired")
@@ -1114,7 +1377,7 @@ def fig_fixes():
                   color=INK,
                   fontsize=8.5)
   left.set_xticks([0, 0.5, 1], ["0", "50%", "100%"])
-  left.set_xlabel("share of the lines the model wrote", color=MUTED, fontsize=9)
+  left.set_xlabel("share of what the completions held", color=MUTED, fontsize=9)
 
   _style(right)
   values = (NULL_PATTERN_BEFORE, NULL_PATTERN_AFTER)
@@ -1233,8 +1496,9 @@ def fig_launch():
 def launches_table() -> str:
   lines = [
       "| table | launch | base model | columns the model writes | optimizer "
-      "steps | fit | loss | lines written | accepted | rows landed of asked |",
-      "|---|---|---|---:|---:|---:|---|---:|---:|---:|",
+      "steps | fit | loss | record guide | lines written | accepted | rows "
+      "landed of asked |",
+      "|---|---|---|---:|---:|---:|---|---|---:|---:|---:|",
   ]
   for launch in LAUNCHES.values():
     fit = launch.fit
@@ -1247,7 +1511,8 @@ def launches_table() -> str:
     landed = launch.requested - launch.short
     lines.append(
         f"| `{launch.table}` | `{launch.run}` | {launch.base} | "
-        f"{launch.columns} | {steps} | {seconds} | {loss} | {launch.drawn:,} | "
+        f"{launch.columns} | {steps} | {seconds} | {loss} | `{launch.guide}` | "
+        f"{launch.drawn:,} | "
         f"{launch.valid:,} ({accepted:.0f} %) | {landed:,} of "
         f"{launch.requested:,} |")
   return "\n".join(lines)
@@ -1256,15 +1521,17 @@ def launches_table() -> str:
 def keys_table() -> str:
   lines = [
       "| edge | parents landed | children landed | rows sharing a primary "
-      "key | children without their parent | children a parent | in the "
-      "source |",
+      "key | children without their parent | children a parent that has "
+      "one | in the source |",
       "|---|---:|---:|---:|---:|---:|---:|",
   ]
   for keys in KEYS:
+    source = ("not measured" if keys.per_parent_source is None else
+              f"{keys.per_parent_source:,.2f}")
     lines.append(
         f"| {keys.edge} | {keys.parents:,} | {keys.children:,} | "
         f"{keys.duplicate_keys} | {keys.orphans} | {keys.per_parent:,.2f} | "
-        f"{keys.per_parent_source:,.2f} |")
+        f"{source} |")
   return "\n".join(lines)
 
 
@@ -1360,11 +1627,13 @@ def beside_table() -> str:
       "|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
   ]
   for row in BESIDE:
+    nulls = ("not read"
+             if row.null_pattern is None else f"{100 * row.null_pattern:.1f} %")
     lines.append(
         f"| `{row.table}` | {row.asked} | `{ENGINES[row.engine][0]}` | "
         f"{row.runs} | {row.auc:.3f} | {row.pmse:,.1f} | {row.trend:.3f} | "
         f"{100 * row.coverage:.1f} % | {100 * row.density:.1f} % | "
-        f"{100 * row.null_pattern:.1f} % | {100 * row.worst_rule:.1f} % | "
+        f"{nulls} | {100 * row.worst_rule:.1f} % | "
         f"{100 * row.near_match:.1f} % | {row.dcr:.3f} |")
   return "\n".join(lines)
 
