@@ -112,6 +112,27 @@ models:
     download_hint: |
       modelscope download --model Qwen/Qwen3-4B-Instruct-2507 --local_dir models/qwen3/4b-instruct-2507/v1
 
+  smollm3_3b:
+    # The base model of `b5_nemo_safe_synthesizer` (ADR 0054): NeMo Safe
+    # Synthesizer fine-tunes it with LoRA once per table and the same
+    # directory is served by vLLM with the adapters. It is NeMo's own default
+    # base, and its path names the family NeMo picks the prompt template by
+    # (`smollm3`): a base model staged under a path that names no family
+    # stops a b5 launch before a worker starts. Two bf16 shards, 6.2 GB.
+    # Pinned for staging at revision a07cc9a04f16550a088caea529712d1d335b0ac1
+    # with the shards' sha256 (public_cloud/deploy/gcp/cloudbuild/
+    # stage_nemo_model.yaml). Not used by b1_rag or b2_library.
+    description: SmolLM3 3B. Base model that b5_nemo_safe_synthesizer fine-tunes and serves.
+    gcs_uri: "gs://{bucket}/synthetic/models/smollm3/3b/v1/"
+    quantization: null            # bf16 checkpoint; fp16 on T4 (adapter kept in float32)
+    expected_vram_gb: 7           # serving; a fit needs more and grows with the example's length
+    min_compute_capability: "7.5"  # with vllm_dtype=float16
+    license: apache-2.0
+    source: huggingface           # a one-off setup download, never at runtime
+    hf_repo: HuggingFaceTB/SmolLM3-3B
+    download_hint: |
+      hf download HuggingFaceTB/SmolLM3-3B --revision a07cc9a04f16550a088caea529712d1d335b0ac1 --local-dir models/smollm3-3b/v1
+
 # Embedding models for B.1 RAG (M1 §7).
 embedders:
   bge_small_en_v1_5:

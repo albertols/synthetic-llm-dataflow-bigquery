@@ -33,7 +33,7 @@ Design: docs/DESIGN.md §2 Engines; §4 Relational generation; §5 Fidelity;
 §6 Throughput; §7 Validation and the dead-letter queue; §8 Configuration;
 §11 Evaluation (sdfb-evaluation)
 (ADR 0019, 0022, 0023, 0024, 0028, 0030, 0031, 0032, 0034, 0036, 0037, 0038,
-0039, 0043, 0044, 0045, 0046, 0051).
+0039, 0043, 0044, 0045, 0046, 0051, 0054).
 """
 
 # Heavy or optional dependencies are imported lazily, where they are used.
@@ -83,6 +83,7 @@ from sdfb_beam.dofns import (
     PanderaValidateBatchDoFn,
     ValidateRecordDoFn,
 )
+from sdfb_beam.dofns.adapters import FitAdapterDoFn
 from sdfb_beam.dofns.fk_integrity import EnforceFkIntegrityDoFn
 from sdfb_beam.dofns.pools import BuildFreeTextPoolsDoFn
 from sdfb_beam.io.digest import compute_reference_digest
@@ -247,6 +248,12 @@ class PipelineConfig:
       default_factory=lambda: DEFAULT_CONFIG)
   # A1 ruling R14 — the pool store key the launcher computed once.
   pool_store_key: str = ""
+  # ADR 0054 — `b5_nemo_safe_synthesizer`: where fitted adapters are kept
+  # (`sdfb_beam.nemo.store.AdapterStore`, a location and no client) and
+  # the key of this table's adapter as the launcher computed it. Threaded
+  # to `GenerationContext`; None and empty for every other engine.
+  adapter_store: Any = None
+  adapter_key: str = ""
   # ADR 0044 — this job's generation record as the launcher built it.
   # None writes exactly master's 21-column summary row (the launcher passes
   # None when validation_runs lacks the record columns).
@@ -314,7 +321,68 @@ def generation_context(config: PipelineConfig,
       candidate_keys=[dict(e) for e in config.candidate_keys],
       generator_config=config.generator_config,
       pool_store_key=config.pool_store_key,
+      adapter_store=config.adapter_store,
+      adapter_key=config.adapter_key,
   )
+
+
+@dataclass(frozen=True)
+class AdapterFit:
+  """One table's adapter fit as the launcher planned it (ADR 0054): what to
+    fit (``plan``, a `FitPlan` whose key the launch has already given the
+    model server and the engines), where adapters are kept (``store``) and
+    what fits one (``trainer``: NeMo Safe Synthesizer in a process of its
+    own, or the fake)."""
+
+  plan: Any
+  store: Any
+  trainer: Any
+
+
+def adapter_branch(p: beam.Pipeline,
+                   config: PipelineConfig,
+                   reference_rows: list[dict],
+                   fit: AdapterFit,
+                   label_prefix: str = ""):
+  """One table's fit branch (ADR 0054): one trigger element, one fit, one
+    row that says how it went.
+
+    The free-text pool branch's shape, for the same reason: fitted in an
+    engine's `setup()`, the adapter would be trained once per SDK process.
+    A root of its own, so no shuffle is added and nothing upstream has to
+    finish first; what waits on it is the generation, through a side input
+    (`build_pipeline`'s ``adapter_gate``)."""
+  return (p
+          | f"{label_prefix}AdapterTrigger" >> beam.Create([None])
+          | f"{label_prefix}FitAdapter" >> beam.ParDo(
+              FitAdapterDoFn(
+                  fit.plan,
+                  reference_rows,
+                  fit.store,
+                  fit.trainer,
+                  model_client=config.model_client,
+                  log_table_prefix=config.log_table_prefix,
+              )))
+
+
+def _await_adapters(p: beam.Pipeline, requests, config: PipelineConfig,
+                    reference_rows: list[dict], adapter_fit: AdapterFit | None,
+                    adapter_gate, label_prefix: str):
+  """``requests``, held back until the adapter fits have finished (ADR
+    0054); unchanged when the launch has none.
+
+    ``adapter_gate`` is a job's fit rows when `build_relational_pipeline`
+    built the branches; otherwise this table's own branch is built here
+    from ``adapter_fit``. Like the pool gate, the AsList side input is a
+    runner-level barrier: no Generate bundle is scheduled, and so no model
+    server started, until the fits it names have finished and published."""
+  if adapter_gate is None and adapter_fit is not None:
+    adapter_gate = adapter_branch(p, config, reference_rows, adapter_fit,
+                                  label_prefix)
+  if adapter_gate is None:
+    return requests
+  return requests | f"{label_prefix}AwaitAdapters" >> beam.Map(
+      lambda spec, _adapters: spec, _adapters=beam.pvalue.AsList(adapter_gate))
 
 
 def build_pipeline(
@@ -332,6 +400,8 @@ def build_pipeline(
     fk_side: Any = None,
     requests: Any = None,
     defer_shared_writes: bool = False,
+    adapter_fit: AdapterFit | None = None,
+    adapter_gate: Any = None,
 ) -> dict[str, Any]:
   """Wire the synthesis DAG onto an existing Beam Pipeline.
 
@@ -355,6 +425,14 @@ def build_pipeline(
     ``validation_run`` for `build_relational_pipeline` to write ONCE per
     destination (`_SharedWrites`; one load job per table per job, not one
     per generated table).
+
+    ``adapter_fit`` (ADR 0054, `b5_nemo_safe_synthesizer`) adds this table's
+    fit branch and makes its generation wait on it. ``adapter_gate`` is the
+    relational form: the PCollection of EVERY table's fit rows, built by
+    `build_relational_pipeline`, which this table's generation waits on in
+    place of a branch of its own. A fit takes the whole GPU and so does the
+    model server the first generation starts, so no table generates before
+    every table is fitted.
     """
   for label, cols in (
       ("identity_columns", config.identity_columns),
@@ -421,6 +499,9 @@ def build_pipeline(
             )))
     requests = requests | f"{label_prefix}AwaitFreeTextPools" >> beam.Map(
         lambda spec, _pools: spec, _pools=beam.pvalue.AsList(pool_rows))
+
+  requests = _await_adapters(p, requests, config, reference_rows, adapter_fit,
+                             adapter_gate, label_prefix)
 
   generated = (
       requests
@@ -695,6 +776,10 @@ class TableSpec:
   freetext_pools_store: Any = None
   source_value_store: Any = None
   parent_edges: tuple[FkEdgeSpec, ...] = ()
+  # ADR 0054 — this table's adapter fit (`AdapterFit`), None for every
+  # engine but `b5_nemo_safe_synthesizer` and for a table with no model
+  # column.
+  adapter_fit: Any = None
   # ADR 0038 — what the full-source measurement forced on this table's
   # DECLARED relationship model. The launcher collects them across
   # every spec and announces the launch's adjustments once.
@@ -1304,6 +1389,25 @@ def _route_parent_edges(spec: TableSpec, valid_by_landing: dict[str, Any],
   return fk_side, requests
 
 
+def _adapter_gate(p: beam.Pipeline, specs: Sequence[TableSpec]):
+  """Every table's fit branch as ONE PCollection of fit rows, or None when
+    no table has one (ADR 0054). Each branch keeps its table's label; the
+    Flatten is not a shuffle. Every table of the job waits on it, a table
+    with no adapter of its own included: its free-text ladder would start
+    the model server beside a fit."""
+  branches = [
+      adapter_branch(p, spec.config, spec.reference_rows, spec.adapter_fit,
+                     f"{spec.config.landing_table.rsplit('.', 1)[-1]}/")
+      for spec in specs
+      if spec.adapter_fit is not None
+  ]
+  if not branches:
+    return None
+  if len(branches) == 1:
+    return branches[0]
+  return branches | "AdapterFits" >> beam.Flatten()
+
+
 def build_relational_pipeline(
     p: beam.Pipeline,
     specs: list[TableSpec],
@@ -1337,6 +1441,7 @@ def build_relational_pipeline(
   valid_by_landing: dict[str, Any] = {}
   results: dict[str, dict[str, Any]] = {}
   writes = _SharedWrites()
+  adapter_gate = _adapter_gate(p, specs)
   for spec in specs:
     name = spec.config.landing_table.rsplit(".", 1)[-1]
     prefix = f"{name}/"
@@ -1355,6 +1460,7 @@ def build_relational_pipeline(
         fk_side=side,
         requests=requests,
         defer_shared_writes=True,
+        adapter_gate=adapter_gate,
     )
     results[spec.config.landing_table] = result
     valid_by_landing[spec.config.landing_table] = result["valid"]

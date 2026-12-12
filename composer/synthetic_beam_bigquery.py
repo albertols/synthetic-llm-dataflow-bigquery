@@ -616,8 +616,11 @@ default_dag_params = {
         Param(
             default=DEFAULTS["engine"],
             type="string",
-            enum=["b1_rag", "b2_library"],
-            description="Generation engine.",
+            enum=["b1_rag", "b2_library", "b5_nemo_safe_synthesizer"],
+            description="Generation engine. b5_nemo_safe_synthesizer "
+            "fine-tunes the model of the overlay's serving.model_uri once "
+            "per table before generating (ADR 0054): its workers run the "
+            "NeMo image, and the model's path must name its family.",
         ),
     "batch_size":
         Param(
@@ -686,9 +689,12 @@ default_dag_params = {
         Param(
             default=DEFAULTS["gpu"],
             type="string",
-            enum=["l4", "t4"],
+            enum=["l4", "t4", "a100"],
             description="GPU profile when client_type=vllm; the DAG picks the "
-            "worker machine and accelerator from it. l4 = g2-standard-8 + "
+            "worker machine and accelerator from it. a100 = a2-highgpu-1g + "
+            "NVIDIA A100 (40GB), the GPU NeMo Safe Synthesizer's fine-tuning "
+            "is written for (engine b5_nemo_safe_synthesizer), where the "
+            "region has it. l4 = g2-standard-8 + "
             "NVIDIA L4 (24GB) — the ONLY GPU in europe-west3 that runs "
             "Gemma 4. t4 = n1-standard-8 + NVIDIA T4 (16GB): plumbing "
             "profile. Gemma CANNOT run on T4 (bf16/SM7.5 + shared-memory "

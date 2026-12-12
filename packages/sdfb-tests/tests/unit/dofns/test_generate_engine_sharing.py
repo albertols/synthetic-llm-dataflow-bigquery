@@ -28,8 +28,8 @@ holders, and tears the engine down only when the last one releases it —
 so the single-DoFn lifecycle (`engine_setup` → `engine_teardown` →
 `client_teardown`) is unchanged.
 
-Design: docs/DESIGN.md §4 Relational generation; §6 Throughput
-(ADR 0030, 0034).
+Design: docs/DESIGN.md §2 Engines; §4 Relational generation; §6 Throughput
+(ADR 0030, 0034, 0054).
 """
 
 # Test module: pytest fixtures and white-box access are intentional.
@@ -167,6 +167,68 @@ def test_engine_is_torn_down_only_by_the_last_holder(counting_engine,
   d3.setup()
   assert counting_engine.setups == 2
   assert len(list(d3.process({"n": 1, "batch_id": 0}))) == 1
+
+
+class _TornDown(FakeModelClient):
+  """A fake that counts its teardowns, as a client that owns a server."""
+
+  def __init__(self) -> None:
+    super().__init__(reference_pool=[{"x": 1}])
+    self.teardowns = 0
+
+  def teardown(self) -> None:
+    self.teardowns += 1
+
+
+def test_the_shared_engines_client_outlives_the_dofn_that_built_it(
+    counting_engine, customers_schema):
+  """The engine keeps the client of the DoFn that built it. An engine that
+    asks the model on every batch (ADR 0054) would find its server
+    terminated if that DoFn's teardown took the client with it while
+    siblings still generate."""
+  builder = GenerateRecordsDoFn(
+      engine_name="b1_rag",
+      model_client=_TornDown(),
+      ctx=_ctx(customers_schema))
+  sibling = GenerateRecordsDoFn(
+      engine_name="b1_rag",
+      model_client=_TornDown(),
+      ctx=_ctx(customers_schema))
+  builder.setup()
+  sibling.setup()
+
+  builder.teardown()
+
+  # The sibling still generates through the builder's client.
+  assert builder.model_client.teardowns == 0
+  assert len(list(sibling.process({"n": 2, "batch_id": 0}))) == 2
+
+  sibling.teardown()
+
+  # The last holder releases both: its own, and the engine's.
+  assert builder.model_client.teardowns == 1
+  assert sibling.model_client.teardowns == 1
+
+
+def test_a_dofn_that_does_not_hold_the_engines_client_releases_its_own(
+    counting_engine, customers_schema):
+  builder = GenerateRecordsDoFn(
+      engine_name="b1_rag",
+      model_client=_TornDown(),
+      ctx=_ctx(customers_schema))
+  sibling = GenerateRecordsDoFn(
+      engine_name="b1_rag",
+      model_client=_TornDown(),
+      ctx=_ctx(customers_schema))
+  builder.setup()
+  sibling.setup()
+
+  sibling.teardown()
+
+  assert sibling.model_client.teardowns == 1
+  assert builder.model_client.teardowns == 0
+  builder.teardown()
+  assert builder.model_client.teardowns == 1
 
 
 def test_failed_setup_is_not_shared(counting_engine, customers_schema):

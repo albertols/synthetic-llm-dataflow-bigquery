@@ -1,0 +1,58 @@
+#  Copyright 2026 The synthetic-llm-dataflow-bigquery Authors
+#
+#  Licensed under the Apache License, Version 2.0 (the "License");
+#  you may not use this file except in compliance with the License.
+#  You may obtain a copy of the License at
+#
+#      https://www.apache.org/licenses/LICENSE-2.0
+#
+#  Unless required by applicable law or agreed to in writing, software
+#  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#  See the License for the specific language governing permissions and
+#  limitations under the License.
+
+# Generator config for `b5_nemo_safe_synthesizer` on the local stack (ADR
+# 0047, 0054): generator.local.example.yaml plus what a fine-tuned row model
+# needs on a development Mac.
+#
+#   uv run python scripts/local/loop.py run --table transactions \
+#       --source_dataset payments --engine b5_nemo_safe_synthesizer \
+#       --model models/smollm3-3b/v1 \
+#       --config config/generator.local.nemo.example.yaml
+#
+# The base model is the launch's model (`--model`): NeMo Safe Synthesizer
+# fine-tunes it and the local server serves it with the adapter. Its path must
+# name its family (smollm3, tinyllama, qwen, ...). A model whose own context is
+# shorter than serving.vllm_max_model_len needs the flag as well, e.g. for
+# TinyLlama: `-- --vllm_max_model_len=2048`.
+#
+# Sparse on purpose, like every environment file: it pins only what differs
+# from config/generator.yaml. A key set here wins over its flag (ADR 0043).
+config_version: 1
+io:
+  # Tables `scripts/local/seed_emulators.py` creates in the emulator.
+  dlq_table: sdfb-local.synthetic_data_quality.dlq
+  validation_runs_table: sdfb-local.synthetic_data_quality.validation_runs
+  source_stats_table: sdfb-local.synthetic_rag.source_table_stats
+  fk_fanout_stats_table: sdfb-local.synthetic_data_quality.fk_fanout_stats
+  # A landing dataset starts empty; the first run creates each table.
+  create_if_not_exists: 'true'
+generation:
+  # One batch is one sampling loop: the engine keeps as many completions in
+  # flight as the batch needs, and the server decodes them together. The
+  # default of 16 rows would send two completions at a time.
+  batch_size: 512
+free_text:
+  # This engine reads neither layer, and a launch that asks for them is told
+  # so; they are off here so the launch does not look for their tables.
+  build_pool_layer: 'false'
+rag:
+  build_rag_layer: 'false'
+nemo:
+  # A fit on Metal is many times slower than on the GPUs NeMo is written for:
+  # fifteen minutes is a fraction of a pass on a wide table. It bounds what a
+  # local launch costs; the fit says what stopped it (`nemo_fit_done`).
+  fit_seconds_cap: 900
+guardrails:
+  env: dev

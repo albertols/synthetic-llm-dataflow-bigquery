@@ -29,8 +29,9 @@ repair-loop concern.
 REF: .claude/skills/engine-contract.md
 REF: .claude/skills/beam-dofn.md
 
-Design: docs/DESIGN.md §4 Relational generation; §5 Fidelity; §6 Throughput
-(ADR 0023, 0030, 0034, 0037, 0046).
+Design: docs/DESIGN.md §2 Engines; §4 Relational generation; §5 Fidelity;
+§6 Throughput
+(ADR 0023, 0030, 0034, 0037, 0046, 0054).
 """
 
 # Heavy or optional dependencies are imported lazily, where they are used.
@@ -166,6 +167,14 @@ def _release_shared_engine(key: tuple, engine):
 # batch itself can hold `--keys_per_batch` (up to 10k) tuples, and the
 # envelope is a BigQuery row the gate reads back — a sample plus the
 # totals diagnoses the crash; the full list only inflates the table.
+def _serves_a_shared_engine(key: tuple, client) -> bool:
+  """Whether ``client`` is the one a still-held shared engine was built
+    with."""
+  with _ENGINE_REGISTRY_LOCK:
+    entry = _ENGINE_REGISTRY.get(key)
+    return entry is not None and entry.client is client
+
+
 _DLQ_KEY_SAMPLE = 10
 
 
@@ -703,7 +712,8 @@ class GenerateRecordsDoFn(beam.DoFn):
   def teardown(self):
     # The shared engine (and the ModelClient it was built with) go
     # down with the LAST holder; every DoFn still releases its own
-    # client, which is a no-op for a client that never ignited.
+    # client, which is a no-op for a client that never ignited, unless
+    # that client is the shared engine's and others still hold it.
     released = None
     try:
       if self._engine is not None:
@@ -714,7 +724,13 @@ class GenerateRecordsDoFn(beam.DoFn):
         finally:
           self._engine = None
     finally:
-      clients = [self.model_client]
+      # This DoFn's own client, unless it is the one a shared engine was
+      # built with and other holders still generate through: an engine that
+      # asks the model on every batch (ADR 0054) would find its server
+      # terminated under it. The last holder tears that client down.
+      clients = []
+      if not _serves_a_shared_engine(self._engine_key_held, self.model_client):
+        clients.append(self.model_client)
       if released is not None and released[1] is not self.model_client:
         clients.append(released[1])
       for client in clients:

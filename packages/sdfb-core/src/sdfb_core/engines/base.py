@@ -22,11 +22,11 @@ library-wrapper — both satisfy this interface.
 REF: https://beam.apache.org/documentation/ml/large-language-modeling/
 REF: https://beam.apache.org/releases/pydoc/current/apache_beam.ml.inference.base.html
 
-Design: docs/DESIGN.md §3 Serving; §4 Relational generation; §5 Fidelity;
-§7 Validation and the dead-letter queue; §8 Configuration;
+Design: docs/DESIGN.md §2 Engines; §3 Serving; §4 Relational generation;
+§5 Fidelity; §7 Validation and the dead-letter queue; §8 Configuration;
 §11 Evaluation (sdfb-evaluation)
 (ADR 0011, 0014, 0018, 0021, 0022, 0023, 0024, 0028, 0030, 0031, 0032, 0033,
-0036, 0037, 0043, 0044, 0046, 0051).
+0036, 0037, 0043, 0044, 0046, 0051, 0054).
 """
 
 from __future__ import annotations
@@ -162,6 +162,63 @@ class ModelClient(Protocol):
         keeps the served model's defaults (its ``generation_config.json``);
         explicit values override them (``top_k=0`` = consider all tokens).
         See `escalating_sampling` for why retries must send them.
+        """
+
+
+# A `Completion.finish_reason` of this module's own: the request failed and
+# there is no text. The others are the server's ("stop", "length").
+FINISH_ERROR = "error"
+
+
+class Completion(NamedTuple):
+  """One sampled continuation of a prompt."""
+
+  text: str
+  # "stop": the model ended the sequence. "length": the token budget did,
+  # so the last record of the text may be cut. `FINISH_ERROR`: the request
+  # failed; the text is empty.
+  finish_reason: str
+
+
+@runtime_checkable
+class TextCompletionClient(Protocol):
+  """A model client that also continues a raw prompt (ADR 0054).
+
+    `b5_nemo_safe_synthesizer` samples rows from a base model through a LoRA
+    adapter the server was started with: no chat template, one continuation
+    per seed, held to a JSON Schema only when the caller gives one. It is a
+    second Protocol, so `ModelClient` and the engines that need nothing else
+    are unchanged; an engine narrows with `isinstance`.
+
+    Real implementations: `sdfb_beam.handlers.vllm_client.VLLMModelClient`
+    and its local subclass. Test implementation: `FakeModelClient`.
+    """
+
+  def complete_text(
+      self,
+      prompt: str,
+      *,
+      model: str,
+      seeds: Sequence[int],
+      max_tokens: int,
+      temperature: float,
+      top_p: float = 1.0,
+      repetition_penalty: float = 1.0,
+      max_in_flight: int = 64,
+      json_schema: Mapping[str, object] | None = None,
+  ) -> list[Completion]:
+    """One continuation of ``prompt`` per seed, in the order of ``seeds``.
+
+        ``model`` is the served name to sample from: the base model's, or
+        an adapter's. Each seed is one request of one sample, so a result
+        does not depend on how a server derives the seeds of ``n > 1``;
+        at most ``max_in_flight`` requests are open at once. With
+        ``json_schema`` the server holds each continuation to one JSON
+        value of that schema, written without optional whitespace.
+
+        Raises:
+          ModelClientTransientError: the server cannot answer yet.
+          LookupError: the server does not serve ``model``.
         """
 
 
@@ -351,6 +408,19 @@ class GenerationContext(BaseModel):
   # the record carries as derived.cache_keys.freetext_pools). Empty for a
   # context built by hand: `pool_key()` then derives it here.
   pool_store_key: str = ""
+  # ADR 0054 — where `b5_nemo_safe_synthesizer` reads the manifest of its
+  # table's fitted adapter: an object with `read_manifest(path) -> str | None`
+  # (`sdfb_beam.nemo.store.AdapterStore`, which holds a location and no
+  # client, so it pickles). None = no store, hence no adapter.
+  adapter_store: object | None = None
+  # The key of this table's adapter as the LAUNCH computed it
+  # (`FitSpec.key()`). The fit stage stores the adapter under it and the
+  # model server lists it by a name made from it, so the engine looks it up
+  # under this key and not under one of its own: a context the job amends
+  # after the launch (parent keys delivered as a side input claim their
+  # columns) would otherwise move the key. Empty = computed from this
+  # context, which is the same thing wherever nothing amends it.
+  adapter_key: str = ""
 
   def pool_key(self) -> str:
     """The pool store key this generation reads and writes under."""

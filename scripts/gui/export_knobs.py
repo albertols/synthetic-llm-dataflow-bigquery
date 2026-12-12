@@ -158,6 +158,9 @@ CHANNELS = (
     ("free_text", "FREE TEXT",
      "The bounded LLM pool ladder for free-text columns."),
     ("rag", "RAG", "Row documents, value chunks, embedders and retrieval."),
+    ("nemo", "NEMO",
+     "b5_nemo_safe_synthesizer: NeMo Safe Synthesizer fine-tunes the base "
+     "model once per table and the model server writes the rows."),
     ("guardrails", "GUARDRAILS",
      "Mode A gates: uniqueness, the DLQ and the BLOCKER ratio."),
     ("relational", "RELATIONAL",

@@ -259,8 +259,9 @@ sampling:
 # =========================================================================
 generation:
   # Engine — Which GenerationEngine runs, by its ENGINE_REGISTRY name: b1_rag
-  # (retrieval plus bounded LLM pools) or b2_library (the sdgx wrapper).
-  # [--engine · ADR 0006]
+  # (retrieval plus bounded LLM pools), b2_library (the sdgx wrapper) or
+  # b5_nemo_safe_synthesizer (a base model fine-tuned once per table writes
+  # the rows, opt-in; the nemo section). [--engine · ADR 0006]
   # ↑ b2_library fits a library model once per worker and keeps more joint
   # structure; numerics interpolate through 11 deciles. · ↓ b1_rag samples
   # marginals from the whole sorted sample and seeds LLM pools by retrieval.
@@ -538,6 +539,85 @@ rag:
   embedder_min_free_vram: 536870912
 
 # =========================================================================
+# NEMO — b5_nemo_safe_synthesizer, a fine-tuned model writes rows
+# =========================================================================
+nemo:
+  # Adapter store — Where a table's fitted adapter is kept, a gs:// prefix or
+  # a local directory. A launch that finds the adapter of its reference
+  # sample and settings there trains nothing. [ADR 0054]
+  # ↑ Set: adapters outlive a job and its temp bucket, so a repeat launch
+  # reads them. They are trained on source rows, so the prefix must be as
+  # private as the source. · ↓ Empty: under the launch's temp location on
+  # Dataflow, under output/ in a checkout.
+  adapters_uri: ''
+
+  # Who writes free text — Whether the fine-tuned model writes a free-text
+  # column with the rest of its row (model) or b2_library's pool path writes
+  # it (pool). [ADR 0054]
+  # ↑ model: the text agrees with the row it sits in, and no source value is
+  # rejected, so read the copy readings before trusting it with private text.
+  # · ↓ pool: text as b1_rag and b2_library write it, drawn apart from the
+  # row, with their rejection of source values.
+  text_columns: model
+
+  # Records the fit sees — How many source records the fine-tuning shows the
+  # model (NeMo's num_input_records_to_sample). Past the size of the
+  # reference sample they are repeated passes over it. [ADR 0054]
+  # ↑ A longer fit, a lower loss and more valid rows on wide tables; after
+  # several passes the model starts returning source values. · ↓ A shorter
+  # fit; with too few, completions stop parsing.
+  # null = NeMo's own rule, 25,000 at a base model's native context
+  fit_records: null
+
+  # Fit time cap — Wall-clock seconds after which one table's fit stops and
+  # keeps the adapter it has. [ADR 0054]
+  # ↑ Room for a wide table or a slower GPU to see every record of
+  # fit_records. · ↓ A bounded stage; a fit cut short is logged
+  # (stopped_by=seconds) and may write fewer valid rows.
+  fit_seconds_cap: 3600
+
+  # Records per example — How many records one training example packs, which
+  # is also how many one completion writes (NeMo's
+  # max_sequences_per_example). [ADR 0054]
+  # ↑ Fewer and longer sequences, so less of each example is the schema
+  # prompt; the memory of a training step grows with the length. · ↓ Shorter
+  # sequences that fit a smaller GPU and a smaller served context, at more
+  # steps for the same records.
+  # null = as many as the served context holds, at most NeMo's ten; halved
+  # when the GPU runs out of memory
+  records_per_example: null
+
+  # LoRA rank — The rank of the adapter the fit trains (NeMo's lora_r); the
+  # model server is started to accept it. [ADR 0054]
+  # ↑ More trainable parameters and a larger adapter. · ↓ A smaller, faster
+  # adapter that may not hold a wide table.
+  lora_rank: 32
+
+  # Row sampling temperature — The temperature completions are sampled at.
+  # The default is NeMo's. [ADR 0054]
+  # ↑ More varied rows, and more that fail to parse. · ↓ More valid rows and
+  # sharper marginals.
+  row_temperature: 0.9
+
+  # Completions in flight — How many completions one generation request keeps
+  # in flight on the model server. [ADR 0054]
+  # ↑ A fuller server batch and more rows a second, until the server's KV
+  # cache is full and requests queue. · ↓ Less memory on the server and a
+  # slower launch.
+  sequences_per_request: 64
+
+  # Record guide — Whether the model server holds each completion to one
+  # record of the table's own shape (schema), every column once and a
+  # category of the reference sample where a column has few, or lets the
+  # model write as it was taught (off). [ADR 0054]
+  # ↑ schema: every completion is a record with known categories, so a wide
+  # table or a fit cut short still lands its rows; one record a request, and
+  # a category is the sample's whatever the model would have written. · ↓
+  # off: completions as NeMo samples them, several records each; right for an
+  # adapter fitted long enough to write the table by itself.
+  record_guide: 'off'
+
+# =========================================================================
 # GUARDRAILS — the gate and the landing write mode
 # =========================================================================
 guardrails:
@@ -726,7 +806,8 @@ serving:
   initial_workers: ''
 
   # GPU profile — The workers' GPU; a null vllm_dtype follows it. [--gpu]
-  # ↑ l4: bfloat16, more VRAM. · ↓ t4: cheaper; float16 only, no Gemma.
+  # ↑ l4: bfloat16, more VRAM. a100: 40 GB, the GPU fine-tuning is written
+  # for. · ↓ t4: cheaper; float16 only, no Gemma.
   gpu: l4
 
   # SDK containers — SDK processes per worker. [--sdk_containers · ADR 0034]

@@ -60,7 +60,7 @@ REFs:
 
 Design: docs/DESIGN.md §1 Architecture; §2 Engines; §3 Serving;
 §4 Relational generation; §5 Fidelity; §6 Throughput; §8 Configuration
-(ADR 0001, 0011, 0012, 0013, 0014, 0030, 0033, 0034, 0043, 0050).
+(ADR 0001, 0011, 0012, 0013, 0014, 0030, 0033, 0034, 0043, 0050, 0054).
 """
 
 # Heavy or optional dependencies are imported lazily, where they are used.
@@ -73,10 +73,15 @@ import logging
 import socket
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Any
 
-from sdfb_core.engines.base import ModelClientTransientError
+from sdfb_core.engines.base import (
+    FINISH_ERROR,
+    Completion,
+    ModelClientTransientError,
+)
 from sdfb_core.observability import log_milestone
 
 from sdfb_beam.gcs import localize_gcs_prefix, split_gs_uri
@@ -94,6 +99,8 @@ DEFAULT_PORT = 8000
 # this; the GCS pull happens before the poll loop starts. Generous but bounded.
 DEFAULT_STARTUP_TIMEOUT_S = 600.0
 DEFAULT_POLL_INTERVAL_S = 2.0
+# One text completion (`complete_text`), queue time included.
+_COMPLETION_TIMEOUT_S = 1800.0
 _HTTP_OK = 200
 
 # One vLLM server per (host, port) per SDK worker PROCESS. Beam hands bundles
@@ -430,6 +437,17 @@ class VLLMModelClient:
     # served model under the path/name it was launched with, so it equals
     # the local model dir after a GCS pull.
     self._served_model_name: str = local_model_dir
+    # ADR 0054 — the LoRA adapters of a `b5_nemo_safe_synthesizer` launch
+    # (`sdfb_beam.nemo.store.ServedAdapters`), set by the launcher once
+    # every table's adapter is named. None = a server with no adapter, as
+    # for every other engine. The server takes them on its command line:
+    # SDK processes share a port and not a filesystem, so an adapter loaded
+    # by one process at run time would race the others (ADR 0034).
+    self.adapters: Any = None
+    # (name, local directory) of the adapters the next server starts with,
+    # and the names a server must list to be reused. Resolved on first use.
+    self._lora_modules: list[tuple[str, str]] = []
+    self._adapter_names: tuple[str, ...] | None = None
 
   @property
   def base_url(self) -> str:
@@ -560,6 +578,7 @@ class VLLMModelClient:
     # Fail fast on T4+bf16 instead of letting vLLM stall and the
     # engines fall back to memorizing reference data.
     self._assert_gpu_dtype_compatible()
+    self._localize_adapters()
 
     failures = _SPAWN_FAILURES.get(self.base_url, 0)
     if failures >= _MAX_CONSECUTIVE_SPAWN_FAILURES:
@@ -839,6 +858,93 @@ class VLLMModelClient:
       out.append(parsed)
     return out
 
+  def complete_text(
+      self,
+      prompt: str,
+      *,
+      model: str,
+      seeds: Sequence[int],
+      max_tokens: int,
+      temperature: float,
+      top_p: float = 1.0,
+      repetition_penalty: float = 1.0,
+      max_in_flight: int = 64,
+      json_schema: Mapping[str, object] | None = None,
+  ) -> list[Completion]:
+    """One continuation of ``prompt`` per seed, in the order of ``seeds``
+        (`TextCompletionClient`, ADR 0054).
+
+        The **completions** endpoint: the prompt is sent as written, with no
+        chat template, because a fine-tuned adapter continues the exact text
+        it was trained on. ``model`` is the name of an adapter the server
+        was started with (or the base model's). One request per seed with
+        ``n=1``: a seeded ``n>1`` request does not give ``n`` different
+        texts on every vLLM release, and separate requests of one prompt
+        are batched by the server all the same. At most ``max_in_flight``
+        are open at once. A request that fails is a completion with no text
+        and `finish_reason` ``error``; when every one fails, the first
+        error is raised.
+
+        ``json_schema`` holds each continuation to one JSON value of that
+        schema (vLLM's `structured_outputs`, which the completions endpoint
+        takes as it takes the chat one's `response_format`), written
+        without optional whitespace: the compact form the adapter was
+        taught.
+        """
+    if self._client is None:
+      self.setup()
+    # A completion can sit in the server's queue behind hundreds of others:
+    # it is given long enough, and never sent twice (a second copy of a
+    # seed is the same text, paid for again).
+    client = self._client.with_options(
+        timeout=_COMPLETION_TIMEOUT_S, max_retries=0)
+    errors: list[Exception] = []
+    extra: dict[str, object] = {"repetition_penalty": repetition_penalty}
+    if json_schema is not None:
+      extra["structured_outputs"] = {
+          "json": dict(json_schema),
+          "disable_any_whitespace": True,
+      }
+
+    def one(seed: int) -> Completion:
+      try:
+        response = client.completions.create(
+            model=model,
+            prompt=prompt,
+            max_tokens=max_tokens,
+            temperature=temperature,
+            top_p=top_p,
+            n=1,
+            seed=seed,
+            extra_body=extra,
+        )
+      except Exception as error:  # pylint: disable=broad-exception-caught
+        # One request lost is one seed without a text: the caller draws
+        # again. Every request lost is a server that is not there.
+        errors.append(error)
+        return Completion("", FINISH_ERROR)
+      choice = response.choices[0]
+      return Completion(choice.text or "", choice.finish_reason or "stop")
+
+    if not seeds:
+      return []
+    with ThreadPoolExecutor(
+        max_workers=max(1, min(max_in_flight, len(seeds))),
+        thread_name_prefix="sdfb-complete") as pool:
+      completions = list(pool.map(one, seeds))
+    if errors:
+      log_milestone(
+          "completion_requests_failed",
+          level=logging.WARNING,
+          model=model,
+          failed=len(errors),
+          of=len(seeds),
+          error=type(errors[0]).__name__,
+      )
+      if len(errors) == len(seeds):
+        raise errors[0]
+    return completions
+
   # ------------------------------------------------------------------
   # Internals — heavy imports stay inside these (laptop-importable class).
   # ------------------------------------------------------------------
@@ -863,8 +969,61 @@ class VLLMModelClient:
     except Exception:  # pylint: disable=broad-exception-caught
       return False
     models = payload.get("data", []) if isinstance(payload, dict) else []
-    return any(
-        isinstance(m, dict) and m.get("id") == expected_model for m in models)
+    served = {m.get("id") for m in models if isinstance(m, dict)}
+    if expected_model not in served:
+      return False
+    # A server without this launch's adapters is not this launch's server.
+    try:
+      return served.issuperset(self._fitted_adapter_names())
+    except Exception:  # pylint: disable=broad-exception-caught
+      # The adapter store did not answer: "not reusable", like every other
+      # failure here. The callers poll, so the store is asked again.
+      logger.warning(
+          "Could not read the launch's adapters from the store; treating "
+          "the server at %s as not reusable for now.",
+          self.base_url,
+          exc_info=True)
+      return False
+
+  def _fitted_adapter_names(self) -> tuple[str, ...]:
+    """The names a server must list (ADR 0054): this launch's adapters
+        whose fit succeeded. Asked of the adapter store once per client."""
+    if self._adapter_names is None:
+      self._adapter_names = tuple(
+          adapter.name for adapter in self.adapters.fitted()) if (
+              self.adapters is not None) else ()
+    return self._adapter_names
+
+  def _localize_adapters(self) -> None:
+    """Put the fitted adapters on this machine's disk for the server about
+        to start (a pull when the store is remote)."""
+    if self.adapters is None:
+      return
+    t0 = time.monotonic()
+    self._lora_modules = self.adapters.modules(f"{self.local_model_dir}-lora")
+    self._adapter_names = tuple(name for name, _ in self._lora_modules)
+    log_milestone(
+        "vllm_adapters",
+        count=len(self._lora_modules),
+        declared=len(self.adapters.adapters),
+        names=",".join(self._adapter_names),
+        seconds=round(time.monotonic() - t0, 1),
+    )
+
+  def _lora_flags(self) -> list[str]:
+    """The server flags that serve `_lora_modules`; none without one."""
+    if not self._lora_modules:
+      return []
+    return [
+        "--enable-lora",
+        "--max-lora-rank",
+        str(self.adapters.max_rank),
+        # Every adapter may be in one batch: tables generate side by side.
+        "--max-loras",
+        str(len(self._lora_modules)),
+        "--lora-modules",
+        *(f"{name}={path}" for name, path in self._lora_modules),
+    ]
 
   def _assert_gpu_dtype_compatible(self) -> None:
     """Fatal init guard: bf16 weights on a sub-Ampere GPU (e.g. T4) must
@@ -931,6 +1090,7 @@ class VLLMModelClient:
       if frac is not None:
         cmd.extend(["--gpu-memory-utilization", f"{frac:.3f}"])
         self._clamp_max_model_len(cmd)
+    cmd.extend(self._lora_flags())
     return cmd
 
   def _model_sizing(self) -> tuple[dict, int] | None:

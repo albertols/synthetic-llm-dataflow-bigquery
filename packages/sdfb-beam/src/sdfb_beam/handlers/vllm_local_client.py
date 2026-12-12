@@ -141,6 +141,7 @@ class VLLMLocalModelClient(VLLMModelClient):
     for key, value in self._server_kwargs().items():
       # True is a flag that takes no value, as in the production client.
       cmd.extend([f"--{key}"] if value is True else [f"--{key}", str(value)])
+    cmd.extend(self._lora_flags())
     return cmd
 
   def _spawn_server(self) -> None:

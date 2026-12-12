@@ -132,7 +132,7 @@ Console quick links (substitute `$PROJECT_ID`):
 
 ```bash
 cd public_cloud/deploy/gcp
-./run_e2e.sh <tier> <table>     # tiers: S0 R1p R2p R3p N4 P6 P7; tables: citibike hacker_news
+./run_e2e.sh <tier> <table>     # tiers: S0 R1p R2p R3p N4 P6 P7 (b5: B5S0 B5T4 B5T4w, below); tables: citibike hacker_news
 ```
 
 `run_e2e.sh` renders the tier/table preset from `tiers.yaml`, submits the
@@ -162,6 +162,36 @@ Report recipe (after every landed job) and full campaign detail: skill
 `.claude/skills/gcp-e2e-run.md`. Runs are journaled at
 `public_cloud/deploy/gcp/journal/runs.jsonl` — one JSON line per submission,
 pass or fail, with the exact `gcloud` command used.
+
+### `b5_nemo_safe_synthesizer` on this project (ADR 0054)
+
+The engine fine-tunes a base model inside the job, so it needs two things
+the other tiers do not: a base model whose path names its family, and the
+worker image that holds NVIDIA NeMo Safe Synthesizer's environment.
+
+```bash
+./05b_stage_nemo_model.sh       # once: SmolLM3-3B at a pinned revision, sha256 verified
+./06_build_image.sh             # the main image now bakes the NeMo image's coordinate
+./06b_build_nemo_image.sh       # the NeMo image, FROM the main one, under its own name
+./07_build_flex_template.sh
+./run_e2e.sh B5S0 citibike      # CPU: fake client and trainer, the fit branch and its gate
+./run_e2e.sh B5T4 citibike      # T4: a real fit, then rows through the adapter
+./run_e2e.sh B5T4w citibike     # the same launch again: nemo_fit_cached, generation only
+```
+
+| Tier | Semantics |
+|---|---|
+| B5S0 | CPU smoke of the fit branch: the fake trainer writes a manifest to the adapter store under the temp location, generation waits on it, rows land. No GPU, no model. Run first. |
+| B5T4 | SmolLM3-3B fine-tuned once in the job on the T4 (float16, the adapter in float32, a 4,096-token served context), then served with its adapter. `nemo_fit_published` appears once. |
+| B5T4w | B5T4 again, unchanged: the adapter's key is the same, so `nemo_fit_cached` replaces the fit. It fits again if the temp bucket's lifecycle has deleted the adapter. |
+
+**None of the three has been run**: they were written on a machine without
+access to this project. Expect the first `B5T4` to be the first time a NeMo
+adapter meets this image's vLLM and the first float16 fit; read
+[`docs/RUN_PLAYBOOK.md` §0c](../../../docs/RUN_PLAYBOOK.md#0c-workflow-1-for-the-nemo-worker-image-untracked-workflows)
+for the milestones that say which step failed. A T4 is the plumbing profile;
+NeMo's own recipe assumes an A100 (`gpu: a100`, `a2-highgpu-1g`), which needs
+quota this project does not have by default.
 
 ## 6. Kill-switch recovery
 

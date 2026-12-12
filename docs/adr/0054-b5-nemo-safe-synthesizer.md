@@ -1,0 +1,257 @@
+# ADR 0054 — `b5_nemo_safe_synthesizer`: NVIDIA NeMo Safe Synthesizer fine-tunes a base model once per table, inside the job, and the job's own vLLM server writes the rows through that adapter
+
+**Status:** PROPOSED (2026-12-11), on `feat/b5-nemo-safe-synthesizer`. In, and proved on the local stack with a real model: the engine, the fit runtime (`packages/sdfb-nemo`), the fit stage and its gate in the DAG, the adapter store, adapters on the model server's command line, the launcher's side and every launch surface (Composer DAG, Flex template, local loop), the worker image's Dockerfile and its build scripts. **Open, in [Acceptance](#acceptance):** anything on CUDA. No image has been built, no fit has run on an NVIDIA GPU and no job has run on Dataflow, so nothing here is a claim about a GPU.
+**Exception to:** [ADR 0013](0013-distribution-estimator-spine.md), which forbids routing the bulk rows through per-row decoding. This engine does exactly that, opt-in. ADR 0013 stays in force for `b1_rag` and `b2_library`, and `b1_rag` stays the default.
+**Keeps:** [ADR 0001](0001-no-managed-gcp-services.md) (nothing managed, no external API: training and sampling happen on the worker) · [ADR 0006](0006-generation-engine-abc.md) (the `GenerationEngine` contract, unchanged) · [`docs/MODEL_LAYOUT.md`](../MODEL_LAYOUT.md) (weights from GCS, never the Hub) · [ADR 0014](0014-vllm-model-client-owns-server.md) (the client owns the server; `ModelClient` itself is untouched) · [ADR 0031](0031-joint-fk-key-draws.md), [0036](0036-parent-driven-fanout-generation.md), [0037](0037-multi-parent-children.md), [0046](0046-driving-key-candidate-keys.md) (keys by construction) · [ADR 0034](0034-generation-throughput-single-barrier-shared-engines.md) (one server per worker, shared across SDK processes) · [ADR 0041](0041-evaluation-standalone-package.md) (the standalone-project pattern, reused for the runtime).
+
+## Context
+
+[NeMo Safe Synthesizer](https://github.com/NVIDIA-NeMo/Safe-Synthesizer) (NSS, Apache-2.0) writes a table as JSON lines, fine-tunes a small instruct model on them with LoRA ([Hu et al., 2021](https://arxiv.org/abs/2106.09685); rank-stabilised, [Kalajdzievski, 2023](https://arxiv.org/abs/2312.03732)), and samples new lines from the fine-tuned model. It is the method of GReaT ([Borisov et al., ICLR 2023](https://arxiv.org/abs/2210.06280)) with a production recipe: a 3B-parameter base, a context of thousands of tokens, a server for sampling.
+
+This repository's own comparison of its engines ([`docs/designs/2026-12-08-engines-compared.md`](../designs/2026-12-08-engines-compared.md)) records what the smaller row-writing recipe does on wide tables, and that it runs on the local loop only. NSS is the first candidate that could write wide rows, and the first engine here whose GPU work is training.
+
+Four facts about NSS 0.2.1 shape every decision below:
+
+| Fact | Consequence |
+|---|---|
+| It pins its own pandas, torch, transformers and vLLM, none of which this workspace's lock holds | it cannot be imported by a worker: its own environment, called as a process |
+| On import it replaces the root logger's handlers and turns telemetry on | never in the SDK harness; switches set before its first import |
+| Training and generation are separate stages that meet in files: the adapter, a prompt template, a schema | train once, sample anywhere |
+| It has no notion of a key, a parent or a fan-out | keys stay with this repository |
+
+One fact about this repository shapes the rest: an engine is built once per SDK process, one process per vCPU. A fit in `setup()` would train the same table eight to twelve times on one GPU and produce a different model each time.
+
+## Decision
+
+```mermaid
+flowchart LR
+  classDef beam  fill:#eb6834,color:#fff,stroke:#b44f26
+  classDef gpu   fill:#7a3fd1,color:#fff,stroke:#5a2f9d
+  classDef store fill:#2a78d6,color:#fff,stroke:#1d5599
+  classDef cpu   fill:#1baf7a,color:#fff,stroke:#127a55
+  classDef data  fill:#6b7280,color:#fff,stroke:#4b5563
+
+  R["🐼 reference rows<br/>driver sample"]:::data
+  B[("🪣 base model<br/>GCS prefix")]:::store
+  subgraph fit["❄️ fit: once per table, before any table generates"]
+    F["🔀 FitAdapterDoFn<br/>store hit → skip"]:::beam
+    N["🧠 sdfb-nemo process<br/>NSS trains"]:::gpu
+  end
+  A[("🪣 adapter store<br/>adapter + manifest")]:::store
+  subgraph gen["🔥 generate: every worker"]
+    S["🧠 vLLM server<br/>base + adapters"]:::gpu
+    E["⚙️ b5 engine<br/>replay · parse · refuse"]:::cpu
+    K["⚙️ b2_library<br/>keys · fan-out"]:::cpu
+  end
+  L[("🗄️ landing tables")]:::store
+  R --> F --> N --> A
+  B --> N
+  A -. "side-input gate" .-> E
+  B --> S
+  A --> S
+  E <--> S
+  K --> E --> L
+```
+
+### D1 — NSS trains; this repository serves, parses and decides what a row is
+
+Training is NSS's own `HuggingFaceBackend`, unmodified wherever its assumptions hold. Sampling is not NSS's: the job already owns a vLLM server ([ADR 0014](0014-vllm-model-client-owns-server.md)), and that server is started with the table's adapter as a LoRA module. The engine sends the prompt to `/v1/completions`, reads JSON lines back, and checks each record against this repository's own profile and record model.
+
+The prompt is never written twice. The fit process leaves a manifest beside the adapter (`sdfb_manifest.json`) holding what NSS itself would send, read from the objects it trained with: the schema prompt in the family's template, the token budget, the sampling values. The engine replays the manifest and holds no copy of NSS's templates, so the two cannot drift.
+
+### D2 — the runtime is a project of its own (`packages/sdfb-nemo`)
+
+A standalone uv project with its own lock, excluded from the workspace, in the pattern of `packages/sdfb-evaluation` ([ADR 0041](0041-evaluation-standalone-package.md)). It pins `nemo-safe-synthesizer` exactly and depends on the training stack only: no vLLM, no PII models. It imports nothing from `sdfb_core` or `sdfb_beam`; the two sides meet in a job file, the manifest and its exit status, and tests on each side hold the shared constants equal (`tests/unit/nemo/test_runtime_contract.py`).
+
+`sdfb_nemo.backend` subclasses NSS's backend for three things and names each override so a release that drops one fails before a fit, not during it:
+
+| Override | Why |
+|---|---|
+| the example assembler is seeded | upstream shuffles unseeded: two fits of one table would differ |
+| a watch | a wall-clock cap, a heartbeat line, the loss curve for the manifest |
+| precision and optimizer off upstream's hardware | float16 below CUDA compute capability 8.0; PyTorch's AdamW and an explicit device map on Metal and on a CPU |
+
+On CUDA with accelerated bfloat16 the precision and the optimizer are upstream's.
+
+### D3 — one fit per table per launch, in the DAG, found again by content
+
+```mermaid
+flowchart TD
+  classDef beam  fill:#eb6834,color:#fff,stroke:#b44f26
+  classDef gpu   fill:#7a3fd1,color:#fff,stroke:#5a2f9d
+  classDef store fill:#2a78d6,color:#fff,stroke:#1d5599
+  classDef data  fill:#6b7280,color:#fff,stroke:#4b5563
+
+  T["🧺 one trigger element"]:::beam
+  C{"🗄️ manifest<br/>in the store?"}:::store
+  H["⚪ cached or failed<br/>nothing trained"]:::data
+  K["🔀 take the machine's<br/>fit lock, look again"]:::beam
+  P["🧠 fit process"]:::gpu
+  Z0["📄 exit 0<br/>adapter + manifest"]:::store
+  Z2["📄 exit 2<br/>failed manifest"]:::store
+  Z1["∅ anything else<br/>once more, then give up"]:::data
+  T --> C
+  C -- yes --> H
+  C -- no --> K --> P
+  P --> Z0
+  P --> Z2
+  P --> Z1
+```
+
+`FitAdapterDoFn` is a branch of its own with one trigger element, the shape of the free-text pool branch. It trains in `process()`, not in `setup()`: the fit is the element's work, and a retried bundle finds what the first attempt published. Dataflow retries a failed batch bundle four times and logs only "operation ongoing" for a long call ([common errors](https://docs.cloud.google.com/dataflow/docs/guides/common-errors)), so the stage logs a heartbeat and its fit is idempotent.
+
+The key is a hash of the resolved fit spec (`FitSpec`): the reference digest, the table, the columns the model writes with their JSON kinds, the base model, the served context, the GPU profile, the `nemo` keys that shape training, a seed derived from the digest, and the runtime's version string. A repeat launch with the same inputs trains nothing. The manifest is written last and read first, so a directory without one is a fit in progress and nobody reads it.
+
+A table whose reference sample is under NSS's minimum for a fit has no model: `b2_library` generates all of it.
+
+### D4 — one tenant on the GPU at a time
+
+A fit takes the whole GPU and so does the model server. Three rules keep them apart:
+
+- **Every table is fitted before any table generates.** In a relational job the fit rows of all tables are flattened into one side input that every table's requests wait on, a table with no adapter of its own included. The Flatten is not a shuffle.
+- **Fits on one machine are serial**, under a loopback-port lock: the SDK containers of a worker share a network and not a filesystem ([ADR 0034](0034-generation-throughput-single-barrier-shared-engines.md)).
+- **A b5 launch builds neither the RAG population nor the pool branch.** The engine reads neither, and both would start GPU work beside a fit.
+
+### D5 — adapters are named when the server starts, not loaded while it runs
+
+The launcher keys every table's adapter before the job starts and the model client carries the list. The server is started with `--enable-lora --lora-modules name=path …`, and a request names its adapter in the `model` field ([vLLM, LoRA adapters](https://docs.vllm.ai/en/stable/features/lora.html)). The same page says of loading an adapter at run time that it "should not be used in production unless it is an isolated, fully trusted environment"; here it would also race across SDK processes. The four LoRA flags are the client's own, so `serving.vllm_server_args` cannot name them and a failed start is not retried without them. A server that does not list this launch's fitted adapters is not reused.
+
+### D6 — keys are not the model's
+
+The engine subclasses `B2LibraryEngine`. Identity and primary-key columns, foreign-key tuples, fan-out, candidate keys, constants and the types a JSON line cannot carry stay with `b2_library` and the shared helpers; the model writes the other columns of each row B.2 has already keyed. Referential integrity and key uniqueness therefore hold by construction, as for every other engine. A constant here is one value in every sampled row. A column of one value that is NULL in some rows has two states, and the model writes it: left to `b2_library`, a column NULL in 99.7 % of the campaign's source landed never NULL. This is also what the literature on relational generation does: REaLTabFormer drops key columns before modelling and assigns them afterwards ([Solatorio and Dupriez, 2023](https://arxiv.org/abs/2302.02041)).
+
+Three parties must agree on a table's adapter key and none can ask another, so the launcher computes it once (`sdfb_beam.nemo.launch.plan_table`), with the columns in-job parent edges will claim already left out, and puts it in the table's config. An engine built later, from a context a side input has amended, reads that key and does not compute its own.
+
+### D7 — a refused record is drawn again, and never repaired
+
+A record that is not a JSON object with exactly the manifest's columns, that holds a value outside its column's type, domain or range, or that the table's record model rejects, is dropped and counted by reason. The engine asks for more sequences within a bound and stops; a batch that comes out short is logged as short (`nemo_sampled`) and never padded.
+
+A completion is read as a sequence of JSON objects, and reading is not repairing. NSS teaches one record a line, which for a SentencePiece tokenizer is a line break and then a space before the next record; an adapter stopped early writes whole records with only the space between them. Each object is read where it starts, as it was written, whatever whitespace separates it from the one before or sits inside it (a record spread over lines is that record), and a stretch that does not parse costs itself and not the records after it. NSS's own reader takes a line as one record and would refuse such a line whole: on the first table this was seen on, that was two records in three.
+
+A date or a time is read in the one notation its column's values share, because the pipeline checks a batch's values of a column together and a column of mixed notations fails as a whole, every row of the batch with it. A TIMESTAMP with an offset other than UTC's, or with `Z`, is the same instant and is written in UTC; a TIMESTAMP with no offset names no instant and is refused (`type:<column>`), as is a DATETIME with one or a DATE with a time. On the card payments one such value in a few thousand sent whole batches to the DLQ as `schema.column` before this.
+
+One notation is read, not refused: an integer written as a float without a fraction. NSS teaches an integer column that holds NULLs as floats, so the model writes `3.0` for 3; the engine lands 3, and still refuses `3.5`. The campaign's first table with such a column lost nearly every record to `type:<column>` before this was read as the same value.
+
+### D8 — a failed fit fails its own table
+
+A fit that cannot succeed as asked (a record longer than the served context, a base model of no known family, the accelerator's memory) leaves a manifest that says so, and is not tried again under the same key. Any other failure, the fit's own or around it (the base model's pull, a value the row encoder refuses, the store), is tried once more and then left unstored, so the next launch fits again. Neither raises: every table of a job waits on every fit, so a raise would take a batch of ten tables with it. The table's own requests then fail in the engine and reach the DLQ as `engine_failure`.
+
+Three things keep a failure from becoming a hang or a second failure. The fit's process group is ended whenever the fit ends, so a process it left behind cannot hold the stage's read of its output, and with it the machine's fit lock. A fit that prints nothing for ten minutes is standing still and is ended then, not at its wall-clock bound: while it trains it says where it is every thirty seconds, inside an optimizer step too. And a completion request that fails is one seed without a text, drawn again; only every request of a call failing is an error.
+
+A fit that is ended, or dies of a fault, says where it was: the interpreter writes each thread's frames to a file when the process is asked to stop, and the stage puts the innermost ones in `nemo_fit_failed` (`where=`). The first hang the campaign met stood for forty-five minutes between its plan and its first step, held the GPU for the whole bound and left nothing to say where; its second attempt trained.
+
+The one thing the stage raises for is a model server already answering on the machine: that is the machine's state, not the table's, and on a worker nothing can start one before the gate.
+
+### D9 — one new seam, and `ModelClient` is untouched
+
+`TextCompletionClient` (`complete_text`) sits beside `ModelClient` in `sdfb_core.engines.base`: one continuation of a prompt per seed, sent as written with no chat template. The vLLM client, its local subclass and the fake implement it. Requests carry `n=1` and a 63-bit seed each, fanned out up to `nemo.sequences_per_request` at once: the server batches them all the same, and seeded `n>1` is not the same thing on every vLLM release. The engine itself never trains, so no trainer interface exists in `sdfb-core`.
+
+### D10 — offline and silent
+
+The fit process sets `HF_HUB_OFFLINE`, `TRANSFORMERS_OFFLINE`, NSS's telemetry switch and Weights & Biases' before NSS is imported, whatever the caller's environment held. NSS's PII replacement and its own evaluation are off: the first needs a 75 GiB GPU or an external endpoint, the second loads a Hub model, and this project has its own evaluator. NSS's output stays in a file in the fit's scratch directory, which holds the training rows and is removed with them; only the fit's own event lines, which hold counts and names and no value, reach the job log. A fit that dies says where: the error's type and the frames it passed through, and its message only when this project's code raised it, since another library's message can quote the data.
+
+### D11 — who writes free text is a setting
+
+```mermaid
+flowchart LR
+  classDef gpu   fill:#7a3fd1,color:#fff,stroke:#5a2f9d
+  classDef cpu   fill:#1baf7a,color:#fff,stroke:#127a55
+  classDef data  fill:#6b7280,color:#fff,stroke:#4b5563
+
+  subgraph m["text_columns: model"]
+    M1["🧠 adapter writes<br/>the text with the row"]:::gpu --> M2["⚪ text agrees<br/>with its row"]:::data
+  end
+  subgraph p["text_columns: pool"]
+    P1["🧠 base model fills<br/>a pool once"]:::gpu --> P2["🎲 drawn apart<br/>from the row"]:::cpu --> P3["🛡️ source values<br/>rejected"]:::cpu
+  end
+```
+
+`model` is the default because text that agrees with its row is what a row-writing model is for. It carries no rejection of source values, which is the engine's main privacy question, so the default waited on copy readings for both modes. The local campaign took them on one table ([evidence](../designs/2026-12-11-b5-nemo-safe-synthesizer.md), §6): no product name or SKU the model wrote was a value of the source, a third of its brands were brands the source has, and a classifier told model-text rows from the source far less often than pool-text rows. The default stays `model`. That reading is a fifteen-minute fit; it is to be taken again on a long one, which is when a model starts returning what it has seen.
+
+### D12 — nine keys, and the base model is the launch's model
+
+`serving.model_uri` is the base NSS fine-tunes and the model the server serves; the same server answers B.2's free-text prompts on the base and row completions on an adapter. NSS picks a model's family from a name in its path, so a launch whose path names none is stopped before a worker starts.
+
+| Key | Default | What it does |
+|---|---|---|
+| `nemo.adapters_uri` | empty | where adapters are kept; empty is under the job's temp location, or `output/` in a checkout |
+| `nemo.text_columns` | `model` | D11 |
+| `nemo.fit_records` | unset | source records the fit shows the model; unset is NSS's rule |
+| `nemo.fit_seconds_cap` | 3600 | one table's fit stops here |
+| `nemo.records_per_example` | unset | records per training example and per completion; unset is what the served context holds |
+| `nemo.lora_rank` | 32 | the adapter's rank |
+| `nemo.row_temperature` | 0.9 | sampling temperature of row completions |
+| `nemo.sequences_per_request` | 64 | completions kept in flight |
+| `nemo.record_guide` | `off` | D13 |
+
+The fit is told the served context (`serving.vllm_max_model_len`) and trains inside it, since the server rejects a request whose prompt and budget exceed it.
+
+A training step's memory grows with the length of an example, and NSS's own recipe assumes a 40 GB GPU. When `nemo.records_per_example` is unset, a fit that runs out of accelerator memory starts again with half as many records an example (`nemo_fit_shrunk`), down to one; the manifest records the number the adapter was trained with, which is also how many records a completion then holds. A number the launch set is never changed: such a fit fails and says so.
+
+### D13 — a completion can be held to the record's schema, as a setting
+
+With `nemo.record_guide: schema` the model server holds each completion to one record: a JSON object of the model's columns in the order it was taught, each value of its column's JSON kind or null where the column is NULLABLE, a category of the reference sample where the column has a domain, and a number inside the reference sample's range. This is vLLM's structured outputs on the completions endpoint ([vLLM, Structured Outputs](https://docs.vllm.ai/en/latest/features/structured_outputs.html)), written without optional whitespace, the form the adapter was taught. The schema is built from the checks D7 applies (`parse.record_schema`), so what the guide allows is what the engine accepts, less what a schema cannot say: the range of a decimal or a timestamp, which travel as text, and what the table's record model checks. Those still decide. The ranges are not optional: the first guided launch had the categories without them and lost nearly every record of a 67-column table to two number columns. The request asks for compact output; a server that applies its own whitespace setting instead (vLLM 0.26's xgrammar backend reads it from the server's configuration, not the request) may put whitespace inside a record, which the reader of D7 does not mind.
+
+```mermaid
+flowchart LR
+  classDef gpu  fill:#7a3fd1,color:#fff,stroke:#5a2f9d
+  classDef cpu  fill:#1baf7a,color:#fff,stroke:#127a55
+  classDef data fill:#6b7280,color:#fff,stroke:#4b5563
+
+  subgraph off["record_guide: off"]
+    P1["⚪ prompt"]:::data --> M1["🧠 adapter<br/>writes freely"]:::gpu
+    M1 --> T1["⚪ several records<br/>a completion"]:::data
+    T1 --> C1["🛡️ parse, check<br/>refuse, redraw"]:::cpu
+  end
+  subgraph schema["record_guide: schema"]
+    P2["⚪ prompt<br/>+ record schema"]:::data --> M2["🧠 adapter<br/>held to the schema"]:::gpu
+    M2 --> T2["⚪ one record<br/>a completion"]:::data
+    T2 --> C2["🛡️ range, record model<br/>refuse, redraw"]:::cpu
+  end
+```
+
+It is `off` by default. NSS samples unguided unless asked (`generation.structured_generation.enabled`), and an adapter fitted long enough writes the table by itself, several records a completion. The guide is for the adapter that was not: a wide table, or a fit the clock cut short, whose completions are records with a category the column does not have. On the local campaign's 67-column table a fit of sixteen optimizer steps landed no row unguided and nearly every row asked when held to the schema ([evidence](../designs/2026-12-11-b5-nemo-safe-synthesizer.md)). What the guide cannot do is make the model's choice among the categories a good one: it turns a refused row into a landed row, and the evaluator's readings say what that row is worth.
+
+A guided launch sends one request a record, so `records_per_example` times as many as an unguided one; the prompt is the same in each. It is a setting and not a fallback the engine takes by itself: a batch's rows are the first valid records in seed order, and a switch that depended on what earlier batches saw would make them depend on the order of the batches. The setting shapes sampling only, so it is not part of the adapter's key: the same adapter serves both modes.
+
+## Alternatives considered
+
+- **Call NSS's own `generate`.** It imports its pinned vLLM in the calling process and holds the GPU beside this job's server. Rejected: one more server per worker for the same work, and no way to share it across SDK processes.
+- **Fit in `setup()`,** as the other fitted engines do. Rejected in Context: one fit per SDK process.
+- **Load adapters at run time.** Rejected in D5.
+- **Merge the adapter into the base and serve a model per table.** It needs no LoRA support in the server and costs a full copy of the weights per table and a server restart between tables. Kept as the fallback if the worker image's vLLM cannot load NSS's adapters.
+- **Install NSS into the workspace environment.** Impossible while it pins another pandas and torch than the lock.
+- **Let the model write keys and repair them afterwards.** Rejected in D6: integrity would become a measurement instead of a construction.
+- **Constrain decoding to the schema.** NSS offers it and warns it costs quality and time; rejection after the fact (D7) leaves the distribution alone. Left out until rejection is shown to cost too much.
+
+## Consequences
+
+- **A launch has a training phase before its first row.** Its length is bounded per table by `nemo.fit_seconds_cap`, and fits on one worker are serial. A cold relational launch pays one fit per table; a repeat launch pays none.
+- **A fit stopped by the cap is a shorter training, not a failure.** The manifest records what stopped it and the loss it reached.
+- **A launch can land fewer rows than asked** (D7), and a table can land none (D8) while its siblings land all of theirs.
+- **Adapters are trained on source rows.** The store must be as private as the source, and `nemo.adapters_uri` outlives a job when set.
+- **Seed sweeps share one adapter.** The fit's seed comes from the reference digest, not the launch's seed, so runs that differ only by seed sample one model: their spread is sampling spread.
+- **Workers need a second environment,** hence a second, larger image, which only b5 launches pull.
+- **The base model's path must name its family.**
+- **Not parent-conditioned.** A child's non-key columns are sampled without reading the parent row they will sit beside.
+- **A served context shorter than the fit's rejects every completion.** The fit sizes its token budget to `serving.vllm_max_model_len`. Where the client has to clamp the served context to the GPU's free memory, requests exceed it and the table fails; the remedy is a context the card holds, which is also the adapter's key, so the table is fitted again.
+- **`GenerateRecordsDoFn` no longer releases a shared engine's client early.** The DoFn that built a shared engine used to tear its model client down with itself while siblings still held the engine; harmless when the model was asked once at setup, it would terminate the server under an engine that asks on every batch. The last holder releases it now, for every engine.
+- **Three things about NSS are relied on and not public API:** three backend methods, the prompt builder, and the minimum-rows check. The exact pin and the tests that name them are the guard.
+
+## Acceptance
+
+Closed by tests on this branch:
+
+- The engine contract of [ADR 0006](0006-generation-engine-abc.md) on a fitted adapter; refusal by reason; a short batch counted.
+- A CPU fit of a random two-layer model through the real NSS backend leaves an adapter and a manifest that validates against the engine's schema; the three refusals of D8 each leave a failed manifest.
+- On DirectRunner with fakes: both fits published before the first batch of either table; a second launch fits nothing; a failed fit sends its own table to the DLQ and the other lands every row; a child's key column holds its parent's landed keys.
+
+- In CI (`nemo.yml`): the runtime's lock is current, its environment imports nothing of the generator's, and `docker/nemo/Dockerfile` builds on a stand-in for the project's image, self-check included.
+- On the local stack with a real model (2026-12-11, `scripts/local/run_local.py`, TinyLlama on Metal, the public card-payments table): the fit ran inside `FitAdapterDoFn`, the adapter was published, the local server started with it, every row asked for landed with unique keys and an empty DLQ; the same launch again found the adapter (`nemo_fit_cached`) and trained nothing.
+- The local campaign (2026-12-11 and 12, on Metal, [the evidence](../designs/2026-12-11-b5-nemo-safe-synthesizer.md)): every narrow table lands every row asked, the wide ones only under `nemo.record_guide: schema`; the card payments at the other engines' size, three seeds at 60 cards, land every row with unique keys, no orphan and an empty DLQ, and are read beside the other engines' stored sweeps; both modes of D11 are read for copies.
+
+Open:
+
+1. The worker image builds, and its vLLM serves an NSS adapter (rank-stabilised LoRA) over `/v1/completions` on a CUDA machine. Read from the source of the image's vLLM release and not yet run: [`vllm/lora/peft_helper.py` at v0.26.0](https://github.com/vllm-project/vllm/blob/v0.26.0/vllm/lora/peft_helper.py) accepts `use_rslora`, drops the configuration keys it does not know (a newer PEFT writes many) and refuses only DoRA, a bias and `modules_to_save`, none of which NSS's adapter has; [`vllm/config/lora.py`](https://github.com/vllm-project/vllm/blob/v0.26.0/vllm/config/lora.py) allows every rank `nemo.lora_rank` offers.
+2. A fit on CUDA at each precision: bfloat16 (L4, A100) and float16 with the adapter in float32 (T4); the memory rule of D12 (`nemo_fit_shrunk`) on a GPU that needs it.
+3. A Dataflow launch on GPU workers: one table, then a relational model, with `nemo_fit_published` once per table and a second launch that fits nothing (tiers `B5S0`, `B5T4`, `B5T4w` of `public_cloud/deploy/gcp/tiers.yaml`).

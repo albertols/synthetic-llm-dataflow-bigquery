@@ -120,7 +120,7 @@ export const evaluationDataHistoryRowSchema = z.object({
       /** Aggregate score for this table, rolled up from its metrics. */
       table_score: z.number().nullable(),
     })),
-  /** b1_rag | b2_library — generation engine used. */
+  /** b1_rag | b2_library | b5_nemo_safe_synthesizer — generation engine used. */
   engine: z.string().nullable(),
   /** gs:// URI of the LLM weights used for generation. */
   llm_model_uri: z.string().nullable(),
@@ -368,7 +368,7 @@ export const validationRunsRowSchema = z.object({
   reference_table: z.string().nullable(),
   /** Destination table for valid synthetic rows. */
   landing_table: z.string().nullable(),
-  /** b1_rag | b2_library. */
+  /** b1_rag | b2_library | b5_nemo_safe_synthesizer. */
   engine: z.string().nullable(),
   /** gs:// URI of the LLM weights used. */
   model_uri: z.string().nullable(),

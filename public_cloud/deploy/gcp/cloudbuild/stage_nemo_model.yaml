@@ -1,0 +1,86 @@
+#  Copyright 2026 The synthetic-llm-dataflow-bigquery Authors
+#
+#  Licensed under the Apache License, Version 2.0 (the "License");
+#  you may not use this file except in compliance with the License.
+#  You may obtain a copy of the License at
+#
+#      https://www.apache.org/licenses/LICENSE-2.0
+#
+#  Unless required by applicable law or agreed to in writing, software
+#  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#  See the License for the specific language governing permissions and
+#  limitations under the License.
+# Stage the base model of `b5_nemo_safe_synthesizer` (ADR 0054) into the
+# models bucket: SmolLM3-3B, the model NVIDIA NeMo Safe Synthesizer's own
+# defaults fine-tune. A ONE-OFF setup download at a pinned revision, checked
+# against the weights' sha256: nothing reads the Hub at run time (hard
+# constraint 2), and the path names the family NeMo picks the prompt
+# template by.
+
+steps:
+  - id: download-and-validate
+    name: python:3.14-slim
+    script: |
+      #!/usr/bin/env bash
+      set -euo pipefail
+      pip install --quiet "huggingface_hub>=1.0"
+      python3 - <<'PYEOF'
+      import hashlib, sys
+      from pathlib import Path
+
+      from huggingface_hub import snapshot_download
+
+      REPO = "HuggingFaceTB/SmolLM3-3B"
+      REVISION = "a07cc9a04f16550a088caea529712d1d335b0ac1"
+      TARGET = Path("/workspace/models/smollm3/3b/v1")
+      SHA256 = {
+          "model-00001-of-00002.safetensors":
+              "e5eed4113a925264c33e3cdf76cd9f547c06a207ef2270914a7274a2bf685ffd",
+          "model-00002-of-00002.safetensors":
+              "6c3ad90646457295723e4da5ee8afac47006e20407b122df5174693dd8d68a43",
+      }
+      REQUIRED = [
+          "config.json", "generation_config.json", "chat_template.jinja",
+          "tokenizer.json", "tokenizer_config.json", "special_tokens_map.json",
+          "model.safetensors.index.json", *SHA256,
+      ]
+
+      snapshot_download(REPO, revision=REVISION, local_dir=str(TARGET),
+                        allow_patterns=REQUIRED)
+
+      failures = []
+      for name in REQUIRED:
+          path = TARGET / name
+          if not path.is_file() or path.stat().st_size == 0:
+              failures.append(f"{name}: missing or empty")
+      for name, expected in SHA256.items():
+          path = TARGET / name
+          if not path.is_file():
+              continue
+          digest = hashlib.sha256()
+          with path.open("rb") as handle:
+              for block in iter(lambda: handle.read(1 << 22), b""):
+                  digest.update(block)
+          if digest.hexdigest() != expected:
+              failures.append(f"{name}: sha256 {digest.hexdigest()} != {expected}")
+      if failures:
+          print("MANIFEST VALIDATION FAILED:", *failures, sep="\n  ")
+          sys.exit(1)
+      # The download's own bookkeeping does not belong in the bucket.
+      for extra in TARGET.glob(".cache"):
+          import shutil; shutil.rmtree(extra)
+      print(f"manifest OK: {REPO}@{REVISION[:12]} complete and verified")
+      PYEOF
+
+  - id: upload
+    name: gcr.io/cloud-builders/gsutil
+    args: ["-m", "cp", "-r", "/workspace/models/smollm3",
+           "gs://${_MODELS_BUCKET}/synthetic/models/"]
+
+options:
+  logging: CLOUD_LOGGING_ONLY
+  diskSizeGb: 100
+timeout: 3600s
+substitutions:
+  _MODELS_BUCKET: unset

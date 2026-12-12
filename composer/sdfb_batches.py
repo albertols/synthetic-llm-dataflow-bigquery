@@ -103,9 +103,9 @@ from typing import Any, Literal
 import yaml
 
 __all__ = [
-    "BUNDLE_GROUP", "BUNDLE_LAUNCH", "BUNDLE_WAIT",
+    "A100_ACCELERATOR", "BUNDLE_GROUP", "BUNDLE_LAUNCH", "BUNDLE_WAIT",
     "CAPACITY_FIRST_BACKOFF_SECONDS", "DEFAULT_MAX_TABLES_PER_JOB",
-    "FILE_HARDWARE_KEYS", "GENERATION_TASKS", "L4_ACCELERATOR",
+    "FILE_HARDWARE_KEYS", "GENERATION_TASKS", "GPU_PROFILES", "L4_ACCELERATOR",
     "MISSING_REASON_COLUMN", "T4_ACCELERATOR", "TERMINAL_TI_STATES",
     "VERDICT_FAILED_BLOCKER", "VERDICT_FAILED_PREFLIGHT", "VERDICT_NO_ROW",
     "VERDICT_PASSED", "ConfigInput", "Layers", "PlanError", "TablesMode",
@@ -134,6 +134,16 @@ L4_ACCELERATOR = (
     "worker_accelerator=type:nvidia-l4;count:1;install-nvidia-driver")
 T4_ACCELERATOR = ("worker_accelerator=type:nvidia-tesla-t4;count:1;"
                   "install-nvidia-driver:5xx")
+A100_ACCELERATOR = (
+    "worker_accelerator=type:nvidia-tesla-a100;count:1;install-nvidia-driver")
+# A GPU profile's worker machine and accelerator experiment. An A100 (40 GB)
+# attaches to an A2 machine only; it is the GPU NeMo Safe Synthesizer's own
+# fine-tuning recipe is written for (ADR 0054).
+GPU_PROFILES: dict[str, tuple[str, str]] = {
+    "l4": ("g2-standard-8", L4_ACCELERATOR),
+    "t4": ("n1-standard-8", T4_ACCELERATOR),
+    "a100": ("a2-highgpu-1g", A100_ACCELERATOR),
+}
 # The DAG folder's files (deploy workflow 3 copies generator.yaml beside the
 # DAG and fills the overlay's markers).
 GENERATOR_YAML = "generator.yaml"
@@ -386,7 +396,7 @@ def parse_config(config: ConfigInput) -> dict[str, Any]:
 # accepts, None for any non-empty text.
 FILE_HARDWARE_KEYS: dict[str, tuple[str, ...] | None] = {
     "client_type": ("vllm", "fake"),
-    "gpu": ("l4", "t4"),
+    "gpu": tuple(GPU_PROFILES),
     "sdk_containers": ("multi", "single"),
     "launcher_machine_type": None,
 }
@@ -879,19 +889,20 @@ def launch_environment(params: Mapping[str, Any], *,
   the machines). Each conditional experiment is `upload_graph` when it does
   not apply, as master renders it (Dataflow drops the duplicate)."""
   vllm = params["client_type"] == "vllm"
-  l4 = params["gpu"] == "l4"
+  # A profile the table does not hold is the T4's, as it was when the choice
+  # was l4 or not.
+  gpu_machine, accelerator = GPU_PROFILES.get(params["gpu"], GPU_PROFILES["t4"])
   single = vllm and params["sdk_containers"] == "single"
   experiments = [
       "use_runner_v2",
       "upload_graph",
       "enable_secure_boot",
-      (L4_ACCELERATOR if l4 else T4_ACCELERATOR) if vllm else "upload_graph",
+      accelerator if vllm else "upload_graph",
       "automatically_use_created_reservation" if vllm else "upload_graph",
       "no_use_multiple_sdk_containers" if single else "upload_graph",
       *constants["network_tag_experiments"],
   ]
-  machine = (("g2-standard-8" if l4 else "n1-standard-8")
-             if vllm else "e2-standard-8")
+  machine = gpu_machine if vllm else "e2-standard-8"
   bucket = constants["bucket_path"]
   return {
       "tempLocation": f"gs://{bucket}/temp/",

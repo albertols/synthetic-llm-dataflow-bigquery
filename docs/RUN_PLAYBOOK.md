@@ -244,6 +244,114 @@ has).
 
 ---
 
+### 0c. Workflow 1 for the NeMo worker image (untracked workflows)
+
+`b5_nemo_safe_synthesizer` ([ADR 0054](adr/0054-b5-nemo-safe-synthesizer.md))
+trains on the workers, in an environment the main image does not hold. A
+deployment that wants the engine builds a second image on top of the first
+and tells the first where it is. Nothing changes for a deployment that does
+not: the two edits are additions, and without them a b5 launch says its
+workers have no NeMo environment.
+
+```mermaid
+flowchart LR
+  classDef store fill:#2a78d6,color:#fff,stroke:#1d5599
+  classDef cpu   fill:#1baf7a,color:#fff,stroke:#127a55
+  classDef gpu   fill:#7a3fd1,color:#fff,stroke:#5a2f9d
+
+  D1["⚙️ docker/Dockerfile"]:::cpu --> I1[("📄 $IMG:$VER<br/>launcher + workers")]:::store
+  I1 -- "BASE_IMAGE" --> D2["⚙️ docker/nemo/Dockerfile"]:::cpu
+  D2 --> I2[("📄 $IMG-nemo:$VER<br/>b5 workers only")]:::store
+  I1 -. "bakes its coordinate" .-> I2
+  I1 --> L["⚙️ Flex launcher"]:::cpu
+  L -- "engine = b5" --> W["🧠 workers pull<br/>$IMG-nemo:$VER"]:::gpu
+  L -- "any other engine" --> W2["🧠 workers pull<br/>$IMG:$VER"]:::gpu
+```
+
+| Workflow | Step | Edit |
+|---|---|---|
+| `1_build_python_beam.yaml` | the `docker build` | add `--build-arg SDFB_NEMO_SDK_CONTAINER_IMAGE_ARG=${IMG}-nemo:${RELEASE_VERSION} \` beside the `SDFB_SDK_CONTAINER_IMAGE_ARG` line |
+| `1_build_python_beam.yaml` | after the push of `$IMG:$RELEASE_VERSION` | add the step "Build and push the NeMo worker image" (below) |
+
+```yaml
+      - name: "Build and push the NeMo worker image"
+        run: |
+          docker build -f docker/nemo/Dockerfile \
+            --build-arg BASE_IMAGE=${IMG}:${RELEASE_VERSION} \
+            -t ${IMG}-nemo:${RELEASE_VERSION} .
+          docker push ${IMG}-nemo:${RELEASE_VERSION}
+```
+
+The suffix is on the image **name**. The step installs
+`packages/sdfb-nemo` from its own `uv.lock` with `uv sync --frozen`, so the
+package index the main build reaches must also serve that lock's wheels
+(torch and its CUDA runtime are the large ones). The build ends by importing
+the training stack and checking the methods `sdfb_nemo.backend` overrides: a
+NeMo release the code was not written against fails the build, not a job.
+
+Workflows 2 and 3 do not change: the template is the main image's, and the
+DAG's `engine` parameter already lists the name.
+
+Before the first launch:
+
+| What | Where | Note |
+|---|---|---|
+| a base model NeMo has a family for | `gs://<bucket>/synthetic/models/<family>/<model>/<version>/` | the path must contain `smollm3`, `qwen`, `mistral`, `tinyllama`, `llama32`, `smollm2`, `nemotron` or `granite`; it is the launch's `serving.model_uri` |
+| an adapter prefix | `nemo.adapters_uri` in the launch's config file | optional: empty keeps adapters under the job's temp location, where a bucket lifecycle may delete them and the next launch trains again; adapters are trained on source rows, so the prefix is as private as the source |
+| a batch of hundreds of rows | `generation.batch_size` (256 or more) | one batch is one sampling loop |
+
+**Launching it.** The DAG's `engine` parameter is `b5_nemo_safe_synthesizer`,
+and the launch's config file ([§2b](#2b-launch-with-a-config-file)) carries
+what the engine needs beside it:
+
+```yaml
+generation:
+  batch_size: 256            # one batch is one sampling loop
+serving:
+  model_uri: gs://<bucket>/synthetic/models/smollm3/3b/v1/   # the base NeMo fine-tunes; the server serves it too
+  gpu: l4                    # or a100 where the region has it; t4 needs a shorter context (below)
+nemo:
+  adapters_uri: gs://<private bucket>/synthetic/adapters     # optional; keeps adapters across jobs
+```
+
+What a job's log shows, in order:
+
+| Milestone | Where | Reads |
+|---|---|---|
+| `nemo_fit_planned` | launcher | per table: the adapter's key, how many columns the model writes, where the adapter goes |
+| `nemo_worker_image_unset` | launcher, WARNING | the image bakes no NeMo coordinate: workers run the main image and a fit fails there |
+| `nemo_fit_start` … `nemo_fit_plan` | worker, the table's `FitAdapter` step | the fit's process is up; then its rows, columns, tokens a record, records an example, device and precision |
+| `nemo_fit_begin` … `nemo_fit_progress` … `nemo_fit_done` | worker, the table's `FitAdapter` step | steps, loss, peak memory, what stopped the fit (`records`, or `seconds` at `nemo.fit_seconds_cap`) |
+| `nemo_fit_failed` | worker, ERROR | a fit that did not end by itself: `silent=True` (nothing printed for ten minutes) or `timed_out=True` (past its bound), and `where=` the frames it stood in. It is tried once more |
+| `nemo_fit_shrunk` | worker | the GPU ran out of memory: the fit started again with half as many records an example |
+| `nemo_fit_published` / `nemo_fit_cached` | worker | trained and stored, or found: a repeat launch on the same sample and settings shows `cached` for every table and trains nothing |
+| `vllm_adapters` | worker | the server starts with every fitted adapter of the job |
+| `nemo_ready` / `nemo_adapter_missing` | worker, per engine | the engine found its adapter, or did not: that table's batches then fail to the DLQ (`engine_failure`) and the others land |
+| `nemo_sampled` | worker, per batch | sequences asked, records drawn, valid, refused by reason, rows short |
+
+Sizing, none of it measured on Dataflow yet ([ADR 0054](adr/0054-b5-nemo-safe-synthesizer.md), Acceptance):
+
+- **The fit is serial per worker and every table waits on all of them**: a
+  relational launch of N tables pays up to N × `nemo.fit_seconds_cap` before
+  its first row, once. The cap bounds it; a fit stopped by the cap is a
+  shorter training, not a failure.
+- **Memory.** A training step's memory grows with the example's length, which
+  is `records_per_example` records plus the schema prompt, inside
+  `serving.vllm_max_model_len`. The fit halves the records by itself when the
+  GPU runs out; on a T4 start lower, with `vllm_max_model_len: '4096'`.
+- **Precision.** bfloat16 on an L4 or an A100 (NeMo's own settings); on a T4
+  the fit runs float16 with the adapter kept in float32.
+- **A wide table, or a fit the cap cut short.** Read `nemo_sampled`: when
+  most refusals are `domain:<column>`, `invalid_json` or `unknown_column` and
+  batches come out `short`, the adapter has not learnt the table. Raise
+  `nemo.fit_seconds_cap`, or set `nemo.record_guide: schema` and launch
+  again: the server then holds each completion to one record of the table's
+  schema, on the adapter already stored (no new fit), at one request a record
+  ([ADR 0054](adr/0054-b5-nemo-safe-synthesizer.md) D13).
+- **The first launch of a new image** should be one table with `num_rows` in
+  the hundreds: it proves the image's vLLM loads NeMo's adapter before a
+  whole model is paid for.
+
 ## 1. GPU verdict — Gemma cannot run on T4
 
 **Gemma (2/3/3n/4, including AWQ/GPTQ-quantized variants) does not run on
