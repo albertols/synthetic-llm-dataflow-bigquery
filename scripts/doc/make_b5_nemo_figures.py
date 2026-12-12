@@ -33,7 +33,7 @@ Writes, under docs/designs/assets/, one figure per claim:
       On one narrow table, the share of the lines the engine accepts
       against the length of the fit.
   b5-nemo-fixes.png
-      Three defects that launches on real tables found, before and after
+      Four defects that launches on real tables found, before and after
       each fix.
   b5-nemo-launch.png
       A cold launch is mostly the fit; a launch that finds its adapter is
@@ -136,6 +136,8 @@ class Launch(NamedTuple):
   found: bool = False
   # nemo.record_guide of the launch.
   guide: str = "off"
+  # What else tells this launch from another of the same table.
+  variant: str = ""
 
 
 # What a refusal reason is, for the figure: the record is not a JSON object
@@ -686,6 +688,49 @@ LAUNCHES: dict[str, Launch] = {
             launch_s=692.5,
             generate_s=None,
             found=True),
+    # Who writes the free text (2026-12-12): thelook's product catalogue
+    # (`thelook_text.catalog`: a name, a brand and an SKU among nine
+    # columns), SmolLM3 3B, 300 rows, once with nemo.text_columns `model`
+    # and once with `pool`. Two fits: the columns the model writes are part
+    # of the adapter's key.
+    "text_model":
+        Launch(
+            run="20261212T011250Z-catalog-b5_nemo_safe_synthesizer-b5-text-model",
+            table="thelook_text.catalog",
+            base="SmolLM3 3B",
+            columns=9,
+            fit=Fit(46, 909.4, 2.5917, 2.1636, "seconds", 10),
+            requested=300,
+            drawn=321,
+            valid=302,
+            short=0,
+            reasons={
+                "invalid_json": 10,
+                "domain:category": 4,
+                "range:id": 4,
+                "domain:department": 1,
+            },
+            launch_s=1052.9,
+            generate_s=None,
+            variant="text by the model"),
+    "text_pool":
+        Launch(
+            run="20261212T013100Z-catalog-b5_nemo_safe_synthesizer-b5-text-pool",
+            table="thelook_text.catalog",
+            base="SmolLM3 3B",
+            columns=6,
+            fit=Fit(103, 907.5, 1.6435, 0.9551, "seconds", 10),
+            requested=300,
+            drawn=451,
+            valid=419,
+            short=0,
+            reasons={
+                "truncated": 30,
+                "domain:category": 2,
+            },
+            launch_s=974.4,
+            generate_s=None,
+            variant="text by the pool"),
     # The wide tables unguided again, on the final reader (2026-12-12), a few
     # rows each: `certificates` on the first pass's adapter, `applications`
     # on the 94-column adapter the guided launch below fitted.
@@ -940,6 +985,29 @@ FIXES: tuple[Fix, ...] = (
 # model writing NULL in two columns less often than the source.
 NULL_PATTERN_BEFORE, NULL_PATTERN_AFTER = 0.9973, 0.2038
 PEOPLE_AUC_BEFORE, PEOPLE_AUC_AFTER = 1.0000, 0.7381
+
+
+class Text(NamedTuple):
+  """One setting of nemo.text_columns on `thelook_text.catalog`: the
+    evaluator's readings of the table and of its three text columns."""
+  setting: str
+  launch: str  # key of LAUNCHES
+  auc: float  # table.detection_auc
+  pmse: float  # table.pmse_ratio
+  trend: float  # table.pair_trend_score
+  coverage: float  # row.coverage
+  # Per text column (name, brand, sku):
+  copies: tuple[float, float, float]  # field.substantive_copy_rate
+  novel: tuple[float, float, float]  # column.novelty_mass
+  shape: tuple[float, float, float]  # field.shape_adherence
+
+
+TEXT: tuple[Text, ...] = (
+    Text("model", "text_model", 0.649, 2.6, 0.845, 0.873, (0.000, 0.017, 0.000),
+         (1.000, 0.659, 1.000), (0.023, 0.853, 0.000)),
+    Text("pool", "text_pool", 0.980, 9.9, 0.933, 0.940, (0.000, 0.000, 0.000),
+         (1.000, 1.000, 1.000), (1.000, 1.000, 0.090)),
+)
 
 
 class Beside(NamedTuple):
@@ -1201,16 +1269,17 @@ def _groups(launch: Launch) -> list[tuple[str, int]]:
 # the launch of each on the engine as it is after the campaign's fixes,
 # where there is one.
 CAMPAIGN = ("thelook_orders", "thelook_order_items", "thelook_products",
-            "thelook_users", "people_again", "payments", "accidents_again",
-            "trips_again", "certificates_again", "certificates_guided",
-            "applications_again", "applications_guided")
+            "thelook_users", "text_pool", "text_model", "people_again",
+            "payments", "accidents_again", "trips_again", "certificates_again",
+            "certificates_guided", "applications_again", "applications_guided")
 
 
 def fig_tables():
   """Per campaign table, by width: what the engine accepted of what the
     model wrote, and the rows that landed of those asked."""
   shown = sorted((k for k in CAMPAIGN if k in LAUNCHES),
-                 key=lambda k: (LAUNCHES[k].columns, LAUNCHES[k].guide))
+                 key=lambda k:
+                 (LAUNCHES[k].columns, LAUNCHES[k].table, LAUNCHES[k].guide))
   fig, ax = plt.subplots(figsize=(12.4, 0.62 * len(shown) + 1.9))
   _style(ax)
   tones = [ENGINES["b5"][1], "#5b6672", "#8a96a3", REFUSED_GREY]
@@ -1240,6 +1309,8 @@ def fig_tables():
     fit = launch.fit
     assert fit is not None
     guided = " · guided" if launch.guide == "schema" else ""
+    if launch.variant:
+      guided = f" · {launch.variant}"
     ax.text(
         -0.012,
         row, f"{launch.table}{guided}\n{launch.columns} columns · "
@@ -1329,7 +1400,7 @@ def fig_fit_length():
 def fig_fixes():
   """Before and after each defect the first launches found."""
   fig, (left, right) = plt.subplots(
-      1, 2, figsize=(12.4, 4.3), gridspec_kw={"width_ratios": [2.4, 1]})
+      1, 2, figsize=(12.4, 5.2), gridspec_kw={"width_ratios": [2.4, 1]})
   tones = [ENGINES["b5"][1], "#5b6672", "#8a96a3", REFUSED_GREY]
   _style(left)
   row = 0
@@ -1411,12 +1482,12 @@ def fig_fixes():
       color=MUTED,
       fontsize=9)
   _suptitle(
-      fig, "Three defects that launches on real tables found, before and "
+      fig, "Four defects that launches on real tables found, before and "
       "after each fix",
       "the same adapter before and after on the left (a fix to how a "
       "completion is read needs no new fit) · on the right the column was "
       "fitted again")
-  fig.subplots_adjust(left=0.2, right=0.985, top=0.68, bottom=0.17, wspace=0.42)
+  fig.subplots_adjust(left=0.2, right=0.985, top=0.73, bottom=0.15, wspace=0.42)
   _save(fig, "fixes")
 
 
@@ -1617,6 +1688,29 @@ def fixes_table() -> str:
   return "\n".join(lines)
 
 
+def text_table() -> str:
+  lines = [
+      "| `nemo.text_columns` | columns the model writes | optimizer steps | "
+      "detection AUC | pMSE ratio | pair trend | source rows with a "
+      "neighbour | copies of a source value (name / brand / sku) | values "
+      "the source has not (name / brand / sku) | values of the source's "
+      "shape (name / brand / sku) |",
+      "|---|---:|---:|---:|---:|---:|---:|---|---|---|",
+  ]
+
+  def three(values: tuple[float, float, float]) -> str:
+    return " / ".join(f"{100 * value:.1f} %" for value in values)
+
+  for row in TEXT:
+    launch = LAUNCHES[row.launch]
+    assert launch.fit is not None
+    lines.append(f"| `{row.setting}` | {launch.columns} | {launch.fit.steps} | "
+                 f"{row.auc:.3f} | {row.pmse:.1f} | {row.trend:.3f} | "
+                 f"{100 * row.coverage:.1f} % | {three(row.copies)} | "
+                 f"{three(row.novel)} | {three(row.shape)} |")
+  return "\n".join(lines)
+
+
 def beside_table() -> str:
   lines = [
       "| table | asked | engine | runs | detection AUC | pMSE ratio | pair "
@@ -1662,6 +1756,7 @@ TABLES = {
     "probes": probes_table,
     "beside": beside_table,
     "fixes": fixes_table,
+    "text": text_table,
     "readings": readings_table,
     "refusals": refusals_table,
 }

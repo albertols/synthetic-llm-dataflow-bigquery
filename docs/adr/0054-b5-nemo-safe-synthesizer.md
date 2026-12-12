@@ -164,7 +164,7 @@ flowchart LR
   end
 ```
 
-`model` is the default because text that agrees with its row is what a row-writing model is for. It carries no rejection of source values, which is the engine's main privacy question: the campaign reports copy readings for both modes before this default is confirmed.
+`model` is the default because text that agrees with its row is what a row-writing model is for. It carries no rejection of source values, which is the engine's main privacy question, so the default waited on copy readings for both modes. The local campaign took them on one table ([evidence](../designs/2026-12-11-b5-nemo-safe-synthesizer.md), §6): no product name or SKU the model wrote was a value of the source, a third of its brands were brands the source has, and a classifier told model-text rows from the source far less often than pool-text rows. The default stays `model`. That reading is a fifteen-minute fit; it is to be taken again on a long one, which is when a model starts returning what it has seen.
 
 ### D12 — nine keys, and the base model is the launch's model
 
