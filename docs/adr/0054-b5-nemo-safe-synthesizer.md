@@ -232,7 +232,7 @@ A guided launch sends one request a record, so `records_per_example` times as ma
 - **Adapters are trained on source rows.** The store must be as private as the source, and `nemo.adapters_uri` outlives a job when set.
 - **Seed sweeps share one adapter.** The fit's seed comes from the reference digest, not the launch's seed, so runs that differ only by seed sample one model: their spread is sampling spread.
 - **Workers need a second environment,** hence a second, larger image, which only b5 launches pull.
-- **The base model's path must name its family.**
+- **The base model's path must name its family.** The launcher refuses one that does not, and so does the generation DAG's `route` task (`composer/sdfb_batches.py::check_nemo_base`), before the Flex launcher pulls its image.
 - **Not parent-conditioned.** A child's non-key columns are sampled without reading the parent row they will sit beside.
 - **A served context shorter than the fit's rejects every completion.** The fit sizes its token budget to `serving.vllm_max_model_len`. Where the client has to clamp the served context to the GPU's free memory, requests exceed it and the table fails; the remedy is a context the card holds, which is also the adapter's key, so the table is fitted again.
 - **`GenerateRecordsDoFn` no longer releases a shared engine's client early.** The DoFn that built a shared engine used to tear its model client down with itself while siblings still held the engine; harmless when the model was asked once at setup, it would terminate the server under an engine that asks on every batch. The last holder releases it now, for every engine.

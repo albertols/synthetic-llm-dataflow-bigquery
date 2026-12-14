@@ -35,6 +35,9 @@ PyYAML only, what the DAG needs:
     with_file_hardware the file's serving.client_type / gpu /
                        sdk_containers / launcher_machine_type over the
                        params, for the hardware the DAG itself builds
+    check_nemo_base    a b5_nemo_safe_synthesizer launch's base model names
+                       a family NeMo Safe Synthesizer has (sdfb-core's
+                       BASE_FAMILIES, mirrored), before any launch
     plan_batches       the batches of sdfb_core.launch.batches
                        (first-fit-decreasing over whole components)
     planning_inputs    the model file and K the batch launchers will plan
@@ -73,7 +76,8 @@ Parity tests pin `cli_text` to sdfb-core's text of every yaml value, the
 digest to `defaults_digest`, an explicit launch to master's recorded launch
 (packages/sdfb-tests/tests/unit/composer/test_launch_helpers.py), and
 `plan_batches` to sdfb-core's on every committed model and on generated
-forests of up to 120 tables (test_sdfb_batches.py).
+forests of up to 120 tables, and `NEMO_BASE_FAMILIES` to sdfb-core's
+`BASE_FAMILIES` (test_sdfb_batches.py).
 
 The launcher stays authoritative: every batch job plans again from the same
 model and K and stops when its count differs from `batch_count`. The planner
@@ -106,11 +110,12 @@ __all__ = [
     "A100_ACCELERATOR", "BUNDLE_GROUP", "BUNDLE_LAUNCH", "BUNDLE_WAIT",
     "CAPACITY_FIRST_BACKOFF_SECONDS", "DEFAULT_MAX_TABLES_PER_JOB",
     "FILE_HARDWARE_KEYS", "GENERATION_TASKS", "GPU_PROFILES", "L4_ACCELERATOR",
-    "MISSING_REASON_COLUMN", "T4_ACCELERATOR", "TERMINAL_TI_STATES",
-    "VERDICT_FAILED_BLOCKER", "VERDICT_FAILED_PREFLIGHT", "VERDICT_NO_ROW",
-    "VERDICT_PASSED", "ConfigInput", "Layers", "PlanError", "TablesMode",
-    "batch_failure_message", "batch_job_name", "batch_parameters",
-    "bundle_failures", "capacity_backoff_seconds", "capacity_reason",
+    "MISSING_REASON_COLUMN", "NEMO_BASE_FAMILIES", "NEMO_ENGINE",
+    "T4_ACCELERATOR", "TERMINAL_TI_STATES", "VERDICT_FAILED_BLOCKER",
+    "VERDICT_FAILED_PREFLIGHT", "VERDICT_NO_ROW", "VERDICT_PASSED",
+    "ConfigInput", "Layers", "PlanError", "TablesMode", "batch_failure_message",
+    "batch_job_name", "batch_parameters", "bundle_failures",
+    "capacity_backoff_seconds", "capacity_reason", "check_nemo_base",
     "cli_text", "common_parameters", "dag_constants", "decode_object",
     "evaluation_body", "explicit_body", "failed_tables", "gate_wait_line",
     "is_capacity_failure", "is_missing_reason_column", "launch_blocker",
@@ -144,6 +149,13 @@ GPU_PROFILES: dict[str, tuple[str, str]] = {
     "t4": ("n1-standard-8", T4_ACCELERATOR),
     "a100": ("a2-highgpu-1g", A100_ACCELERATOR),
 }
+# b5_nemo_safe_synthesizer fine-tunes serving.model_uri, and NeMo Safe
+# Synthesizer picks the model's family from the first of these names found in
+# the whole URI (sdfb-core's engine name and BASE_FAMILIES, in their order;
+# a parity test pins both). ADR 0054.
+NEMO_ENGINE = "b5_nemo_safe_synthesizer"
+NEMO_BASE_FAMILIES = ("tinyllama", "qwen", "llama32", "smollm2", "smollm3",
+                      "mistral", "nemotron", "granite")
 # The DAG folder's files (deploy workflow 3 copies generator.yaml beside the
 # DAG and fills the overlay's markers).
 GENERATOR_YAML = "generator.yaml"
@@ -435,6 +447,48 @@ def with_file_hardware(params: Mapping[str, Any],
                       f"{value!r}")
     out[key] = value
   return out
+
+
+def _file_value(config: ConfigInput, section: str, key: str) -> Any:
+  """A config file's section.key, None when the file does not set it."""
+  values = parse_config(config).get(section)
+  if values is None:
+    return None
+  if not isinstance(values, Mapping):
+    raise PlanError(f"config_uri: section {section!r} must be a mapping, got "
+                    f"{values!r}")
+  return values.get(key)
+
+
+def check_nemo_base(params: Mapping[str, Any], config: ConfigInput,
+                    layers: Layers) -> None:
+  """Refuse a b5_nemo_safe_synthesizer launch whose base model names no
+  family NeMo Safe Synthesizer has, before any launch (ADR 0054).
+
+  The launcher refuses it too (sdfb_beam.nemo.launch.check_launch), but only
+  once the Flex launcher has pulled its image. The engine and the model are
+  read as the launcher reads them: the config file's generation.engine and
+  serving.model_uri win over the param and the overlay. A fake client
+  fine-tunes nothing, so its launch is not checked. `params` carry the
+  file's hardware already (`with_file_hardware`)."""
+  engine = _file_value(config, "generation", "engine")
+  if engine is None:
+    engine = params.get("engine", "")
+  if cli_text(engine) != NEMO_ENGINE or params.get("client_type") == "fake":
+    return
+  model_uri = _file_value(config, "serving", "model_uri")
+  if model_uri is None:
+    model_uri = _overlaid(layers).get("model_uri")
+  uri = cli_text(model_uri)
+  if any(name in uri.lower() for name in NEMO_BASE_FAMILIES):
+    return
+  families = ", ".join(NEMO_BASE_FAMILIES)
+  raise PlanError(
+      f"engine={NEMO_ENGINE} fine-tunes serving.model_uri, and NeMo Safe "
+      f"Synthesizer picks the model's family from a name in its path: "
+      f"{uri!r} holds none of {families}. Set serving.model_uri in the "
+      "launch's config_uri file to a base model staged under a path that "
+      "names it (docs/MODEL_LAYOUT.md).")
 
 
 def resolve_tables_mode(params: Mapping[str, object],

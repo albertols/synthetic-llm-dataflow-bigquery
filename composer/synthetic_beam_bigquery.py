@@ -74,7 +74,8 @@ VM are the Flex launch's own, so a file's `gpu: t4` or `client_type: fake`
 must reach them, not only the launcher. A file or a
 plan the DAG cannot use (`sdfb_batches.PlanError`: bad YAML, a bad
 `launch:` or `serving:` value, a missing or non-UTF-8 object, a model that
-is no gs:// file, K below one) fails `route` with `AirflowFailException`,
+is no gs:// file, K below one, a b5_nemo_safe_synthesizer base model whose
+path names no NeMo family) fails `route` with `AirflowFailException`,
 which is never retried: the same file fails the same way every time. Any
 other error (a transient GCS read) is retried as the environment says.
 Explicit: `route` mints the run id (`<dag run id>-<8 hex>`: a retrigger of
@@ -620,7 +621,8 @@ default_dag_params = {
             description="Generation engine. b5_nemo_safe_synthesizer "
             "fine-tunes the model of the overlay's serving.model_uri once "
             "per table before generating (ADR 0054): its workers run the "
-            "NeMo image, and the model's path must name its family.",
+            "NeMo image, and the model's path must name its family "
+            "(route refuses one that does not).",
         ),
     "batch_size":
         Param(
@@ -1116,7 +1118,8 @@ def route(**context) -> str:
   Reads `config_uri` only when it is set, and parses it once; its
   serving.client_type, gpu, sdk_containers and launcher_machine_type go over
   the params before any body is built (the hardware is the launch's own,
-  Rulings R16, R16b).
+  Rulings R16, R16b). A b5_nemo_safe_synthesizer launch whose base model
+  names no NeMo family is refused here (`check_nemo_base`, ADR 0054).
   Explicit: pushes `body` and
   returns `start_sdfb`. All: plans the batches and pushes the bodies, the
   base run id, the batch count, the model file, the batches, the banner and
@@ -1140,6 +1143,7 @@ def route(**context) -> str:
     config = sdfb_batches.parse_config(config_text)
     mode = sdfb_batches.resolve_tables_mode(params, config)
     params = sdfb_batches.with_file_hardware(params, config)
+    sdfb_batches.check_nemo_base(params, config, LAYERS)
     if mode == "explicit":
       pushed = {
           "body":
