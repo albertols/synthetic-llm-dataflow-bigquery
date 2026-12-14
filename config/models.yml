@@ -132,6 +132,9 @@ models:
     hf_repo: HuggingFaceTB/SmolLM3-3B
     download_hint: |
       hf download HuggingFaceTB/SmolLM3-3B --revision a07cc9a04f16550a088caea529712d1d335b0ac1 --local-dir models/smollm3-3b/v1
+    # The other bases b5 can fine-tune (TinyLlama, SmolLM2, Qwen, Granite,
+    # Mistral, Llama 3.2), each pinned with its bucket path:
+    # scripts/weights/nemo_bases.py (`list`, `probe`, `fetch`, `verify`).
 
 # Embedding models for B.1 RAG (M1 §7).
 embedders:

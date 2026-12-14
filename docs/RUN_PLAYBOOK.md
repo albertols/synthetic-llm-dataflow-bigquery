@@ -296,7 +296,7 @@ Before the first launch:
 
 | What | Where | Note |
 |---|---|---|
-| a base model NeMo has a family for | `gs://<bucket>/synthetic/models/<family>/<model>/<version>/` | the path must contain `smollm3`, `qwen`, `mistral`, `tinyllama`, `llama32`, `smollm2`, `nemotron` or `granite`; it is the launch's `serving.model_uri` |
+| a base model NeMo has a family for | `gs://<bucket>/synthetic/models/<family>/<model>/<version>/` | the path must contain `smollm3`, `qwen`, `mistral`, `tinyllama`, `llama32`, `smollm2`, `nemotron` or `granite` (and the bucket's name none of them: the first found in the whole URI wins); it is the launch's `serving.model_uri`. `scripts/weights/nemo_bases.py` holds nine candidates pinned by revision and sha256 and fetches them from Hugging Face, a mirror (`HF_ENDPOINT`) or ModelScope, checking every weight file against its pin |
 | an adapter prefix | `nemo.adapters_uri` in the launch's config file | optional: empty keeps adapters under the job's temp location, where a bucket lifecycle may delete them and the next launch trains again; adapters are trained on source rows, so the prefix is as private as the source |
 | a batch of hundreds of rows | `generation.batch_size` (256 or more) | one batch is one sampling loop |
 
