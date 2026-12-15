@@ -71,7 +71,11 @@ serving.sdk_containers and serving.launcher_machine_type go over the params
 before any launch body is built (`with_file_hardware`, Rulings R16, R16b):
 the machine, the accelerator, the SDK-container experiment and the launcher
 VM are the Flex launch's own, so a file's `gpu: t4` or `client_type: fake`
-must reach them, not only the launcher. A file or a
+must reach them, not only the launcher. The GPU then gives way to the
+model (`with_compatible_gpu`, ADR 0055): a model the compatibility registry
+knows not to run on the GPU asked for (Gemma on a T4, a 7B model on 16 GB)
+is launched on the cheapest profile it runs on, with a WARNING line; the
+launcher decides the same from the same registry. A file or a
 plan the DAG cannot use (`sdfb_batches.PlanError`: bad YAML, a bad
 `launch:` or `serving:` value, a missing or non-UTF-8 object, a model that
 is no gs:// file, K below one, a b5_nemo_safe_synthesizer base model whose
@@ -661,9 +665,11 @@ default_dag_params = {
             "gpu by the launcher, t4 → float16, l4 → bfloat16 (ADR 0043). "
             "auto = checkpoint dtype (bf16 for Gemma/Qwen). float16 is what "
             "makes Qwen's bf16 checkpoints run on Turing (bf16 needs "
-            "SM>=8.0; Qwen is fp16-safe). The worker refuses float16 for "
-            "gemma-family checkpoints (fp16 Gemma silently emits empty "
-            "output).",
+            "SM>=8.0; Qwen is fp16-safe). A dtype the model or the GPU "
+            "cannot run is replaced by the one they can, with a WARNING "
+            "(ADR 0055): float16 for a gemma-family checkpoint (fp16 Gemma "
+            "silently emits empty output) runs in bfloat16, and bfloat16 "
+            "on a T4 runs in float16.",
         ),
     "vllm_max_model_len":
         Param(
@@ -672,10 +678,14 @@ default_dag_params = {
             description="vLLM --max-model-len cap. Without it vLLM sizes the KV "
             "cache for the checkpoint's NATIVE context — Qwen3-2507 "
             "ships 262K, which needs a 36GiB KV cache and kills the "
-            "T4 EngineCore at startup (E2E 2026-07-14). 8192 fits "
-            "every registry model/GPU pairing (config/models.yml "
-            "defaults) and dwarfs the synthesis prompts. Empty = no "
-            "cap (checkpoint-native context).",
+            "T4 EngineCore at startup (E2E 2026-07-14). 8192 dwarfs the "
+            "synthesis prompts. A cap, never a raise: a checkpoint whose "
+            "own context is shorter (TinyLlama: 2048) is served with its "
+            "own, and the worker says so (vllm_max_model_len_capped, "
+            "ADR 0055). Leave it at one value across launches of "
+            "b5_nemo_safe_synthesizer: it is part of an adapter's key, so "
+            "another value fits every table again. Empty = no cap "
+            "(checkpoint-native context).",
         ),
     "client_type":
         Param(
@@ -693,7 +703,10 @@ default_dag_params = {
             type="string",
             enum=["l4", "t4", "a100"],
             description="GPU profile when client_type=vllm; the DAG picks the "
-            "worker machine and accelerator from it. a100 = a2-highgpu-1g + "
+            "worker machine and accelerator from it. A model the "
+            "compatibility registry knows not to run on the profile asked "
+            "for is launched on the cheapest one it runs on, with a "
+            "WARNING in route's log (ADR 0055). a100 = a2-highgpu-1g + "
             "NVIDIA A100 (40GB), the GPU NeMo Safe Synthesizer's fine-tuning "
             "is written for (engine b5_nemo_safe_synthesizer), where the "
             "region has it. l4 = g2-standard-8 + "
@@ -1118,8 +1131,12 @@ def route(**context) -> str:
   Reads `config_uri` only when it is set, and parses it once; its
   serving.client_type, gpu, sdk_containers and launcher_machine_type go over
   the params before any body is built (the hardware is the launch's own,
-  Rulings R16, R16b). A b5_nemo_safe_synthesizer launch whose base model
-  names no NeMo family is refused here (`check_nemo_base`, ADR 0054).
+  Rulings R16, R16b). A model the compatibility registry knows not to run
+  on the GPU asked for is launched on the cheapest one it runs on
+  (`with_compatible_gpu`, ADR 0055): a WARNING line says so, and the moves
+  are pushed as `compatibility`. A b5_nemo_safe_synthesizer launch whose
+  base model names no NeMo family is refused here (`check_nemo_base`,
+  ADR 0054).
   Explicit: pushes `body` and
   returns `start_sdfb`. All: plans the batches and pushes the bodies, the
   base run id, the batch count, the model file, the batches, the banner and
@@ -1143,6 +1160,9 @@ def route(**context) -> str:
     config = sdfb_batches.parse_config(config_text)
     mode = sdfb_batches.resolve_tables_mode(params, config)
     params = sdfb_batches.with_file_hardware(params, config)
+    params, moved = sdfb_batches.with_compatible_gpu(params, config, LAYERS)
+    for line in moved:
+      logging.warning("COMPATIBILITY | %s", line)
     sdfb_batches.check_nemo_base(params, config, LAYERS)
     if mode == "explicit":
       pushed = {
@@ -1178,6 +1198,7 @@ def route(**context) -> str:
     raise AirflowFailException(str(error)) from error
   for key, value in pushed.items():
     ti.xcom_push(key=key, value=value)
+  ti.xcom_push(key="compatibility", value=moved)
   ti.xcom_push(key="mode", value=mode)
   return branch
 

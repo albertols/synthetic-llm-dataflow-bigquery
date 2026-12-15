@@ -172,6 +172,19 @@ class ServedAdapters:
         served.append(adapter)
     return served
 
+  def context_tokens(self) -> int:
+    """The longest context a fitted adapter of the launch was trained
+        inside (its manifest's `context_tokens`); 0 with none fitted."""
+    longest = 0
+    for adapter in self.adapters:
+      text = self.store.read_manifest(adapter.path)
+      if not text:
+        continue
+      manifest = AdapterManifest.model_validate_json(text)
+      if manifest.fitted:
+        longest = max(longest, manifest.context_tokens)
+    return longest
+
   def modules(self, local_root: str) -> list[tuple[str, str]]:
     """``(name, directory on this machine)`` of every fitted adapter,
         pulled under ``local_root`` when the store is remote."""

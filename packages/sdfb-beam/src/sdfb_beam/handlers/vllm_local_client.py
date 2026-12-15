@@ -138,9 +138,12 @@ class VLLMLocalModelClient(VLLMModelClient):
         "--port",
         str(self.port),
     ]
-    for key, value in self._server_kwargs().items():
+    # The context is capped at the checkpoint's own, as in production: a
+    # model shorter than serving.vllm_max_model_len needs no flag of its own.
+    for key, value in self._capped_server_kwargs().items():
       # True is a flag that takes no value, as in the production client.
       cmd.extend([f"--{key}"] if value is True else [f"--{key}", str(value)])
+    self._note_served_context(cmd)
     cmd.extend(self._lora_flags())
     return cmd
 
@@ -153,7 +156,7 @@ class VLLMLocalModelClient(VLLMModelClient):
     logger.info("Spawning local vLLM server: %s", " ".join(cmd))
     # The executable is run directly, not through a wrapper, so the
     # inherited teardown's SIGTERM reaches the server itself.
-    self._server = subprocess.Popen(cmd, env=server_environment())  # pylint: disable=consider-using-with
+    self._server = self._start_server(cmd, server_environment())
     # An in-process runner does not promise a DoFn teardown; a server that
     # outlives the launch would keep the checkpoint in memory.
     atexit.register(_terminate, self._server)

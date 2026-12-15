@@ -108,6 +108,8 @@ The non-HuggingFace source for Gemma is **Kaggle** (Google-hosted, license-clean
 
 For Qwen (not on Kaggle), download from ModelScope: `modelscope download --model Qwen/Qwen3-4B-Instruct-2507 --local_dir models/qwen3/4b-instruct-2507/v1` (same for `Qwen/Qwen2.5-7B-Instruct` → `models/qwen2.5/7b-instruct/v1`). The local path MUST mirror the registry `gcs_uri` suffix — `scripts/deployment_prerequisites.py` step 3 checks `models/{family}/{model}/{version}` derived from that URI.
 
+**A model staged for the first time gets an entry in the compatibility registry** ([`compatibility/registry.yaml`](../packages/sdfb-core/src/sdfb_core/compatibility/registry.yaml), [ADR 0055](adr/0055-serving-compatibility-registry.md)): its path, its context (the smaller of `max_position_embeddings` in `config.json` and `model_max_length` in `tokenizer_config.json`), the size of its weight files and its KV-cache cost per token. A launch reads from it which GPU profile, dtype and context the model can be served with. Without an entry the model is served on what its own files say and no GPU is chosen for it. After an edit, `uv run python scripts/composer/sync_compatibility.py --fix` rewrites the Composer DAG's copy.
+
 ## File-level checklist
 
 Every `{family}/{model}/{version}/` directory MUST contain, at minimum:

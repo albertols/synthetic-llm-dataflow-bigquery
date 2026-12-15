@@ -86,7 +86,7 @@ uvx uv@0.11.15 lock --project packages/sdfb-nemo                                
 uv run python scripts/local/run_local.py --table transactions --source_dataset payments \
     --engine b5_nemo_safe_synthesizer --model models/tinyllama-1.1b-chat/v1 \
     --config config/generator.local.nemo.example.yaml --num_rows 300 \
-    --pk_cols transaction_id -- --vllm_max_model_len=2048                           # a real launch on a Mac
+    --pk_cols transaction_id                                                        # a real launch on a Mac
 ```
 
 ## Bumping NeMo Safe Synthesizer
@@ -107,5 +107,7 @@ uv run python scripts/local/run_local.py --table transactions --source_dataset p
 | `nemo_fit_unfittable` | the reason says which: a record longer than the served context, a base model of no family, memory at one record an example |
 | `nemo_fit_failed` twice, then `nemo_adapter_missing` | `where=` names the frames a stopped fit stood in (`silent=True`: it printed nothing for ten minutes; `timed_out=True`: past its bound); a `nemo_fit_error` before it names an error's type and frames. NeMo's own output never leaves the worker. Nothing was stored, the next launch fits again |
 | a column lands never NULL, or always one value | `nemo_columns_left`: a column left as `constant` is `b2_library`'s; one value with NULLs in some rows is the model's |
+| the server exits at start | read `vllm_server_exited reason=…` (ERROR): the server's own words. A context longer than the base model's is capped before the start (`vllm_max_model_len_capped`, ADR 0055), so that is no longer a cause |
+| `nemo_context_short` | an adapter was fitted inside a longer context than the server starts with: serve a context the card holds, which fits the table again |
 | the server exits at start with adapters | the image's vLLM could not load an adapter: the fallback of ADR 0054 (merge the adapter into the base) is not built |
 | `nemo_sampled short>0`, many `domain:<column>`, `invalid_json` or `unknown_column` | an adapter stopped early by `nemo.fit_seconds_cap` (`fit_stopped_by=seconds`), usually on a wide table: raise the cap, or hold completions to the record's schema with `nemo.record_guide: schema` (D13; the same adapter, no new fit) |

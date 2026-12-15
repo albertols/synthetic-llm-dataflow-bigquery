@@ -20,8 +20,8 @@ from the GPU (t4 -> float16, l4 -> bfloat16); an explicit value wins.
 `generation.num_rows` defaults to 1000 and is no longer required; both
 build layers default to true, a no-op without their table.
 
-Design: docs/DESIGN.md §8 Configuration
-(ADR 0043).
+Design: docs/DESIGN.md §3 Serving; §8 Configuration
+(ADR 0043, 0055).
 """
 from __future__ import annotations
 
@@ -83,15 +83,25 @@ def test_explicit_vllm_dtype_wins_over_the_gpu_derivation(tmp_path, caplog):
   ]
 
 
-@pytest.mark.parametrize("argv, line", [
-    ([], "dtype=bfloat16 gpu=l4 source=derived"),
-    (["--gpu=t4"], "dtype=float16 gpu=t4 source=derived"),
-    (["--gpu=t4", "--vllm_dtype=bfloat16"], "dtype=bfloat16 gpu=t4 source=flag")
-])
+@pytest.mark.parametrize(
+    "argv, line",
+    [
+        ([], "dtype=bfloat16 gpu=l4 source=derived"),
+        (["--gpu=t4"], "dtype=float16 gpu=t4 source=derived"),
+        (["--gpu=l4", "--vllm_dtype=float16"
+         ], "dtype=float16 gpu=l4 source=flag"),
+        # A T4 has no bfloat16: the launch runs in float16 and says who chose it
+        # (ADR 0055).
+        (["--gpu=t4", "--vllm_dtype=bfloat16"
+         ], "dtype=float16 gpu=t4 source=compatibility"),
+    ])
 def test_the_milestone_says_which_dtype_and_why(argv, line, caplog):
   args, _ = rp.parse_args([*cp.ARGV_BASE, *argv])
+  serving = args.serving_resolution
   with caplog.at_level(logging.INFO, logger="sdfb.milestone"):
-    rp.log_vllm_dtype(args.config_resolution)
+    rp.log_vllm_dtype(
+        args.config_resolution,
+        adjusted=serving.adjusted("serving.vllm_dtype") is not None)
   assert _milestones(caplog, "vllm_dtype_resolved") == [
       f"SDFB_MILESTONE name=vllm_dtype_resolved {line}"
   ]

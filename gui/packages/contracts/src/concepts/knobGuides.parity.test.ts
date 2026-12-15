@@ -64,6 +64,10 @@ const REWRITTEN_PROSE: Record<string, Partial<Record<ProseField, string>>> = {
     up: "multi: one per vCPU, past the GIL ceiling.",
     down: "single: one per worker.",
   },
+  // ADR 0055: float16 for Gemma is no longer refused, it is replaced.
+  vllm_dtype: {
+    down: "float16 is required on T4 for bf16 checkpoints like Qwen; Gemma writes empty output in it.",
+  },
 };
 
 /**
@@ -75,12 +79,20 @@ const REWRITTEN_PROSE: Record<string, Partial<Record<ProseField, string>>> = {
 const REWRITTEN_TIPS: Record<string, string | undefined> = {
   build_pool_layer: undefined,
   build_rag_layer: undefined,
-  vllm_dtype: undefined,
+  // ADR 0055: a value the model cannot run with is replaced, and the three keys say so.
+  vllm_dtype:
+    "A dtype the model or the GPU cannot run is replaced by the one they can, and the launch says so " +
+    "(serving_adjusted) - float16 for Gemma runs in bfloat16, bfloat16 on a T4 runs in float16.",
+  vllm_max_model_len:
+    "A cap, never a raise - a checkpoint whose own context is shorter (TinyLlama has 2,048 tokens) is " +
+    "served with its own, since vLLM refuses a longer one. It is part of a b5_nemo_safe_synthesizer " +
+    "adapter's key, so another value fits every table again.",
   gpu:
     "The Composer DAG picks the worker machine and accelerator from it (l4, t4 or a100); the launcher " +
     "derives a null vllm_dtype from it (t4 → float16, l4 and a100 → bfloat16) and records it. Gemma cannot " +
     "run on a T4, and models too large for its VRAM fit only an L4 or an A100. An A100 attaches to an A2 " +
-    "machine, where the region has one.",
+    "machine, where the region has one. A model the compatibility registry knows not to run on the profile " +
+    "asked for is launched on the cheapest one it runs on, and the launch says so (serving_adjusted).",
   sdk_containers:
     "The worker topology of a vLLM launch: the Composer DAG turns single into the " +
     "no_use_multiple_sdk_containers experiment. multi lets generation escape the one-interpreter GIL " +

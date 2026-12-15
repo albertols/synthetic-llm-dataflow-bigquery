@@ -280,6 +280,13 @@ export const ADRS: readonly AdrRef[] = [
       "NeMo Safe Synthesizer fine-tunes a base model once per table, inside the job, and the job's vLLM server writes the rows (`b5_nemo_safe_synthesizer`)",
     file: "0054-b5-nemo-safe-synthesizer.md",
   },
+  {
+    number: "0055",
+    section: 3,
+    title:
+      "One compatibility registry decides what a launch serves with: the model stays, and the dtype, the context and the GPU give way",
+    file: "0055-serving-compatibility-registry.md",
+  },
 ];
 
 const BY_NUMBER = new Map(ADRS.map((adr) => [adr.number, adr]));

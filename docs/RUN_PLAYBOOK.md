@@ -299,6 +299,30 @@ Before the first launch:
 | a base model NeMo has a family for | `gs://<bucket>/synthetic/models/<family>/<model>/<version>/` | the path must contain `smollm3`, `qwen`, `mistral`, `tinyllama`, `llama32`, `smollm2`, `nemotron` or `granite` (and the bucket's name none of them: the first found in the whole URI wins); it is the launch's `serving.model_uri`. `scripts/weights/nemo_bases.py` holds nine candidates pinned by revision and sha256 and fetches them from Hugging Face, a mirror (`HF_ENDPOINT`) or ModelScope, checking every weight file against its pin |
 | an adapter prefix | `nemo.adapters_uri` in the launch's config file | optional: empty keeps adapters under the job's temp location, where a bucket lifecycle may delete them and the next launch trains again; adapters are trained on source rows, so the prefix is as private as the source |
 | a batch of hundreds of rows | `generation.batch_size` (256 or more) | one batch is one sampling loop |
+| one served context for the model's life | `serving.vllm_max_model_len` (default 8,192) | the server starts with the smaller of this and the base model's own context, and the fit trains inside the same number ([ADR 0055](adr/0055-serving-compatibility-registry.md)). It is part of every adapter's key: leave it alone between launches, or each table is fitted again |
+
+The base models staged so far, and the longest context each takes
+([`compatibility/registry.yaml`](../packages/sdfb-core/src/sdfb_core/compatibility/registry.yaml),
+read from each checkpoint's own files):
+
+| Base model | Path under `synthetic/models/` | Own context | Runs on |
+|---|---|---:|---|
+| TinyLlama 1.1B chat | `tinyllama/1.1b-chat/v1` | 2,048 | t4, l4, a100 |
+| SmolLM2 1.7B instruct | `smollm2/1.7b-instruct/v1` | 8,192 | t4, l4, a100 |
+| Qwen 2.5 1.5B instruct | `qwen2.5/1.5b-instruct/v1` | 32,768 | t4, l4, a100 |
+| Qwen 2.5 7B instruct | `qwen2.5/7b-instruct/v1` | 32,768 | l4, a100 |
+| Mistral 7B instruct v0.3 | `mistral/7b-instruct-v0.3/v1` | 32,768 | l4, a100 |
+| SmolLM3 3B | `smollm3/3b/v1` | 65,536 | t4, l4, a100 |
+| Granite 3.3 2B instruct | `granite/3.3-2b-instruct/v1` | 131,072 | t4, l4, a100 |
+| Llama 3.2 3B instruct | `llama32/3b-instruct/v1` | 131,072 | t4, l4, a100 |
+| Qwen3 4B instruct 2507 | `qwen3/4b-instruct-2507/v1` | 262,144 | t4, l4, a100 |
+
+"Runs on" is serving: the weights and a minimal context fit the card. Whether
+a base can be *fine-tuned* on a card is not known for any of them but
+TinyLlama on an L4, where one launch has done it, for tables of 28 to 37
+columns. TinyLlama's 2,048 tokens hold no free-text pool request, which asks
+for 2,048 tokens beside its prompt: keep `nemo.text_columns: model` (the
+default, which asks for none) with it.
 
 **Launching it.** The DAG's `engine` parameter is `b5_nemo_safe_synthesizer`,
 and the launch's config file ([§2b](#2b-launch-with-a-config-file)) carries
@@ -318,6 +342,7 @@ What a job's log shows, in order:
 
 | Milestone | Where | Reads |
 |---|---|---|
+| `serving_resolved` / `serving_adjusted` | launcher, the second a WARNING | the model the compatibility registry found, and the GPU, dtype and context the launch runs with; one `serving_adjusted` per value it asked for and does not run with, with the reason |
 | `nemo_fit_planned` | launcher | per table: the adapter's key, how many columns the model writes, where the adapter goes |
 | `nemo_worker_image_unset` | launcher, WARNING | the image bakes no NeMo coordinate: workers run the main image and a fit fails there |
 | `nemo_fit_start` … `nemo_fit_plan` | worker, the table's `FitAdapter` step | the fit's process is up; then its rows, columns, tokens a record, records an example, device and precision |
@@ -325,7 +350,12 @@ What a job's log shows, in order:
 | `nemo_fit_failed` | worker, ERROR | a fit that did not end by itself: `silent=True` (nothing printed for ten minutes) or `timed_out=True` (past its bound), and `where=` the frames it stood in. It is tried once more |
 | `nemo_fit_shrunk` | worker | the GPU ran out of memory: the fit started again with half as many records an example |
 | `nemo_fit_published` / `nemo_fit_cached` | worker | trained and stored, or found: a repeat launch on the same sample and settings shows `cached` for every table and trains nothing |
+| `nemo_fit_context_capped` | worker, WARNING | the base model's own context is shorter than `serving.vllm_max_model_len`: the fit trains inside the model's |
+| `vllm_worker_stack` / `vllm_version_unverified` | worker, the second a WARNING | the vLLM, torch and transformers this image runs, the CUDA version and the card; the warning when vLLM is a release the serving rules were not checked on |
 | `vllm_adapters` | worker | the server starts with every fitted adapter of the job |
+| `vllm_max_model_len_capped` | worker, WARNING | the server is started with the base model's own context, shorter than the one asked for |
+| `nemo_context_short` | worker, ERROR | an adapter was fitted inside a longer context than the server starts with (a card too full to hold it): that table's completions will be refused |
+| `vllm_server_exited` | worker, ERROR | a server that exited before it was ready, with the line of its own output that names why. Read this first: the server's own lines reach Cloud Logging at DEBUG |
 | `nemo_ready` / `nemo_adapter_missing` | worker, per engine | the engine found its adapter, or did not: that table's batches then fail to the DLQ (`engine_failure`) and the others land |
 | `nemo_sampled` | worker, per batch | sequences asked, records drawn, valid, refused by reason, rows short |
 
@@ -334,7 +364,12 @@ Sizing, none of it measured on Dataflow yet ([ADR 0054](adr/0054-b5-nemo-safe-sy
 - **The fit is serial per worker and every table waits on all of them**: a
   relational launch of N tables pays up to N × `nemo.fit_seconds_cap` before
   its first row, once. The cap bounds it; a fit stopped by the cap is a
-  shorter training, not a failure.
+  shorter training, not a failure. One launch has been timed: five tables of
+  28 to 37 columns on one L4 with TinyLlama spent 5 h 00 min in their fits,
+  four of the five stopped by the 3,600 s cap. `nemo.fit_records` set to the
+  size of the reference sample is one pass over it instead of NeMo's 25,000
+  records; set `nemo.adapters_uri` before a long launch, so that one that
+  fails after its fits trains nothing the next time.
 - **Memory.** A training step's memory grows with the example's length, which
   is `records_per_example` records plus the schema prompt, inside
   `serving.vllm_max_model_len`. The fit halves the records by itself when the

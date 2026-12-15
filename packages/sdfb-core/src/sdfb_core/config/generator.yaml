@@ -770,7 +770,7 @@ serving:
   # vLLM dtype — vLLM's --dtype: auto (the checkpoint's), float16 or
   # bfloat16. [--vllm_dtype · ADR 0014]
   # ↑ bfloat16 needs an L4-class GPU. · ↓ float16 is required on T4 for bf16
-  # checkpoints like Qwen; refused for Gemma (empty output).
+  # checkpoints like Qwen; Gemma writes empty output in it.
   # null = derived from gpu: t4 → float16, l4 → bfloat16
   vllm_dtype: null
 

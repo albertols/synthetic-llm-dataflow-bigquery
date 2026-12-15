@@ -31,7 +31,7 @@ sdfb_core but `config.defaults`: everything else may import it.
 Design: docs/DESIGN.md §2 Engines; §3 Serving; §4 Relational generation;
 §5 Fidelity; §8 Configuration
 (ADR 0014, 0023, 0028, 0030, 0031, 0033, 0037, 0038, 0043, 0045, 0047, 0048,
-0050, 0054).
+0050, 0054, 0055).
 """
 from __future__ import annotations
 
@@ -41,6 +41,7 @@ from typing import Annotated, Any, ClassVar, Literal
 from pydantic import (AfterValidator, BaseModel, BeforeValidator, ConfigDict,
                       Field, model_validator)
 
+from sdfb_core.compatibility.registry import registry as compatibility_registry
 from sdfb_core.config.defaults import CONFIG_VERSION, load_defaults
 
 # The value lines of generator.yaml: section -> key -> default.
@@ -528,11 +529,9 @@ VllmDtype = Literal["auto", "float16", "bfloat16"]
 GpuProfile = Literal["l4", "t4", "a100"]
 # The dtype each GPU profile runs when vllm_dtype is null: a T4 has no
 # bfloat16, an L4 and an A100 do (and bf16 checkpoints keep their own
-# precision).
+# precision). The profiles are the compatibility registry's (ADR 0055).
 DTYPE_OF_GPU: dict[str, VllmDtype] = {
-    "t4": "float16",
-    "l4": "bfloat16",
-    "a100": "bfloat16"
+    name: gpu.dtype for name, gpu in compatibility_registry().gpus.items()
 }
 
 

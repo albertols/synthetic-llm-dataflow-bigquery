@@ -22,6 +22,8 @@ What is pinned:
   - a fetch falls back to the next source when one fails, and a weight file
     whose bytes are not the pinned ones is deleted, never kept
   - a file already fetched and still its pinned bytes is not fetched again
+  - the compatibility registry holds every candidate, with its context and
+    the size of its weights
 
 Design: docs/DESIGN.md §2 Engines (ADR 0054).
 """
@@ -41,6 +43,7 @@ from pathlib import Path
 
 import pytest
 
+from sdfb_core.compatibility import registry
 from sdfb_core.engines.b5_nemo_safe_synthesizer.artifact import (
     BASE_FAMILIES,
     base_family,
@@ -61,6 +64,17 @@ def test_bucket_path_names_its_family(base):
   assert base_family(base.path) == base.family
   uri = f"gs://models-bucket/synthetic/models/{base.path}/"
   assert base_family(uri) == base.family
+
+
+@pytest.mark.parametrize("base", nb.CANDIDATES, ids=lambda b: b.key)
+def test_the_compatibility_registry_holds_every_candidate(base):
+  """The registry decides what a launch serves a base with (ADR 0055): its
+    entry is the candidate's, to the context and the size of its weights."""
+  model = registry().model_of(f"gs://models/synthetic/models/{base.path}/")
+  assert model is not None, base.key
+  assert (model.name, model.family) == (base.key, base.family)
+  assert model.context == base.context
+  assert model.weights_gb == base.size_gb
 
 
 def test_pins_are_well_formed_and_unique():

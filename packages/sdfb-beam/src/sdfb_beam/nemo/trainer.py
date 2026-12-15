@@ -36,6 +36,9 @@ image, that project's `.venv` in a checkout), and this module is its caller:
                      nothing for ten minutes is standing still
     the stop         a fit ended here writes where its threads were (frames,
                      no value) to a file this module reads into the log
+
+Design: docs/DESIGN.md §3 Serving
+(ADR 0055).
 """
 
 from __future__ import annotations
@@ -52,6 +55,7 @@ import threading
 import time
 from pathlib import Path
 
+from sdfb_core.compatibility.facts import checkpoint_facts
 from sdfb_core.engines.b5_nemo_safe_synthesizer import FitPlan, encode_rows
 from sdfb_core.observability import log_milestone
 
@@ -147,7 +151,7 @@ class SubprocessTrainer:
     job_path.write_text(
         json.dumps({
             "key": plan.spec.key(),
-            "spec": plan.spec.model_dump(mode="json"),
+            "spec": _served_spec(plan, base_model_dir),
             "rows_path": str(rows_path),
             # The fit runs in its scratch directory: a model named
             # relative to this process's (a checkout's `models/...`) is
@@ -245,6 +249,37 @@ class SubprocessTrainer:
         level = logging.ERROR if name.endswith(
             ("_error", "_unfittable")) else logging.INFO
         log_milestone(name, level=level, **event)
+
+
+def _served_spec(plan: FitPlan, base_model_dir: str) -> dict:
+  """``plan``'s spec as the fit is told it: its context never above the one
+    the model server will start with (ADR 0055).
+
+    The server caps `serving.vllm_max_model_len` at the checkpoint's own
+    context, tokenizer included; NeMo reads the checkpoint's position limit
+    alone. Handing the fit the server's number keeps the two the same for
+    every checkpoint, so a completion is never longer than its server
+    takes. The adapter's key is the spec's own (`FitSpec.key`), which this
+    does not touch: an adapter fitted before is found again.
+    """
+  spec = plan.spec.model_dump(mode="json")
+  facts = checkpoint_facts(base_model_dir)
+  native = facts.context if facts is not None else None
+  requested = plan.spec.context_tokens
+  if native is None or (requested and requested <= native):
+    return spec
+  if requested:
+    log_milestone(
+        "nemo_fit_context_capped",
+        level=logging.WARNING,
+        table=plan.spec.table,
+        requested=requested,
+        native=native,
+        note="the base model's own context is shorter than "
+        "serving.vllm_max_model_len: the fit trains inside the model's, and "
+        "the server starts with it",
+    )
+  return {**spec, "context_tokens": native}
 
 
 def _own_event(line: str) -> dict | None:

@@ -83,6 +83,10 @@ export const ADRS: Readonly<Record<string, { file: string; title: string }>> = {
     file: "0054-b5-nemo-safe-synthesizer.md",
     title: "b5_nemo_safe_synthesizer: a base model fine-tuned once per table writes the rows",
   },
+  "0055": {
+    file: "0055-serving-compatibility-registry.md",
+    title: "One compatibility registry decides what a launch serves with",
+  },
 };
 
 export const adrLink = (number: string): ConceptLink | null => {

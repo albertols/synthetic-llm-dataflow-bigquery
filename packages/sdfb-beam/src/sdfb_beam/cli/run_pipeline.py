@@ -38,7 +38,7 @@ Design: docs/DESIGN.md §2 Engines; §3 Serving; §4 Relational generation;
 §5 Fidelity; §6 Throughput; §7 Validation and the dead-letter queue;
 §8 Configuration; §11 Evaluation (sdfb-evaluation)
 (ADR 0019, 0022, 0023, 0024, 0027, 0028, 0029, 0030, 0031, 0032, 0034, 0035,
-0036, 0037, 0038, 0039, 0043, 0044, 0045, 0046, 0047, 0050, 0051, 0054).
+0036, 0037, 0038, 0039, 0043, 0044, 0045, 0046, 0047, 0050, 0051, 0054, 0055).
 """
 
 # Heavy or optional dependencies are imported lazily, where they are used.
@@ -177,6 +177,7 @@ from sdfb_core.validation import (
 )
 from sdfb_core.version import generator_version
 
+from sdfb_beam.cli import compatibility as serving_compatibility
 from sdfb_beam.cli.preflight import (
     DEFAULT_FK_CANDIDATE_CAP,
     KEY_SET_INHERITED,
@@ -798,10 +799,17 @@ def parse_args(  # noqa: PLR0915 — one flat list of flags; splitting it hides 
   problems = model_launch_problems(resolution.config)
   if problems:
     p.error("; ".join(problems))
+  # ADR 0055 — the GPU and dtype the model can run with, before anything
+  # reads them: the record, the adapter keys and the client take what runs.
+  try:
+    resolution, serving = serving_compatibility.apply(resolution)
+  except serving_compatibility.IncompatibleError as e:
+    p.error(str(e))
   args = argparse.Namespace(
       **namespace_values(resolution),
       config_uri=config_uri,
-      config_resolution=resolution)
+      config_resolution=resolution,
+      serving_resolution=serving)
   # A build layer's true is a no-op without its table (the default is
   # true). Only a true typed as a flag is refused without it, as on master:
   # a config file may be a replayed record, whose values hold every key.
@@ -898,12 +906,15 @@ def log_defaults_mismatch(resolution: ConfigResolution) -> None:
         image=image)
 
 
-def log_vllm_dtype(resolution: ConfigResolution) -> None:
+def log_vllm_dtype(resolution: ConfigResolution,
+                   adjusted: bool = False) -> None:
   """The dtype vLLM runs with, the GPU, and why: `derived` from the GPU
-    when serving.vllm_dtype is unset, else where the value came from."""
+    when serving.vllm_dtype is unset, `compatibility` when the launch asked
+    for one the model or the GPU cannot run (``adjusted``, ADR 0055), else
+    where the value came from."""
   config = resolution.config
-  source = ("derived" if config.serving.vllm_dtype is None else
-            resolution.provenance["serving.vllm_dtype"])
+  source = ("derived" if config.serving.vllm_dtype is None else "compatibility"
+            if adjusted else resolution.provenance["serving.vllm_dtype"])
   log_milestone(
       "vllm_dtype_resolved",
       dtype=value_of(config, "serving.vllm_dtype"),
@@ -1034,19 +1045,22 @@ def prepare_record_base(args: argparse.Namespace,
     return None
   reg = registry or RelationshipRegistry()
   thresholds = resolve_thresholds(args.thresholds_uri, args.env)
+  derived: dict[str, Any] = {
+      "serving.vllm_dtype": value_of(resolution.config, "serving.vllm_dtype"),
+      "temperature_ladder": list(escalating_temperatures()),
+      "profiler_version": PROFILER_VERSION,
+      "cache_keys": cache_keys_of(args, reg),
+  }
+  # ADR 0055 — what the launch asked to serve with and did not: the config
+  # above holds what ran. Absent when nothing was changed.
+  adjusted = serving_compatibility.record(
+      getattr(args, "serving_resolution", None))
+  if adjusted:
+    derived["compatibility"] = adjusted
   return RecordBase(
       resolution=resolution,
       launch_run_id=args.run_id,
-      derived={
-          "serving.vllm_dtype":
-              value_of(resolution.config, "serving.vllm_dtype"),
-          "temperature_ladder":
-              list(escalating_temperatures()),
-          "profiler_version":
-              PROFILER_VERSION,
-          "cache_keys":
-              cache_keys_of(args, reg),
-      },
+      derived=derived,
       thresholds={
           "uri": args.thresholds_uri,
           "env": thresholds.env,
@@ -3736,7 +3750,12 @@ def main(argv: list[str] | None = None) -> int:
   args, beam_argv = parse_args(argv or sys.argv[1:])
   log_config_resolution(args.config_resolution)
   log_defaults_mismatch(args.config_resolution)
-  log_vllm_dtype(args.config_resolution)
+  serving = getattr(args, "serving_resolution", None)
+  log_vllm_dtype(
+      args.config_resolution,
+      adjusted=serving is not None and
+      serving.adjusted("serving.vllm_dtype") is not None)
+  serving_compatibility.log(serving, config_of(args))
   if nemo_launch.is_nemo(args.engine):
     nemo_launch.check_launch(
         client_type=args.client_type, model_uri=args.model_uri)
@@ -4594,6 +4613,9 @@ def _run_one_table(
       default_job_name=getattr(args, "_batch_job_name", None),
       engine=args.engine,
   )
+  serving_compatibility.check_accelerator(
+      config_of(args),
+      options.view_as(DebugOptions).experiments)
   cross_process = resolve_cross_process(
       runner,
       options.view_as(DebugOptions).experiments)
@@ -4904,6 +4926,9 @@ def _run_relational_job(
       default_job_name=getattr(args, "_batch_job_name", None),
       engine=args.engine,
   )
+  serving_compatibility.check_accelerator(
+      config_of(args),
+      options.view_as(DebugOptions).experiments)
   cross_process = resolve_cross_process(
       runner,
       options.view_as(DebugOptions).experiments)

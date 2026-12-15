@@ -595,7 +595,8 @@ def test_the_module_needs_only_the_standard_library_and_yaml():
       if isinstance(node, ast.ImportFrom) and node.module
   }
   assert imported <= {
-      "collections", "dataclasses", "hashlib", "os", "re", "typing", "yaml"
+      "collections", "dataclasses", "hashlib", "json", "os", "re", "typing",
+      "yaml"
   }
   # A DAGs-folder file naming the scheduler and "dag" is parsed as a DAG.
   assert "airflow" not in _MIRROR.read_text(encoding="utf-8").lower()

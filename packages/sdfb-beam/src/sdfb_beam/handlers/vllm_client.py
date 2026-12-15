@@ -60,7 +60,7 @@ REFs:
 
 Design: docs/DESIGN.md §1 Architecture; §2 Engines; §3 Serving;
 §4 Relational generation; §5 Fidelity; §6 Throughput; §8 Configuration
-(ADR 0001, 0011, 0012, 0013, 0014, 0030, 0033, 0034, 0043, 0050, 0054).
+(ADR 0001, 0011, 0012, 0013, 0014, 0030, 0033, 0034, 0043, 0050, 0054, 0055).
 """
 
 # Heavy or optional dependencies are imported lazily, where they are used.
@@ -70,6 +70,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import socket
 import threading
 import time
@@ -77,6 +78,8 @@ from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Any
 
+from sdfb_core.compatibility import facts as serving_facts
+from sdfb_core.compatibility.registry import registry as compatibility_registry
 from sdfb_core.engines.base import (
     FINISH_ERROR,
     Completion,
@@ -145,16 +148,20 @@ _DROPPED_SERVER_FLAGS: dict[str, tuple[str, ...]] = {}
 # overflowed by ~150 MiB during warmup once CUDA graphs + non-torch overhead
 # landed on top of the budget. 0.85 caps the derived fraction with real
 # headroom for both.
-_VLLM_VRAM_MARGIN_BYTES = 1024 * 1024**2
-_VLLM_MAX_DYNAMIC_UTILIZATION = 0.85
+#
+# The numbers themselves are the compatibility package's (ADR 0055): the
+# resolver that picks a GPU before a worker exists does the same arithmetic.
+_VLLM_VRAM_MARGIN_BYTES = serving_facts.MEMORY_MARGIN_BYTES
+_VLLM_MAX_DYNAMIC_UTILIZATION = serving_facts.MEMORY_SHARE
 # vLLM's own non-KV usage beyond the checkpoint bytes: fp16 load overhead,
 # activation peak during profiling, CUDA-graph private pools, non-torch
 # allocations. Measured ~0.94 GiB on the 2026-07-29 T4 run (Qwen3-4B);
 # 1.25 GiB keeps the fitted length ~2k tokens inside vLLM's own estimate.
-_VLLM_NON_KV_OVERHEAD_BYTES = int(1.25 * 1024**3)
+_VLLM_NON_KV_OVERHEAD_BYTES = serving_facts.NON_KV_OVERHEAD_BYTES
 # Floor for a clamped --max-model-len: pool builds complete with
-# max_tokens=2048, so anything shorter leaves no room for the prompt.
-_VLLM_MIN_MODEL_LEN = 4096
+# max_tokens=2048, so anything shorter leaves no room for the prompt. A
+# checkpoint whose own context is shorter is held to its own instead.
+_VLLM_MIN_MODEL_LEN = serving_facts.MIN_POOL_CONTEXT
 # In-process wait-and-re-measure window for a transiently unfittable card.
 # Sibling embedders demote within ~80 s of setup on a single-table run
 # (2026-08-05 B_TABLE R1); a two-table relational job (ADR 0030) doubles
@@ -168,8 +175,25 @@ _VLLM_MIN_MODEL_LEN = 4096
 _UNFITTABLE_RETRY_ATTEMPTS = 12
 _UNFITTABLE_RETRY_WAIT_S = 20.0
 # vLLM rounds KV capacity to 16-token blocks; keep the clamp aligned.
-_VLLM_LEN_ALIGN = 16
+_VLLM_LEN_ALIGN = serving_facts.CONTEXT_ALIGN
 _PARKED_SERVERS: dict[str, Any] = {}
+_MAX_MODEL_LEN_FLAGS = ("max-model-len", "max_model_len")
+
+# ADR 0055 — why a server exited. Its output passes through `tee` into a
+# file (`_start_server`), and the end of that file is searched for the line
+# that names the failure: Dataflow shows a server's own lines at DEBUG, so
+# the reason is logged again, as a milestone, at ERROR.
+_EXIT_LOG_TAIL_BYTES = 64 * 1024
+_EXIT_REASON_MAX = 600
+_EXIT_REASON = re.compile(r"Error\b|Exception\b|error:|CUDA out of memory")
+# A line that only points at an earlier one.
+_EXIT_POINTERS = ("root cause above", "Engine core initialization failed")
+_LOG_PREFIX = re.compile(r"^\([A-Za-z]+ pid=\d+\) ?")
+_ANSI = re.compile(r"\x1b\[[0-9;]*m")
+# What in an exit reason the flags of `serving.vllm_server_args` can be the
+# cause of (ADR 0050 D4): a flag the server does not take, and anything
+# about memory, which a pinned share decides.
+_FLAG_CAUSES = ("unrecognized arguments", "memory", "kv cache")
 
 
 class ModelLenUnfittableError(ModelClientTransientError):
@@ -185,24 +209,10 @@ class ModelLenUnfittableError(ModelClientTransientError):
 
 
 def _kv_bytes_per_token(cfg: dict, dtype_bytes: int = 2) -> int | None:
-  """KV-cache bytes one token costs, from a HF `config.json` dict.
-
-    2 (K and V) x layers x kv-heads x head-dim x dtype bytes. Qwen3-4B
-    (36 x 8 x 128, fp16) -> 144 KiB/token — exactly the "1.12 GiB KV cache
-    is needed" vLLM reported for max_model_len=8192 on the 2026-07-29 run.
-    Returns None when the config lacks the geometry (nothing to size by).
-    """
-  layers = cfg.get("num_hidden_layers")
-  kv_heads = cfg.get("num_key_value_heads") or cfg.get("num_attention_heads")
-  head_dim = cfg.get("head_dim")
-  if head_dim is None:
-    hidden = cfg.get("hidden_size")
-    heads = cfg.get("num_attention_heads")
-    if hidden and heads:
-      head_dim = hidden // heads
-  if not (layers and kv_heads and head_dim):
-    return None
-  return 2 * int(layers) * int(kv_heads) * int(head_dim) * dtype_bytes
+  """KV-cache bytes one token costs, from a HF `config.json` dict: the
+    compatibility package's arithmetic (`facts.kv_bytes_per_token`, ADR
+    0055), which the resolver that picks a GPU shares."""
+  return serving_facts.kv_bytes_per_token(cfg, dtype_bytes)
 
 
 def _fit_max_model_len(
@@ -213,28 +223,79 @@ def _fit_max_model_len(
     kv_bytes_per_token: int,
     overhead_bytes: int = _VLLM_NON_KV_OVERHEAD_BYTES,
 ) -> int:
-  """The longest --max-model-len the VRAM budget can host, <= `requested`.
+  """The longest --max-model-len the VRAM budget can host, <= `requested`:
+    the compatibility package's arithmetic (`facts.fit_context`, ADR 0055).
+    0 means not even one block fits. A clamp, not a promotion."""
+  return serving_facts.fit_context(
+      requested,
+      budget_bytes=budget_bytes,
+      weights_bytes=weights_bytes,
+      kv_bytes_per_token=kv_bytes_per_token,
+      overhead_bytes=overhead_bytes)
 
-    Pure arithmetic mirror of vLLM's `_check_enough_kv_cache_memory`: what is
-    left of the budget after weights and non-KV overhead, divided by the KV
-    cost per token, floored to a block multiple. 0 means not even one block
-    fits. Never exceeds `requested` (a clamp, not a promotion).
+
+def exit_reason(log_text: str) -> str:
+  """The line of a server's output that names why it exited, with the
+    indented line under it (an exception's detail), or "" when none does.
+
+    The last such line, unless it only points at an earlier one ("See root
+    cause above"): then the one before it.
     """
-  kv_budget = budget_bytes - weights_bytes - overhead_bytes
-  if kv_budget <= 0:
-    return 0
-  fitted = (kv_budget //
-            kv_bytes_per_token) // _VLLM_LEN_ALIGN * _VLLM_LEN_ALIGN
-  return min(int(requested), int(fitted))
+  lines = [
+      _LOG_PREFIX.sub("", _ANSI.sub("", line)).rstrip()
+      for line in log_text.splitlines()
+  ]
+  hits = [i for i, line in enumerate(lines) if _EXIT_REASON.search(line)]
+  if not hits:
+    return ""
+  named = [
+      i for i in hits
+      if not any(pointer in lines[i] for pointer in _EXIT_POINTERS)
+  ]
+  at = (named or hits)[-1]
+  reason = lines[at].strip()
+  under = lines[at + 1] if at + 1 < len(lines) else ""
+  if under[:1].isspace() and under.strip():
+    reason = f"{reason} {under.strip()}"
+  return reason[:_EXIT_REASON_MAX]
+
+
+def _nvidia_driver() -> str:
+  """The NVIDIA driver's version as `nvidia-smi` reports it, or "unknown".
+    Dataflow installs the driver (`install-nvidia-driver`), so the image
+    does not decide it; a CUDA runtime newer than it is a start that fails."""
+  import shutil
+  import subprocess
+
+  tool = shutil.which("nvidia-smi")
+  if tool is None:
+    return "unknown"
+  try:
+    done = subprocess.run(
+        [tool, "--query-gpu=driver_version", "--format=csv,noheader"],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False)
+  except (OSError, subprocess.SubprocessError):
+    return "unknown"
+  lines = done.stdout.strip().splitlines()
+  return lines[0].strip() if done.returncode == 0 and lines else "unknown"
 
 
 class ServerExitedError(RuntimeError):
   """The server subprocess exited before it answered: a bad weight path, an
   out-of-memory start, a flag it does not take. Carries the exit code."""
 
-  def __init__(self, message: str, returncode: int | None) -> None:
+  def __init__(self,
+               message: str,
+               returncode: int | None,
+               reason: str = "") -> None:
     super().__init__(message)
     self.returncode = returncode
+    # The line of the server's own output that names the failure, when its
+    # output was kept (`exit_reason`); "" otherwise.
+    self.reason = reason
 
 
 class ModelGpuIncompatibleError(RuntimeError):
@@ -448,6 +509,11 @@ class VLLMModelClient:
     # and the names a server must list to be reused. Resolved on first use.
     self._lora_modules: list[tuple[str, str]] = []
     self._adapter_names: tuple[str, ...] | None = None
+    # ADR 0055 — the context the last server command asked for (None: no
+    # cap, the checkpoint's own), and where that server's output is kept.
+    self.served_context: int | None = None
+    self._server_log: str | None = None
+    self._tees: list[Any] = []
 
   @property
   def base_url(self) -> str:
@@ -595,6 +661,7 @@ class VLLMModelClient:
           "root cause (2026-07-27 run: 52 doomed spawn cycles "
           "burned 50 minutes before the job failed).")
 
+    self._log_stack()
     log_milestone("vllm_spawn")
     self._spawn_until_ready(failures)
     _SPAWN_FAILURES[self.base_url] = 0
@@ -624,7 +691,15 @@ class VLLMModelClient:
       except ServerExitedError as exc:
         # An exit, never a timeout: a server that is still starting is
         # alive, and a second one would fight it for the card.
-        if self._drop_server_flags(exc.returncode, time.monotonic() - started):
+        seconds = time.monotonic() - started
+        log_milestone(
+            "vllm_server_exited",
+            level=logging.ERROR,
+            returncode=exc.returncode,
+            seconds=round(seconds, 1),
+            reason=exc.reason or "unknown: the server's output was not kept",
+        )
+        if self._drop_server_flags(exc.returncode, seconds, exc.reason):
           continue
         _SPAWN_FAILURES[self.base_url] = failures + 1
         raise
@@ -642,9 +717,13 @@ class VLLMModelClient:
         _SPAWN_FAILURES[self.base_url] = failures + 1
         raise
 
-  def _drop_server_flags(self, returncode: int | None, seconds: float) -> bool:
+  def _drop_server_flags(self,
+                         returncode: int | None,
+                         seconds: float,
+                         reason: str = "") -> bool:
     """After a server exit: start the next one without the pass-through
-        flags, when there are any and they have not been dropped already.
+        flags, when there are any, they have not been dropped already, and
+        they can be what the server exited for.
 
         True when the caller should start again. The exit that follows a
         start without them is an ordinary failure (one strike, as before).
@@ -652,10 +731,19 @@ class VLLMModelClient:
         after the weights loaded: `seconds` tells them apart in the log. The
         generation record still shows the configured value; only this
         milestone says the server ran without it.
+
+        ``reason`` is the server's own account of its exit. With none, the
+        flags are dropped as they always were. With one, they are dropped
+        when it names one of them, a flag the server does not take, or
+        memory (which a pinned share decides); an exit for anything else is
+        not theirs, and a start without them would fail the same way under a
+        milestone that blames them (ADR 0055).
         """
     if not self.server_flags or self.base_url in _DROPPED_SERVER_FLAGS:
       return False
     flags = tuple(sorted(self.server_flags))
+    if reason and not self._flags_can_cause(reason, flags):
+      return False
     _DROPPED_SERVER_FLAGS[self.base_url] = flags
     log_milestone(
         "vllm_server_args_dropped",
@@ -663,8 +751,17 @@ class VLLMModelClient:
         flags=" ".join(flags),
         returncode=returncode,
         seconds=round(seconds, 1),
+        reason=reason or "unknown",
     )
     return True
+
+  @staticmethod
+  def _flags_can_cause(reason: str, flags: Sequence[str]) -> bool:
+    lowered = reason.lower()
+    if any(cause in lowered for cause in _FLAG_CAUSES):
+      return True
+    return any(
+        flag in lowered or flag.replace("-", "_") in lowered for flag in flags)
 
   def _server_kwargs(self) -> dict[str, Any]:
     """The flags of the next server command: the client's own, then the
@@ -1073,7 +1170,7 @@ class VLLMModelClient:
         "--port",
         str(self.port),
     ]
-    server_kwargs = self._server_kwargs()
+    server_kwargs = self._capped_server_kwargs()
     for key, value in server_kwargs.items():
       flag = f"--{key}"
       if value is True:
@@ -1090,8 +1187,73 @@ class VLLMModelClient:
       if frac is not None:
         cmd.extend(["--gpu-memory-utilization", f"{frac:.3f}"])
         self._clamp_max_model_len(cmd)
+    self._note_served_context(cmd)
     cmd.extend(self._lora_flags())
     return cmd
+
+  def _capped_server_kwargs(self) -> dict[str, Any]:
+    """`_server_kwargs`, with --max-model-len never above the checkpoint's
+        own context (ADR 0055).
+
+        vLLM refuses to start with a longer one ("User-specified
+        max_model_len is greater than the derived max_model_len"), and the
+        default of 8,192 is longer than a small model's (TinyLlama: 2,048).
+        A cap, never a raise, on every path: a pinned memory share takes the
+        length out of the VRAM clamp's hands, not out of the checkpoint's.
+        Left alone when the checkpoint names no limit or cannot be read.
+        """
+    kwargs = self._server_kwargs()
+    key = next((k for k in _MAX_MODEL_LEN_FLAGS if k in kwargs), None)
+    if key is None:
+      return kwargs
+    try:
+      requested = int(kwargs[key])
+    except (TypeError, ValueError):
+      return kwargs
+    facts = serving_facts.checkpoint_facts(self._served_model_name)
+    native = facts.context if facts is not None else None
+    if native is None or requested <= native:
+      return kwargs
+    log_milestone(
+        "vllm_max_model_len_capped",
+        level=logging.WARNING,
+        requested=requested,
+        native=native,
+        model=self.model_uri,
+        note="the checkpoint's own context is shorter than "
+        "serving.vllm_max_model_len; the server starts with the checkpoint's",
+    )
+    return {**kwargs, key: str(native)}
+
+  def _note_served_context(self, cmd: Sequence[str]) -> None:
+    """Remember the context ``cmd`` asks for, and say so when an adapter of
+        this launch was fitted inside a longer one (ADR 0054, 0055): the
+        server would refuse that table's requests one by one."""
+    at = next((i for i, arg in enumerate(cmd)
+               if arg.lstrip("-") in _MAX_MODEL_LEN_FLAGS), None)
+    try:
+      self.served_context = int(cmd[at + 1]) if at is not None else None
+    except (IndexError, ValueError):
+      self.served_context = None
+    if self.served_context is None or self.adapters is None or not hasattr(
+        self.adapters, "context_tokens"):
+      return
+    try:
+      longest = self.adapters.context_tokens()
+    except Exception:  # pylint: disable=broad-exception-caught
+      # The store did not answer; the fits are checked again at the probe.
+      return
+    if longest > self.served_context:
+      log_milestone(
+          "nemo_context_short",
+          level=logging.ERROR,
+          served=self.served_context,
+          fitted=longest,
+          note="an adapter of this launch was fitted inside a longer context "
+          "than the server starts with: its completions will be refused. "
+          "Serve a context the card holds (serving.vllm_max_model_len), "
+          "which fits the table again",
+      )
 
   def _model_sizing(self) -> tuple[dict, int] | None:
     """(config dict, checkpoint bytes on disk) for the served model dir,
@@ -1207,7 +1369,9 @@ class VLLMModelClient:
     )
     if fitted >= requested:
       return
-    if fitted < _VLLM_MIN_MODEL_LEN:
+    # A checkpoint whose own context is under the floor is asked for no
+    # more than its own (`_capped_server_kwargs` ran first).
+    if fitted < min(_VLLM_MIN_MODEL_LEN, requested):
       log_milestone(
           "vllm_max_model_len_unfittable",
           level=logging.ERROR,
@@ -1236,7 +1400,6 @@ class VLLMModelClient:
 
   def _spawn_server(self) -> None:
     import os
-    import subprocess
 
     cmd = self._server_command()
     # Expandable segments avoid the allocator fragmentation both OOM
@@ -1252,7 +1415,121 @@ class VLLMModelClient:
     if not _cuda_toolkit_present(env):
       env.setdefault("VLLM_USE_FLASHINFER_SAMPLER", "0")
     logger.info("Spawning vLLM server: %s", " ".join(cmd))
-    self._server = subprocess.Popen(cmd, env=env)
+    self._server = self._start_server(cmd, env)
+
+  def _start_server(self, cmd: Sequence[str],
+                    env: Mapping[str, str]) -> subprocess.Popen[bytes]:
+    """Start the server process, keeping what it writes (ADR 0055).
+
+        Its stdout and stderr still reach this process's own, as when it
+        inherited them: each passes through a `tee` that also appends it to
+        one file, whose end says why a server exited (`exit_reason`). The
+        tees are processes of their own, so they go on copying for a server
+        that outlives this one (``cross_process``), where a pipe read by a
+        thread here would break under it. Without `tee` on PATH the server
+        inherits the streams, as before, and its exit reason is unknown.
+        """
+    import os
+    import shutil
+    import subprocess
+    import tempfile
+
+    self._server_log = None
+    self._tees = []
+    tee = shutil.which("tee")
+    if tee is None:
+      return subprocess.Popen(list(cmd), env=dict(env))  # pylint: disable=consider-using-with
+    # One file per port, started again with each server: two servers never
+    # share a port, so the files of a long job do not pile up.
+    log_path = os.path.join(tempfile.gettempdir(), f"sdfb-vllm-{self.port}.log")
+    with open(log_path, "wb"):
+      pass
+    out_read, out_write = os.pipe()
+    err_read, err_write = os.pipe()
+    try:
+      self._tees = [
+          subprocess.Popen(  # pylint: disable=consider-using-with
+              [tee, "-a", log_path],
+              stdin=out_read),
+          # A tee writes its copy to stdout: this one's is our stderr.
+          subprocess.Popen(  # pylint: disable=consider-using-with
+              [tee, "-a", log_path],
+              stdin=err_read,
+              stdout=2),
+      ]
+      server = subprocess.Popen(  # pylint: disable=consider-using-with
+          list(cmd),
+          env=dict(env),
+          stdout=out_write,
+          stderr=err_write)
+    finally:
+      for descriptor in (out_read, out_write, err_read, err_write):
+        os.close(descriptor)
+    self._server_log = log_path
+    return server
+
+  def _exit_reason(self) -> str:
+    """Why the server that just exited did, in its own words, or ""."""
+    import contextlib
+    import subprocess
+
+    if self._server_log is None:
+      return ""
+    # A tee ends when the last writer of its pipe does; a child of the
+    # server may still hold it, so the wait is short and its end optional.
+    for tee in self._tees:
+      with contextlib.suppress(subprocess.TimeoutExpired):
+        tee.wait(timeout=2)
+    try:
+      with open(self._server_log, "rb") as handle:
+        handle.seek(0, 2)
+        handle.seek(max(0, handle.tell() - _EXIT_LOG_TAIL_BYTES))
+        text = handle.read().decode("utf-8", errors="replace")
+    except OSError:
+      return ""
+    return exit_reason(text)
+
+  def _log_stack(self) -> None:
+    """One line of what this worker runs (ADR 0055): the versions of the
+        serving stack and the card, and a warning when vLLM is a release the
+        compatibility registry's rules were not checked on. An image locked
+        elsewhere runs other versions than this repository's lock; nothing
+        is refused for it."""
+    from importlib import metadata
+
+    fields: dict[str, Any] = {}
+    for package in ("vllm", "torch", "transformers"):
+      try:
+        fields[package] = metadata.version(package)
+      except metadata.PackageNotFoundError:
+        continue
+    try:
+      import torch
+
+      if torch.cuda.is_available():
+        capability = torch.cuda.get_device_capability()
+        fields["cuda"] = torch.version.cuda
+        fields["gpu"] = torch.cuda.get_device_name(0)
+        fields["capability"] = f"{capability[0]}.{capability[1]}"
+        fields["memory_mib"] = round(torch.cuda.mem_get_info()[1] / 1024**2)
+        fields["driver"] = _nvidia_driver()
+    except Exception:  # pylint: disable=broad-exception-caught
+      pass  # no torch, no card: the versions alone
+    if not fields:
+      return
+    log_milestone("vllm_worker_stack", **fields)
+    checked = compatibility_registry().stack.vllm.checked
+    release = ".".join(str(fields.get("vllm", "")).split(".")[:2])
+    if release and release not in {
+        ".".join(version.split(".")[:2]) for version in checked
+    }:
+      log_milestone(
+          "vllm_version_unverified",
+          level=logging.WARNING,
+          version=fields["vllm"],
+          checked=",".join(checked),
+          note="the serving rules were not checked on this vLLM release",
+      )
 
   def _wait_until_ready(self) -> None:
     """Poll `/v1/models` until the server answers 200, or time out.
@@ -1295,11 +1572,13 @@ class VLLMModelClient:
           # server another client spawned and still depends on.
           self._server = None
           return
+        reason = self._exit_reason()
         raise ServerExitedError(
             "vLLM server subprocess exited during startup with code "
-            f"{returncode}. Check the model path "
-            f"({self._served_model_name!r}) and vllm_server_kwargs.",
-            returncode)
+            f"{returncode}" +
+            (f": {reason}" if reason else ". Check the model path "
+             f"({self._served_model_name!r}) and "
+             "vllm_server_kwargs."), returncode, reason)
       try:
         with urlopen(models_url, timeout=self.poll_interval_s) as resp:
           if resp.status == _HTTP_OK:

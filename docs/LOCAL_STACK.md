@@ -330,11 +330,15 @@ Then a launch names the engine, the model and the engine's config file:
 uv run python scripts/local/run_local.py --table transactions --source_dataset payments \
     --engine b5_nemo_safe_synthesizer --model models/tinyllama-1.1b-chat/v1 \
     --config config/generator.local.nemo.example.yaml \
-    --num_rows 300 --pk_cols transaction_id -- --vllm_max_model_len=2048
+    --num_rows 300 --pk_cols transaction_id
 ```
 
-`--vllm_max_model_len=2048` is TinyLlama's own context; a model with a longer
-one (SmolLM3) takes the default. With `--relationships` every table of the
+TinyLlama's own context is 2,048 tokens, under the default
+`serving.vllm_max_model_len` of 8,192: the server is started with the model's,
+the fit trains inside it, and the launch says so (`serving_adjusted`,
+`nemo_fit_context_capped`, `vllm_max_model_len_capped`;
+[ADR 0055](adr/0055-serving-compatibility-registry.md)). A model with a longer
+context (SmolLM3) takes the default. With `--relationships` every table of the
 component is fitted before any generates, one fit at a time, and
 `scripts/local/loop.py run … --engine b5_nemo_safe_synthesizer --model <dir>`
 adds the evaluation and the scoreboard (§8).

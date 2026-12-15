@@ -14,10 +14,17 @@
 
 # Model registry for the synthesis pipeline.
 #
-# This file is a REGISTRY/REFERENCE — it documents which models exist, their
-# canonical GCS layout, vLLM kwargs, GPU memory, and license. No job reads it:
-# launches name a model with `serving.model_uri` (`--model_uri`), one of the
-# `gcs_uri` values below.
+# This file is a STAGING CATALOGUE — it documents which models exist, where
+# their weights come from, their canonical GCS layout and their license. No
+# job reads it: launches name a model with `serving.model_uri`
+# (`--model_uri`), one of the `gcs_uri` values below.
+#
+# What a model can be SERVED with (which GPU profile, which dtype, how long a
+# context, how much memory) is not written here: it is the compatibility
+# registry's, which the launcher, the workers and the Composer DAG read
+# (packages/sdfb-core/src/sdfb_core/compatibility/registry.yaml, ADR 0055).
+# A model staged for the first time gets an entry there, or it is served on
+# what its own config.json says. A test holds the two files to one list.
 # The pipeline's `--model_uri` flag takes a FULL gs:// URI (not a key), set by
 # whatever launches the job: the `SDFB_MODEL_URI` Composer Variable
 # (composer/synthetic_beam_bigquery.py + workflow 3), or MODEL_URI from the
@@ -42,8 +49,6 @@ models:
     description: Gemma 4 E4B Instruct (4.5B effective params, 128K context). Dev / cost-floor.
     gcs_uri: "gs://{bucket}/synthetic/models/gemma4/e4b-it/v1/"
     quantization: null            # FP16
-    expected_vram_gb: 9
-    min_compute_capability: "8.0"  # bf16; T4 (7.5) cannot run this — see RUN_PLAYBOOK.md
     license: apache-2.0             # Gemma 4 weights; earlier Gemma used gemma-tos
     source: kaggle
     hf_repo: google/gemma-4-E4B-it  # public, ungated
@@ -61,8 +66,6 @@ models:
     # exact Kaggle IT-AWQ slug + path before staging; placeholder below.
     gcs_uri: "gs://{bucket}/synthetic/models/gemma4/26b-a4b-awq/v1/"
     quantization: awq
-    expected_vram_gb: 16
-    min_compute_capability: "8.0"  # bf16; T4 (7.5) cannot run this — see RUN_PLAYBOOK.md
     license: gemma-tos
     source: kaggle
     download_hint: |
@@ -78,8 +81,6 @@ models:
     description: Qwen 2.5 7B Instruct, 128K context. Apache-2.0. L4-only (VRAM).
     gcs_uri: "gs://{bucket}/synthetic/models/qwen2.5/7b-instruct/v1/"
     quantization: null            # bf16 checkpoint; runs native bf16 on L4
-    expected_vram_gb: 15
-    min_compute_capability: "8.0"  # not dtype-limited (fp16-safe family) but VRAM-limited to L4-class
     license: apache-2.0
     source: modelscope            # pulled once on the M4, never at runtime
     download_hint: |
@@ -104,8 +105,6 @@ models:
     description: Qwen3 4B Instruct (2507). T4-compatible via vllm_dtype=float16; guided-JSON clean.
     gcs_uri: "gs://{bucket}/synthetic/models/qwen3/4b-instruct-2507/v1/"
     quantization: null            # bf16 checkpoint; serve fp16 on T4, bf16 on L4
-    expected_vram_gb: 9
-    min_compute_capability: "7.5"  # with vllm_dtype=float16
     license: apache-2.0
     source: modelscope            # pulled once on the M4, never at runtime
     hf_repo: Qwen/Qwen3-4B-Instruct-2507  # same id on ModelScope
@@ -125,8 +124,6 @@ models:
     description: SmolLM3 3B. Base model that b5_nemo_safe_synthesizer fine-tunes and serves.
     gcs_uri: "gs://{bucket}/synthetic/models/smollm3/3b/v1/"
     quantization: null            # bf16 checkpoint; fp16 on T4 (adapter kept in float32)
-    expected_vram_gb: 7           # serving; a fit needs more and grows with the example's length
-    min_compute_capability: "7.5"  # with vllm_dtype=float16
     license: apache-2.0
     source: huggingface           # a one-off setup download, never at runtime
     hf_repo: HuggingFaceTB/SmolLM3-3B

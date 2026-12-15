@@ -223,6 +223,38 @@ sequenceDiagram
   owns are refused there. A server that exits at start with them is started
   once more without them, so a flag never costs a launch
   ([ADR 0050](adr/0050-llm-requests-sized-and-observable.md)).
+- **What a launch serves with is decided from one registry**
+  ([ADR 0055](adr/0055-serving-compatibility-registry.md)).
+  [`compatibility/registry.yaml`](../packages/sdfb-core/src/sdfb_core/compatibility/registry.yaml)
+  holds each GPU profile, each model family and each staged checkpoint. The
+  model a launch names is kept; a dtype, a context or a GPU it cannot run
+  with gives way to the nearest that works, and the launch says so
+  (`serving_adjusted`). A value that works is kept, whatever the default is.
+
+  ```mermaid
+  flowchart LR
+    classDef beam  fill:#eb6834,color:#fff,stroke:#b44f26
+    classDef gpu   fill:#7a3fd1,color:#fff,stroke:#5a2f9d
+    classDef store fill:#2a78d6,color:#fff,stroke:#1d5599
+    classDef cpu   fill:#1baf7a,color:#fff,stroke:#127a55
+
+    R[("📄 registry.yaml")]:::store
+    V["⚙️ resolve"]:::cpu
+    D["🔀 Composer route<br/>machine and accelerator"]:::beam
+    L["🔀 launcher<br/>GPU and dtype"]:::beam
+    W["🧠 model client<br/>context, then vLLM"]:::gpu
+    R --> V
+    V -->|generated mirror| D
+    V --> L
+    D --> L --> W
+  ```
+
+  The Composer DAG chooses the worker machine, so it moves the GPU from a
+  generated mirror of the registry; the launcher decides the same and puts
+  the GPU and the dtype that run into the config; the model client caps the
+  context at the checkpoint on its own disk, since vLLM refuses a longer one.
+  A server that exits is logged with its own reason at ERROR
+  (`vllm_server_exited`).
 
 ### Why not `apache_beam.ml.inference.vllm_inference`
 
@@ -899,6 +931,7 @@ record; the section is where this document summarizes it.
 | 0050 | [§5 Fidelity](#5-fidelity-value-pools-and-constraints) | [What `b1_rag` asks the model is measurable, a pool round is sized from what the pool misses, and the server takes flags from the config](adr/0050-llm-requests-sized-and-observable.md) |
 | 0051 | [§11 Evaluation (sdfb-evaluation)](#11-evaluation-sdfb-evaluation) | [A generation records how it produced each column, and the evaluation reads it](adr/0051-column-routes-on-record.md) |
 | 0054 | [§2 Engines](#2-engines-and-the-llm-as-a-distribution-estimator) | [NeMo Safe Synthesizer fine-tunes a base model once per table, inside the job, and the job's vLLM server writes the rows (`b5_nemo_safe_synthesizer`)](adr/0054-b5-nemo-safe-synthesizer.md) |
+| 0055 | [§3 Serving](#3-serving-a-vllm-server-owned-by-the-engine) | [One compatibility registry decides what a launch serves with: the model stays, and the dtype, the context and the GPU give way](adr/0055-serving-compatibility-registry.md) |
 <!-- adr-map:end -->
 
 ## 10. Figure provenance

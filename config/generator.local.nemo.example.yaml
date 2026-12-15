@@ -24,8 +24,8 @@
 # The base model is the launch's model (`--model`): NeMo Safe Synthesizer
 # fine-tunes it and the local server serves it with the adapter. Its path must
 # name its family (smollm3, tinyllama, qwen, ...). A model whose own context is
-# shorter than serving.vllm_max_model_len needs the flag as well, e.g. for
-# TinyLlama: `-- --vllm_max_model_len=2048`.
+# shorter than serving.vllm_max_model_len (TinyLlama: 2,048 tokens) is served
+# with its own, and the launch says so (`vllm_max_model_len_capped`, ADR 0055).
 #
 # Sparse on purpose, like every environment file: it pins only what differs
 # from config/generator.yaml. A key set here wins over its flag (ADR 0043).

@@ -17,6 +17,9 @@ output and its end.
 The process here is a stand-in for `sdfb_nemo.train` (a module of that name
 in the fit's working directory), so nothing of NeMo is needed; the real one
 is tested in `packages/sdfb-nemo`.
+
+Design: docs/DESIGN.md §3 Serving
+(ADR 0055).
 """
 
 # Test module: pytest fixtures and white-box access are intentional.
@@ -271,3 +274,48 @@ def test_a_machine_without_the_environment_says_what_to_do(
 def test_the_named_interpreter_is_the_one_used(monkeypatch):
   monkeypatch.setenv(PYTHON_ENV, sys.executable)
   assert runtime_python() == sys.executable
+
+
+# -- the fit is told the context its server will start with (ADR 0055) --------
+def _base_model(tmp_path: Path, *, context: int, tokenizer: int | None) -> str:
+  folder = tmp_path / "base"
+  folder.mkdir()
+  (folder / "config.json").write_text(
+      json.dumps({"max_position_embeddings": context}))
+  if tokenizer is not None:
+    (folder / "tokenizer_config.json").write_text(
+        json.dumps({"model_max_length": tokenizer}))
+  return str(folder)
+
+
+@pytest.mark.parametrize("context, tokenizer, told, said", [
+    (2048, 2048, 2048, True),
+    (32768, 4096, 4096, True),
+    (32768, 131072, 8192, False),
+])
+def test_the_fit_trains_inside_the_context_the_server_starts_with(
+    plan, tmp_path, caplog, context, tokenizer, told, said):
+  assert plan.spec.context_tokens == 8192
+  base = _base_model(tmp_path, context=context, tokenizer=tokenizer)
+  with caplog.at_level(logging.INFO, logger="sdfb.milestone"):
+    spec = trainer_mod._served_spec(plan, base)
+  assert spec["context_tokens"] == told
+  assert ("nemo_fit_context_capped" in caplog.text) == said
+  # The key is the plan's own: an adapter fitted before is found again.
+  assert {
+      k: v for k, v in spec.items() if k != "context_tokens"
+  } == {
+      k: v
+      for k, v in plan.spec.model_dump(mode="json").items()
+      if k != "context_tokens"
+  }
+
+
+def test_a_base_model_that_names_no_limit_leaves_the_spec_alone(plan, tmp_path):
+  folder = tmp_path / "base"
+  folder.mkdir()
+  (folder / "config.json").write_text("{}")
+  assert trainer_mod._served_spec(
+      plan, str(folder)) == plan.spec.model_dump(mode="json")
+  assert trainer_mod._served_spec(plan, str(
+      tmp_path / "absent")) == plan.spec.model_dump(mode="json")

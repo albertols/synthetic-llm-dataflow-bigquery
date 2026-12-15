@@ -26,6 +26,9 @@
 
 `plan_fit` is the one function the launcher, the fit stage and the engine
 call to agree on a table's key before, during and after the job.
+
+Design: docs/DESIGN.md §3 Serving
+(ADR 0055).
 """
 
 from __future__ import annotations
@@ -39,6 +42,7 @@ from typing import Final, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from sdfb_core.compatibility.registry import registry as compatibility_registry
 from sdfb_core.engines.b2_library.fidelity import ColumnProfile, profile_table
 from sdfb_core.engines.b5_nemo_safe_synthesizer.frame import (
     MIN_ROWS,
@@ -121,9 +125,9 @@ class FitSpec(BaseModel):
 # decides the prompt template and the special tokens, so a launch whose
 # `serving.model_uri` names none is stopped before a worker starts. The
 # runtime holds the same tuple beside NeMo itself and checks it there
-# (`sdfb_nemo.FAMILIES`); a test here holds the two equal.
-BASE_FAMILIES = ("tinyllama", "qwen", "llama32", "smollm2", "smollm3",
-                 "mistral", "nemotron", "granite")
+# (`sdfb_nemo.FAMILIES`); a test here holds the two equal. They are written
+# once, in the compatibility registry (ADR 0055).
+BASE_FAMILIES: tuple[str, ...] = compatibility_registry().nemo_families
 
 
 def base_family(model_uri: str) -> str | None:
