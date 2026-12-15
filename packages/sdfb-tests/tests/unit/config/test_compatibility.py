@@ -24,7 +24,7 @@ What is pinned:
     with give way, cheapest first; what it can run with is kept
   - a registry no entry of which fits is refused at load
 
-Design: docs/DESIGN.md §3 Serving; §8 Configuration
+Design: docs/DESIGN.md §3 Serving
 (ADR 0055).
 """
 # Test module: an empty tuple is compared as one, to say what is expected.

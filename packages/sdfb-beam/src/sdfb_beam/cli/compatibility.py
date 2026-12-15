@@ -30,7 +30,7 @@ The Composer DAG makes the same GPU decision from its mirror of the
 registry, since the worker machine is its to choose; a launch that reaches
 here on a card the model cannot run on is stopped.
 
-Design: docs/DESIGN.md §3 Serving; §8 Configuration
+Design: docs/DESIGN.md §3 Serving
 (ADR 0055).
 """
 from __future__ import annotations

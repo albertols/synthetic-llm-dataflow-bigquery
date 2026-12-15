@@ -29,9 +29,6 @@ of the position limits in config.json and the tokenizer's model_max_length.
 vLLM multiplies that by a RoPE scaling factor for some RoPE types and lets
 config.json's model_max_length raise it; which types changed between
 releases, and a value at or under the lower bound is accepted by every one.
-
-Design: docs/DESIGN.md §3 Serving
-(ADR 0055).
 """
 from __future__ import annotations
 

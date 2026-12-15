@@ -23,7 +23,7 @@ What is pinned:
   - the context is reported and left as asked (an adapter's key holds it)
   - a job launched on a cheaper card than the model needs is stopped
 
-Design: docs/DESIGN.md §3 Serving; §8 Configuration
+Design: docs/DESIGN.md §3 Serving
 (ADR 0055).
 """
 from __future__ import annotations

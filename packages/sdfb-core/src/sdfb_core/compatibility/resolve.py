@@ -28,7 +28,7 @@ why; a launch with nothing that works (`IncompatibleError`) is refused.
 Pure: the registry in, a decision out. The Composer DAG reads the same
 decisions from a mirror of them (`mirror`), since it cannot import this.
 
-Design: docs/DESIGN.md §3 Serving; §8 Configuration
+Design: docs/DESIGN.md §3 Serving
 (ADR 0055).
 """
 from __future__ import annotations

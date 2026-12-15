@@ -18,9 +18,6 @@ checkpoint is written once, in the YAML beside this module. This module reads
 and checks it; `facts` reads a checkpoint's own files; `resolve` decides what a
 launch serves with. It imports nothing of sdfb_core but the YAML's reader, so
 `config.model` can take the GPU profiles from here.
-
-Design: docs/DESIGN.md §3 Serving; §8 Configuration
-(ADR 0055).
 """
 from __future__ import annotations
 

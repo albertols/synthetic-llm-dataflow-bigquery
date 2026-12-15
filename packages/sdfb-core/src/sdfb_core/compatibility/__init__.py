@@ -19,7 +19,7 @@ serves with (ADR 0055).
     facts      what a checkpoint's own files say; the memory arithmetic
     resolve    what a launch serves with, and the Composer DAG's mirror
 
-Design: docs/DESIGN.md §3 Serving; §8 Configuration
+Design: docs/DESIGN.md §3 Serving
 (ADR 0055).
 """
 from sdfb_core.compatibility.facts import (MIN_POOL_CONTEXT, CheckpointFacts,
