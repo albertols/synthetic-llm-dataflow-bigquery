@@ -26,7 +26,9 @@ A column is the model's unless something else owns it:
                 (ADR 0031, 0036, 0037, 0046): never the model's
   constants     one value in every sampled row: b2_library copies it, and
                 it would only cost tokens in every row. One value in some
-                rows and NULL in the others is two states, and the model's
+                rows and NULL in the others is two states, and the model's;
+                so is one value in some rows and an empty string in the
+                others, which b2_library's profile calls a category
   no value      NULL on every sampled row
   few rows      every column, when the reference sample is under `MIN_ROWS`:
                 NeMo Safe Synthesizer does not train on less

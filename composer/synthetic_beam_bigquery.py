@@ -882,7 +882,13 @@ default_dag_params = {
             "milestone (ADR 0024 §3c). redacted elides seed "
             "exemplars and adds a sha12 prompt hash; full logs "
             "verbatim prompts at WARNING — reference values reach "
-            "Dataflow logs, short-lived debug runs only.",
+            "Dataflow logs, short-lived debug runs only. With "
+            "engine=b5_nemo_safe_synthesizer it also logs a few of the "
+            "records the engine refused (nemo_refused_sample, at most "
+            "three per kind of reason, table and worker process; ADR "
+            "0054 D14): redacted their shape, every letter as a and "
+            "every digit as 9; full their text, which can be source "
+            "text.",
         ),
     "source_stats":
         Param(

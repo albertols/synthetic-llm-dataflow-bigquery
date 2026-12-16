@@ -252,6 +252,100 @@ set it from the tuple.
 
 **Rev 3 (2026-09-11) — D1 and D4 superseded for multi-parent children by [ADR 0037](0037-multi-parent-children.md).** D1's mutual exclusion ("a driven child has no side input at all", so a `side_input` edge next to the driving edge raises `"a driven child's other in-job edges must be implied"`) and D4's stop for an edge that is "neither driving nor implied" both came from one correct fear — an edge whose columns overlap the driving edge would be silently overwritten. ADR 0037 separates the two cases instead of refusing them: an edge that shares NO column with the driving edge is `independent` and rides the ADR 0030/0031 side-input pool next to the driving edge (disjoint by construction); an edge that DOES share columns is `conditional` and is served by a co-partitioned `CoGroupByKey` on the shared columns (ADR 0037 D3), so the shared value comes from the driving key and the rest is a candidate that exists in the parent FOR that value. D4's rule for `implied` edges, the driving edge's own guarantees, and D2/D3/D5/D6 are untouched; the last stop in `edge_roles` is now "more than one edge marked `drives: true`" (ADR 0037 D2 rule 5), and an unmarked child with no ancestry between its parents takes its FIRST DECLARED edge as driving with a `fk_driving_edge_defaulted` WARNING rather than stopping.
 
+**Rev 4 (2026-12-16) — D7 added after a launch whose last table ran for seven hours on two parent keys.** D1's request stream batched parent keys by a count sized from the mean fan-out. See D7.
+
+**D7 — a driven child's requests are sized by rows, and a hot key is cut.**
+
+What happened. A five-table relational launch on Dataflow (2026-12-15,
+`b5_nemo_safe_synthesizer`, 1,000 root rows, four L4 workers) finished in
+8 h 15 min. Four tables and all but three keys of the fifth were done 1 h
+07 min after the job was created. The rest was this, on the fifth table's
+driving edge:
+
+| | |
+|---|---:|
+| `fk_fanout_measured` on the source | mean 35.6 · p50 0 · p95 16 · max 248,239 |
+| keys per request, `round(batch_size / mean)` with `batch_size=16` | 1 |
+| parent keys offered | 846 |
+| … with no child | 694 |
+| … with 1 to 177 children | 149 |
+| … with 1,176 · 9,537 · 9,598 children | 3 |
+| share of the table's rows on the last two keys | 83 % |
+| time on one worker for each of those two | 6 h 05 min · 6 h 19 min |
+
+One key was one request, whatever it drew, and nothing after the
+`Reshuffle` can cut a request. The autoscaler went from four workers to two
+and then to one: there was nothing to give the others. The mean of a
+fan-out whose median is 0 and whose maximum is 248,239 describes no key.
+The engine made it slow; the shape is every engine's.
+
+What is decided. A key's fan-out is the first draw of the key's own seed
+(`derive_key_seed(run_id, key)`), so it does not need an engine to be read.
+The request stream reads it before the `Reshuffle`
+(`fanout.key_rows`, the count `expand_keys` and `joint_key_draw` arrive
+at) and builds requests of about `generation.batch_size` child rows, which
+is what a root's requests already hold:
+
+```mermaid
+flowchart LR
+  classDef beam  fill:#eb6834,color:#fff,stroke:#b44f26
+  classDef cpu   fill:#1baf7a,color:#fff,stroke:#127a55
+  classDef store fill:#2a78d6,color:#fff,stroke:#1d5599
+  classDef data  fill:#6b7280,color:#fff,stroke:#4b5563
+
+  P[("🗄️ parent's<br/>landed rows")]:::store
+  K["🔀 FanoutKeys<br/>+ candidates joined"]:::beam
+  R["🎲 FanoutRows<br/>rows of each key"]:::cpu
+  S["🔀 FanoutSlices<br/>cut a hot key"]:::beam
+  X["🔀 Reshuffle"]:::beam
+  B["🧺 FanoutBatch<br/>pack to batch_size rows"]:::beam
+  G["🔀 Generate<br/>one request, one batch"]:::beam
+  M["⚪ fk_fanout_planned<br/>one line a table"]:::data
+  P --> K --> R --> S --> X --> B --> G
+  R --> M
+```
+
+- **Packed.** Keys with few children fill a request up to `batch_size`
+  rows. A key with no child weighs next to nothing, so four keys in five
+  of a sparse edge no longer cost a request each.
+  `FkEdgeSpec.keys_per_batch` is now only the most keys one request may
+  carry: ADR 0037's bound on the candidates that ride with them.
+- **Cut.** A key with more children than a request holds becomes several
+  requests, each with a slice `[offset, n]` of its children
+  (`request["spans"]`, `fanout.spans_of`). The `Reshuffle` spreads them
+  over the workers like any other request. A key is never cut into more
+  than 1,024 slices: each slice draws the key's cells again before it
+  takes its own.
+- **The same children.** A key's cells are drawn once per key, from the
+  key's seed, and a slice is taken from that draw. The slices of a key
+  share nothing and together are its children, so D3's "no two children
+  of a key share a cell" holds across requests. `generate_for_keys` takes
+  the slices as `spans=`; `b1_rag`, `b2_library` and
+  `b5_nemo_safe_synthesizer` all go through `expand_keys`, so no engine
+  has code of its own for this.
+- **Announced.** One `fk_fanout_planned` line per driven child, from the
+  job: the rows its keys were drawn for (`rows=`), what the launch
+  projected from the mean (`projected_rows=`), the hottest key
+  (`max_key_rows=`, `max_key_share=`) and how many keys were cut
+  (`split_keys=`; a WARNING when any was). On the launch above the
+  projection was 35,649 rows and the draws came to 24,344: with this tail
+  no sample of 846 keys reproduces the mean. `batch_start` now carries
+  `expected_rows=`, so a request that will take long says so when it
+  starts.
+
+What it does not change: which children a key gets, the seeds of keys and
+cells, D3's draw without replacement, the uniqueness path of D6. A
+request's own seed still comes from its first key, and from where its
+slice starts when that is not the key's first child. The columns an engine
+samples by itself already differed with the grouping of keys into
+requests, which a runner is free to change.
+
+What was not done. A pool of requests inside an engine (one work item
+sending its batches at once) was considered for the slow engine and left
+out: Beam already runs several requests at once on a worker (the same
+launch averaged fourteen on its root table), and a key cut into requests
+of one batch gets that for free, for every engine.
+
 ## Alternatives considered
 
 - **Co-partitioned join** (ADR 0031 §6, and design doc §10). Coverage,
@@ -307,6 +401,15 @@ set it from the tuple.
   run.
 - Two new CLI flags: `--fk_fanout_stats_table` (empty = measure every
   launch) and `--driven_uniqueness_mode` (default `streaming`).
+- D7: a driven child's request count follows its rows, not its keys.
+  A table whose keys mostly have no child runs fewer requests than before;
+  a table with hot keys runs more, each of one batch. `request["n"]`, the
+  weight of a crashed request at the BLOCKER gate, is the rows the request
+  was for and no longer its keys times the mean.
+- D7: the slices of one hot key are requests with the same key and
+  different `batch_id`s. `batch_start` / `batch_done` carry a
+  `keys_digest` that includes where each slice starts, so the batch ledger
+  does not read two slices as one request run twice.
 
 ## Acceptance
 
@@ -357,3 +460,15 @@ set it from the tuple.
   `GROUP BY … HAVING COUNT(*) > 1` query returns 0, `stats_diff_<child>.md` keeps the FK columns
   inside the ADR 0025 band, and `fk_fanout_measured`/`fk_edge_role`/
   `rows_detail`/`fanout_bound` read as this ADR predicts.
+- [x] D7, unit and DirectRunner:
+  `packages/sdfb-tests/tests/unit/test_fanout_rows_per_request.py` — a
+  key's rows are what the engine then generates (plain, exact and
+  weighted cells, a capped key); slices cover a key once; on a fan-out
+  with a long tail no request is for more rows than a batch, a hot key of
+  40 children is five requests of 8, the keys with no child ride along,
+  and `fk_fanout_planned` reports the draws; a two-table pipeline lands
+  the same `(parent key, cell)` children with a batch of 4 rows as with
+  one that never cuts.
+- [ ] D7 on Dataflow: a relational launch with a hot key, read from
+  `fk_fanout_planned split_keys=` and the spread of `batch_done seconds=`
+  over workers.

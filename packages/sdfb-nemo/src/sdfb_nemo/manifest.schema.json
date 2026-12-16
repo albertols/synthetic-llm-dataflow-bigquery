@@ -54,6 +54,11 @@
      "default": null,
      "title": "Peak Memory Gb"
     },
+    "planned_steps": {
+     "default": 0,
+     "title": "Planned Steps",
+     "type": "integer"
+    },
     "precision": {
      "default": "",
      "title": "Precision",

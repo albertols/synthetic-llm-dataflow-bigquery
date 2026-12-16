@@ -357,9 +357,20 @@ What a job's log shows, in order:
 | `nemo_context_short` | worker, ERROR | an adapter was fitted inside a longer context than the server starts with (a card too full to hold it): that table's completions will be refused |
 | `vllm_server_exited` | worker, ERROR | a server that exited before it was ready, with the line of its own output that names why. Read this first: the server's own lines reach Cloud Logging at DEBUG |
 | `nemo_ready` / `nemo_adapter_missing` | worker, per engine | the engine found its adapter, or did not: that table's batches then fail to the DLQ (`engine_failure`) and the others land |
-| `nemo_sampled` | worker, per batch | sequences asked, records drawn, valid, refused by reason, rows short |
+| `nemo_fit_cut` | worker, per engine, WARNING | the time cap ended this adapter's fit: `fit_steps` of `planned_steps`, and `fit_records_in_cap`, the `nemo.fit_records` that would have ended inside the cap |
+| `nemo_sampled` | worker, per batch | sequences asked, records drawn, valid, refused by reason, rows short; when records did not parse, `json_errors` (the JSON reader's messages) and `broke_at` (the column being written when it stopped) |
+| `nemo_adapter_poor` | worker, per engine, ERROR, once | fewer than one record in four accepted of 200 drawn: `valid_share`, `draws_per_row`, what stopped the fit |
+| `nemo_refused_sample` | worker, only with `prompt_debug` | up to three refused stretches per kind of reason, table and worker process: their shape under `redacted` (letters as `a`, digits as `9`), their text under `full` (WARNING: the model's text can be the source's) |
 
-Sizing, none of it measured on Dataflow yet ([ADR 0054](adr/0054-b5-nemo-safe-synthesizer.md), Acceptance):
+Sizing. Two launches have been timed, both on L4 workers with TinyLlama and
+the same five-table model ([ADR 0054](adr/0054-b5-nemo-safe-synthesizer.md),
+Acceptance); read them as two points, not as a rate:
+
+| | fits | generation | what set the time |
+|---|---|---|---|
+| 2026-12-14, one worker | 5 h 00 min, four of five cut by the cap | did not start (ADR 0055) | fits, serial on one worker |
+| 2026-12-15, one to four workers | none: five adapters found | 8 h 02 min for 31,359 rows | two parent keys of one table, one request each ([ADR 0036](adr/0036-parent-driven-fanout-generation.md) D7), at 0.4 valid rows a second an L4 |
+
 
 - **The fit is serial per worker and every table waits on all of them**: a
   relational launch of N tables pays up to N × `nemo.fit_seconds_cap` before
@@ -383,6 +394,22 @@ Sizing, none of it measured on Dataflow yet ([ADR 0054](adr/0054-b5-nemo-safe-sy
   again: the server then holds each completion to one record of the table's
   schema, on the adapter already stored (no new fit), at one request a record
   ([ADR 0054](adr/0054-b5-nemo-safe-synthesizer.md) D13).
+- **Reading a slow launch.** In this order: `nemo_fit_cut` (was the adapter's
+  fit ended by the cap, and what `nemo.fit_records` fits it);
+  `nemo_adapter_poor` (is under a quarter of what it writes accepted);
+  `json_errors` and `broke_at` on `nemo_sampled` (what breaks, in which
+  column); `fk_fanout_planned` on a relational launch (how many rows the
+  keys were drawn for and how hot the hottest key is). Only then launch with
+  `free_text.prompt_debug: redacted` for a few `nemo_refused_sample` lines.
+  On the launch of 2026-12-15 the one table whose fit ended by itself wrote
+  93 % valid records at about 4.4 rows a second an L4, and the four whose
+  fits were cut 5 to 21 % at about 0.4: one launch, so a lead and not a
+  rule.
+- **A flag column has a new adapter.** A column that is one value or an
+  empty string is the model's since 2026-12-16 (it was left to b2_library,
+  which landed the value in every row). A table that has one gets a new
+  adapter key and is fitted again on its next launch; the other tables'
+  adapters are found as before.
 - **The first launch of a new image** should be one table with `num_rows` in
   the hundreds: it proves the image's vLLM loads NeMo's adapter before a
   whole model is paid for.
@@ -2699,7 +2726,8 @@ Relational:
 | `model_adjustment_descendant_rows table= parent= parent_rows= parent_distinct_keys= mean_fanout= derived_rows= unadjusted_rows= note=` (launcher, **WARNING**) | fix H3: this table is driven by a parent whose own `pk:` was ADJUSTED away, so the parent lands REPEATED keys and this table fans out from its DISTINCT ones. `derived_rows` is `parent_distinct_keys × mean_fanout`; `unadjusted_rows` is what sizing it off the parent's rows would have requested — and could not have produced (the 2026-09-12 shape: 220,215 requested against ~109,556 producible). Expect `num_rows_requested` in `validation_runs` to match `derived_rows`, not `unadjusted_rows` |
 | `model_adjustment_descendant_rows … key_set=inherited ref_cols= key_owner= owner_cols= owner_rows= note=` (launcher, **WARNING**) | 2026-11-13 (ADR 0038 amendment): the driving edge's `ref_cols` are NOT the parent's declared PK — the parent INHERITED them from `key_owner` (`fk_edge_widened`), so it can hand out at most that table's landed distinct values of them, capped at its own rows. `parent_distinct_keys` is that bound, not the parent's PK count. The corp shape: TABLE_D driven by TABLE_B's inherited triple was asked 713,173,103 rows off TABLE_B's 20,005,378 distinct PKs, where the triple's owner TABLE_A landed 10M (max ≈356.5M). Without `key_set=` the line is the fix-H3 one above |
 | `row_projection_shortfall table= requested= valid_count= dlq_count= ratio= tolerance= status= note=` (worker, end of run, **WARNING**) | the table landed fewer than `tolerance` (0.9, `pipeline.ROW_SHORTFALL_TOLERANCE`) × its `num_rows_requested` valid rows. A warning, never a gate: `status=` is whatever the BLOCKER gate said, PASSED included. Read the launch's `row_projection` block and `model_adjustment_descendant_rows` for how the request was sized, and `dlq_by_rule` for the rows that diverted. On the 2026-11 corp launch b1 landed 12.6% of TABLE_D's request under PASSED with no line naming it |
-| `batch_start batch_id= keys= attempt= keys_digest=` / `batch_done batch_id= keys= rows= seconds= attempt= keys_digest=` (worker) | a key batch: parent keys in, children out (ADR 0036) — replaces `n=`/`rows=` for a driven child's batches. `attempt=` is `<DoFn instance>.<bundle>` (minted in `setup()`), `keys_digest=` the batch's key SET. Dataflow RE-EXECUTES a fused stage after a lease loss (control-plane 503s, a lost worker), so the raw sums of `keys=`/`rows=` overstate the work while the landed counts stay exact: the same `keys_digest` (or `batch_id`) under two `attempt=` values is one batch run twice, possibly under a new `batch_id` (a re-run Reshuffle regroups and `batch_id` hashes `keys[0]` only), and a start with no done for its `attempt=` is an abandoned attempt. Never sum these lines by hand: the probe's `batch_ledger` (`e2e_gcp_probe.py`) reports per table `batches`, `reexecuted_batches`, `unfinished_attempts`, and `keys_once`/`rows_once` next to the raw sums; check `truncated` first (the probe pages a bounded window). Logs from before these fields dedupe on `batch_id` (`dedupe_by=batch_id`) |
+| `fk_fanout_planned table= child= keys= zero_keys= rows= projected_rows= max_key_rows= max_key_share= split_keys= rows_per_request=` (worker, once per driven child; **WARNING** when a key was cut) | ADR 0036 D7: what the child's keys were DRAWN for. `rows=` is the sum of every key's fan-out draw, `projected_rows=` the launcher's `keys x mean`; on a fan-out with a long tail they differ by tens of percent and `rows=` is the one the requests add up to. `max_key_rows=` / `max_key_share=` name the hottest key, `split_keys=` how many keys had more children than `rows_per_request=` (`generation.batch_size`) and were cut into requests of that size. A launch that is slow on one table: read this line first |
+| `batch_start batch_id= keys= expected_rows= attempt= keys_digest=` / `batch_done batch_id= keys= rows= seconds= attempt= keys_digest=` (worker) | a key batch: parent keys in, children out (ADR 0036) — replaces `n=`/`rows=` for a driven child's batches. `expected_rows=` is what the batch's keys were drawn for (about one `generation.batch_size`, ADR 0036 D7); a hot key is several batches with the same key, each for a slice of its children, and their `keys_digest` differ because it includes where each slice starts. `attempt=` is `<DoFn instance>.<bundle>` (minted in `setup()`), `keys_digest=` the batch's key SET. Dataflow RE-EXECUTES a fused stage after a lease loss (control-plane 503s, a lost worker), so the raw sums of `keys=`/`rows=` overstate the work while the landed counts stay exact: the same `keys_digest` (or `batch_id`) under two `attempt=` values is one batch run twice, possibly under a new `batch_id` (a re-run Reshuffle regroups and `batch_id` hashes `keys[0]` only), and a start with no done for its `attempt=` is an abandoned attempt. Never sum these lines by hand: the probe's `batch_ledger` (`e2e_gcp_probe.py`) reports per table `batches`, `reexecuted_batches`, `unfinished_attempts`, and `keys_once`/`rows_once` next to the raw sums; check `truncated` first (the probe pages a bounded window). Logs from before these fields dedupe on `batch_id` (`dedupe_by=batch_id`) |
 
 Whole-model launches ([ADR 0045](adr/0045-whole-model-launches.md), §9d):
 

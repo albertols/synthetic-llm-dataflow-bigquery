@@ -43,6 +43,9 @@ record.
                            (a TIMESTAMP with no offset)
     domain:<column>        holds a category the reference sample has not
     range:<column>         holds a number outside the reference sample's
+    landing_type:<column>  holds text the landing table's type cannot hold
+                           (a STRING source column that lands as a DATE:
+                           `1996-04-00`)
 
 Design: docs/DESIGN.md §2 Engines
 (ADR 0054).
@@ -67,6 +70,7 @@ from sdfb_core.engines.b5_nemo_safe_synthesizer.frame import (
     ModelColumn,
     wire_value,
 )
+from sdfb_core.validation.landing_type import landing_type_error
 
 INVALID_JSON = "invalid_json"
 TRUNCATED = "truncated"
@@ -89,6 +93,26 @@ def _unique_pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
   return record
 
 
+@dataclass(frozen=True)
+class Refused:
+  """One stretch of a completion that did not become a record, for the
+    engine's diagnostics: why, and where in it the reading stopped.
+
+    ``error`` is the JSON reader's own message when the stretch does not
+    parse (`Expecting ',' delimiter`), and ``column`` the last of the
+    model's columns the stretch had named before that point: the one whose
+    value was being written. Neither holds a value. ``text`` is the stretch
+    itself and ``at`` the offset in it; the engine shows them only when the
+    launch asks for samples (`prompt_debug`).
+    """
+
+  reason: str
+  error: str = ""
+  column: str = ""
+  text: str = ""
+  at: int = 0
+
+
 _DECODER = json.JSONDecoder(object_pairs_hook=_unique_pairs)
 # How every record starts: where reading goes on after a stretch that did
 # not parse.
@@ -100,38 +124,72 @@ def parse_completion(
     columns: Sequence[str],
     *,
     cut: bool,
+    refused: list[Refused] | None = None,
 ) -> tuple[list[dict[str, object]], Counter[str]]:
   """The records of one completion, and a count of what was refused.
 
     ``cut`` says the completion ended on its token budget: what it was
     writing last is then the start of a record, and is counted as
-    ``truncated``.
+    ``truncated``. ``refused``, when given, receives one `Refused` per
+    stretch that did not become a record.
     """
   wanted = set(columns)
   records: list[dict[str, object]] = []
   reasons: Counter[str] = Counter()
-  for parsed, reason, at_end in _values(text):
+  for parsed, why, at_end, where in _values(text):
     cut_here = cut and at_end
-    if reason == INVALID_JSON:
-      reasons[TRUNCATED if cut_here else INVALID_JSON] += 1
-    elif reason is not None:
-      reasons[reason] += 1
+    if why == INVALID_JSON:
+      reason = TRUNCATED if cut_here else INVALID_JSON
+    elif why is not None:
+      reason = why
     elif not isinstance(parsed, dict):
-      reasons[NOT_OBJECT] += 1
+      reason = NOT_OBJECT
     elif set(parsed) - wanted:
-      reasons[UNKNOWN_COLUMN] += 1
+      reason = UNKNOWN_COLUMN
     elif wanted - set(parsed):
-      reasons[TRUNCATED if cut_here else MISSING_COLUMN] += 1
+      reason = TRUNCATED if cut_here else MISSING_COLUMN
     else:
       records.append(parsed)
+      continue
+    reasons[reason] += 1
+    if refused is not None:
+      refused.append(_refused(reason, text, where, columns))
   return records, reasons
 
 
-def _values(text: str) -> Iterator[tuple[object, str | None, bool]]:
-  """What a completion holds, in order: ``(value, None, at_end)`` for each
-    JSON object in it, and for a line that holds none and is other JSON;
-    ``(None, reason, at_end)`` for a stretch that is not one. ``at_end``
-    says nothing follows it.
+def _refused(reason: str, text: str, where: tuple[int, int, str, int],
+             columns: Sequence[str]) -> Refused:
+  start, end, error, position = where
+  stretch = text[start:end]
+  at = max(0, min(position - start, len(stretch)))
+  return Refused(
+      reason=reason,
+      error=error,
+      column=_last_column(stretch[:at], columns) if error else "",
+      text=stretch,
+      at=at)
+
+
+def _last_column(written: str, columns: Sequence[str]) -> str:
+  """The last of ``columns`` that ``written`` names as a key."""
+  last, found = -1, ""
+  for name in columns:
+    index = written.rfind(json.dumps(name, ensure_ascii=False) + ":")
+    if index > last:
+      last, found = index, name
+  return found
+
+
+def _values(
+    text: str
+) -> Iterator[tuple[object, str | None, bool, tuple[int, int, str, int]]]:
+  """What a completion holds, in order: ``(value, None, at_end, where)``
+    for each JSON object in it, and for a line that holds none and is other
+    JSON; ``(None, reason, at_end, where)`` for a stretch that is not one.
+    ``at_end`` says nothing follows it. ``where`` is the stretch in the
+    text, ``(start, end, error, position)``: the JSON reader's message and
+    how far it read when the stretch did not parse, an empty message when
+    it did.
 
     Objects are read where they start, whatever stands between them or
     inside them: a line break, a space where the model left the line break
@@ -143,14 +201,18 @@ def _values(text: str) -> Iterator[tuple[object, str | None, bool]]:
   position, after_object = 0, False
   while True:
     start = text.find("{", position)
-    gap = text[position:] if start < 0 else text[position:start]
-    lines = _whole_lines(gap, after_object, before_object=start >= 0)
-    for index, line in enumerate(lines):
+    gap_end = len(text) if start < 0 else start
+    lines = _whole_lines(
+        text, position, gap_end, after_object, before_object=start >= 0)
+    for index, (line_start, line_end) in enumerate(lines):
       last = start < 0 and index == len(lines) - 1
+      line = text[line_start:line_end]
       try:
-        yield json.loads(line), None, last
-      except ValueError:
-        yield None, INVALID_JSON, last
+        yield json.loads(line), None, last, (line_start, line_end, "",
+                                             line_start)
+      except ValueError as error:
+        yield None, INVALID_JSON, last, (line_start, line_end, _message(error),
+                                         line_start + _position(error))
     if start < 0:
       return
     try:
@@ -160,26 +222,50 @@ def _values(text: str) -> Iterator[tuple[object, str | None, bool]]:
           DUPLICATE_COLUMN
           if isinstance(error, _DuplicateKeyError) else INVALID_JSON)
       following = text.find(_RECORD_START, start + 1)
-      yield None, reason, following < 0
+      stretch_end = len(text) if following < 0 else following
+      yield None, reason, following < 0, (start, stretch_end, _message(error),
+                                          _position(error, start))
       if following < 0:
         return
       position, after_object = following, False
       continue
-    yield parsed, None, not text[end:].strip()
+    yield parsed, None, not text[end:].strip(), (start, end, "", start)
     position, after_object = end, True
 
 
-def _whole_lines(gap: str, after_object: bool,
-                 before_object: bool) -> list[str]:
-  """The lines of the text between two objects that hold no part of either:
-    what shares a line with an object (a token before or after it) is not
-    one of them."""
-  pieces = gap.split("\n")
+def _message(error: ValueError) -> str:
+  """The JSON reader's message, without the place it gives."""
+  if isinstance(error, _DuplicateKeyError):
+    return "a column named twice"
+  return str(getattr(error, "msg", "")) or type(error).__name__
+
+
+def _position(error: ValueError, default: int = 0) -> int:
+  return int(getattr(error, "pos", default))
+
+
+def _whole_lines(text: str, start: int, end: int, after_object: bool,
+                 before_object: bool) -> list[tuple[int, int]]:
+  """The lines of ``text[start:end]``, the text between two objects, that
+    hold no part of either, as ``(start, end)`` of each without the space
+    around it: what shares a line with an object (a token before or after
+    it) is not one of them."""
+  lines: list[tuple[int, int]] = []
+  position = start
+  for piece in text[start:end].split("\n"):
+    lines.append((position, position + len(piece)))
+    position += len(piece) + 1
   if after_object:
-    pieces = pieces[1:]
+    lines = lines[1:]
   if before_object:
-    pieces = pieces[:-1]
-  return [piece.strip() for piece in pieces if piece.strip()]
+    lines = lines[:-1]
+  whole = []
+  for line_start, line_end in lines:
+    stripped = text[line_start:line_end].strip()
+    if stripped:
+      offset = text.index(stripped, line_start, line_end)
+      whole.append((offset, offset + len(stripped)))
+  return whole
 
 
 @dataclass(frozen=True)
@@ -191,13 +277,20 @@ class ColumnCheck:
   domain: frozenset[object] | None
   minimum: float | None
   maximum: float | None
+  # The landing table's type where it is not the source column's STRING
+  # (`validation.landing_type`): the value must be text that type can hold.
+  landing_type: str | None = None
 
 
 def column_checks(
     columns: Sequence[ModelColumn],
     profiles: Mapping[str, ColumnProfile],
+    landing_types: Mapping[str, str] | None = None,
 ) -> list[ColumnCheck]:
-  """Each column's check, from b2_library's profile of it."""
+  """Each column's check, from b2_library's profile of it and, where the
+    landing table types a STRING column otherwise, from that type
+    (``landing_types``, `GenerationContext.landing_types`)."""
+  landing_types = landing_types or {}
   checks = []
   for column in columns:
     profile = profiles.get(column.name)
@@ -214,7 +307,11 @@ def column_checks(
       domain = frozenset({wire_value(column, profile.constant_value)})
     checks.append(
         ColumnCheck(
-            column=column, domain=domain, minimum=minimum, maximum=maximum))
+            column=column,
+            domain=domain,
+            minimum=minimum,
+            maximum=maximum,
+            landing_type=landing_types.get(column.name)))
   return checks
 
 
@@ -353,20 +450,30 @@ def refusal(record: Mapping[str, object],
             checks: Sequence[ColumnCheck]) -> str | None:
   """Why ``record`` is refused, or None when every value is acceptable."""
   for check in checks:
-    column = check.column
-    value = record[column.name]
-    if value is None:
-      if not column.nullable:
-        return f"null:{column.name}"
-      continue
-    if not _of_kind(column.wire, value):
-      return f"type:{column.name}"
-    if isinstance(value, str) and not _of_calendar(column.bq_type, value):
-      return f"type:{column.name}"
-    if check.domain is not None and value not in check.domain:
-      return f"domain:{column.name}"
-    if not _in_range(value, check.minimum, check.maximum):
-      return f"range:{column.name}"
+    kind = _refused_as(check, record[check.column.name])
+    if kind is not None:
+      return f"{kind}:{check.column.name}"
+  return None
+
+
+def _refused_as(check: ColumnCheck, value: object) -> str | None:
+  """The kind of refusal ``value`` earns its column, or None."""
+  column = check.column
+  if value is None:
+    return None if column.nullable else "null"
+  if not _of_kind(column.wire, value) or (isinstance(
+      value, str) and not _of_calendar(column.bq_type, value)):
+    return "type"
+  if check.domain is not None and value not in check.domain:
+    return "domain"
+  if not _in_range(value, check.minimum, check.maximum):
+    return "range"
+  if (check.landing_type is not None and isinstance(value, str) and
+      landing_type_error(check.landing_type, value) is not None):
+    # The source contract accepts it and the load would not: eight such
+    # dates went to the DLQ as blockers instead of being drawn again
+    # (2026-12-15).
+    return "landing_type"
   return None
 
 
@@ -403,6 +510,7 @@ __all__ = [
     "TRUNCATED",
     "UNKNOWN_COLUMN",
     "ColumnCheck",
+    "Refused",
     "column_checks",
     "parse_completion",
     "record_schema",

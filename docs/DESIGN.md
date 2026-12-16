@@ -395,6 +395,15 @@ distinct keys a model can produce against the rows asked for, including the
 members bound by a foreign key ([ADR 0035](adr/0035-pk-capacity-fk-bound-members.md)). Code:
 [`engines/fanout.py::FanoutPlan`](../packages/sdfb-core/src/sdfb_core/engines/fanout.py).
 
+A key's fan-out is the first draw of the key's own seed, so the job reads it
+before any engine does and sizes a child's requests by rows: keys with few
+children are packed up to `generation.batch_size` rows, and a key with more
+is cut into requests of that size, each for a slice of its children, spread
+over the workers like any other request. The children are the same ones
+either way, for every engine ([ADR 0036](adr/0036-parent-driven-fanout-generation.md) D7).
+Code: [`pipeline.py::_fanout_requests`](../packages/sdfb-beam/src/sdfb_beam/pipeline.py),
+[`engines/fanout.py::key_rows`](../packages/sdfb-core/src/sdfb_core/engines/fanout.py).
+
 ### 4.2 Several parents: every edge gets a role
 
 ```mermaid

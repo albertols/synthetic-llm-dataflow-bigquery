@@ -3978,6 +3978,7 @@ def in_set_parent_edges(
     key_sample_caps: Mapping[tuple[str, ...], int],
     edge_roles: Mapping | None = None,
     keys_per_batch: int = 100,
+    rows_per_batch: int = DEFAULT_CONFIG.generation.batch_size,
     table_schema=None,
     generation_schema=None,
     candidate_cap: int = DEFAULT_FK_CANDIDATE_CAP,
@@ -4063,6 +4064,7 @@ def in_set_parent_edges(
                 tuple(fk.cols), config.relational.fk_key_sample_floor),
             mode=_EDGE_MODES.get(role, "side_input"),
             keys_per_batch=keys_per_batch,
+            rows_per_batch=max(1, int(rows_per_batch)),
             overlap=(registry.edge_overlap(landing_table, fk)
                      if role == "conditional" else ()),
             candidate_cap=candidate_cap,
@@ -4506,14 +4508,11 @@ def _prepare_table_spec(
   # In-set enforced edges: parents live in THIS job's spec list — no BQ
   # pool load; the composer wires the parent's landed keys as a side
   # input (ADR 0030). parent_pk is patched in by the relational runner.
-  # ADR 0036: a driven child's fanout edge batches parent keys sized
-  # to land ~batch_size children per element (the composer's floor of
-  # 100 keys/batch otherwise).
-  keys_per_batch = (
-      min(
-          _MAX_KEYS_PER_BATCH,
-          max(1, round(batch_size / max(_mean_k(fanout["histogram"]), 1e-6))),
-      ) if driven else 100)
+  # ADR 0036 D7: a driven child's requests hold ~batch_size child rows,
+  # read from each key's own fan-out draw, so `keys_per_batch` is only
+  # the most keys one request may carry (the composer's floor of 100
+  # otherwise, which nothing reads).
+  keys_per_batch = _MAX_KEYS_PER_BATCH if driven else 100
   parent_edges = in_set_parent_edges(
       registry,
       args.landing_table,
@@ -4521,6 +4520,7 @@ def _prepare_table_spec(
       key_sample_caps=pf.fk_key_sample_caps,
       edge_roles=edge_roles,
       keys_per_batch=keys_per_batch,
+      rows_per_batch=batch_size,
       table_schema=nullable_schema,
       generation_schema=table_schema,
       # The payload holds the operator's `--fk_candidate_cap` (fix

@@ -70,3 +70,29 @@ def test_categorical_keeps_empties_in_categories():
   assert prof.kind is ColumnKind.CATEGORICAL
   assert "" in prof.categories
   assert prof.empty_fraction == 0.0
+
+
+def test_one_value_and_empties_is_two_states_not_a_constant():
+  # A flag that is `Y` or nothing. Called a constant, it landed `Y` in every
+  # row of a column that is empty in 99.9 % of the source (2026-12-15).
+  rows = [{"CODE": ""} for _ in range(995)] + [{"CODE": "Y"} for _ in range(5)]
+  prof = profile_column(_field("CODE"), rows)
+  assert prof.kind is ColumnKind.CATEGORICAL
+  assert dict(zip(prof.categories, prof.weights,
+                  strict=True)) == pytest.approx({
+                      "": 0.995,
+                      "Y": 0.005
+                  })
+
+
+def test_one_value_and_nulls_stays_a_constant_with_its_null_share():
+  # NULL is not an empty string: the profile keeps the one value and how
+  # often the column holds nothing, as before.
+  rows = [{
+      "CODE": None
+  } for _ in range(995)] + [{
+      "CODE": "Y"
+  } for _ in range(5)]
+  prof = profile_column(_field("CODE"), rows)
+  assert prof.kind is ColumnKind.CONSTANT and prof.constant_value == "Y"
+  assert prof.null_fraction == pytest.approx(0.995)

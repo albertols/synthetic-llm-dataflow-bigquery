@@ -362,7 +362,7 @@
     {
       "name": "prompt_debug",
       "label": "Pool-prompt debug logging",
-      "helpText": "off (default) logs nothing. redacted logs each built pool prompt as a freetext_pool_prompt milestone with seed exemplars elided (<k seeds elided>) plus a sha12 prompt hash. full logs verbatim prompts at WARNING \u2014 reference values reach Dataflow logs, short-lived debug runs only (ADR 0024 \u00a73c).",
+      "helpText": "off (default) logs nothing. redacted logs each built pool prompt as a freetext_pool_prompt milestone with seed exemplars elided (<k seeds elided>) plus a sha12 prompt hash. full logs verbatim prompts at WARNING \u2014 reference values reach Dataflow logs, short-lived debug runs only (ADR 0024 \u00a73c). With engine=b5_nemo_safe_synthesizer it also logs a few refused records (nemo_refused_sample, at most three per kind of reason, table and worker process; ADR 0054 D14): redacted their shape (letters as a, digits as 9), full their text.",
       "isOptional": true,
       "regexes": [
         "^(off|redacted|full)?$"

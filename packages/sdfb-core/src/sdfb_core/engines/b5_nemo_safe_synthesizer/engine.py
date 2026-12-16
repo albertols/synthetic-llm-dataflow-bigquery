@@ -72,6 +72,7 @@ from sdfb_core.engines.b5_nemo_safe_synthesizer.frame import (
 )
 from sdfb_core.engines.b5_nemo_safe_synthesizer.parse import (
     ColumnCheck,
+    Refused,
     column_checks,
     parse_completion,
     record_schema,
@@ -102,6 +103,20 @@ RECORD_GUIDE_SCHEMA = "schema"
 _GUIDED_TOKEN_MARGIN = 1.25
 # A reason of the sampling loop's own: a completion request that failed.
 REQUEST_ERROR = "request_error"
+# `FitReport.stopped_by` of a fit its time cap cut.
+_STOPPED_BY_SECONDS = "seconds"
+# A table is said to have a poor adapter, once, when fewer records than the
+# share a redraw is sized for were accepted of at least this many drawn.
+_POOR_AFTER_DRAWN = 200
+# `prompt_debug`: samples of what was refused, this many per kind of reason,
+# table and worker process. `redacted` shows their shape, `full` their text.
+_SAMPLES_PER_REASON = 3
+_SAMPLE_BEFORE = 100
+_SAMPLE_AFTER = 40
+_DEBUG_OFF = "off"
+_DEBUG_FULL = "full"
+# How many JSON errors, and columns a record broke at, one milestone names.
+_TOP = 3
 
 
 class AdapterUnavailableError(RuntimeError):
@@ -143,6 +158,10 @@ class B5NemoSafeSynthesizerEngine(B2LibraryEngine):
     # (sequences, records drawn, records valid) over this table's batches.
     self._tally: tuple[int, int, int] = (0, 0, 0)
     self._plan_ready = False
+    # Samples of refused text already logged, per kind of reason, and
+    # whether this table's poor adapter has been said.
+    self._sampled: Counter[str] = Counter()
+    self._poor_said = False
 
   # -- lifecycle ----------------------------------------------------------
 
@@ -176,6 +195,8 @@ class B5NemoSafeSynthesizerEngine(B2LibraryEngine):
     self._key = ""
     self._tally = (0, 0, 0)
     self._plan_ready = False
+    self._sampled = Counter()
+    self._poor_said = False
     super().teardown()
 
   def __getstate__(self) -> dict:
@@ -253,7 +274,7 @@ class B5NemoSafeSynthesizerEngine(B2LibraryEngine):
     self._names = tuple(manifest.columns)
     known = [by_name[name] for name in self._names if name in by_name]
     self._known = tuple(known)
-    self._checks = column_checks(known, self._profiles)
+    self._checks = column_checks(known, self._profiles, ctx.landing_types)
     if ctx.generator_config.nemo.record_guide == RECORD_GUIDE_SCHEMA:
       self._guide = record_schema(self._checks)
       # One record's budget: the longest the fit saw and a margin, inside
@@ -287,6 +308,46 @@ class B5NemoSafeSynthesizerEngine(B2LibraryEngine):
         device=fit.device,
         precision=fit.precision,
     )
+    if fit.stopped_by == _STOPPED_BY_SECONDS:
+      self._log_fit_cut(table, manifest)
+
+  def _log_fit_cut(self, table: str, manifest: AdapterManifest) -> None:
+    """Say that this adapter's fit was cut by its time cap, and what would
+        let it finish. Of five adapters of one launch, the one whose fit
+        ended by itself wrote 93 % valid records and the four that were
+        cut 5 to 21 % (2026-12-15)."""
+    fit = manifest.fit
+    planned = fit.planned_steps
+    done = fit.optimizer_steps
+    fields: dict[str, object] = {}
+    if planned > done > 0:
+      fields = {
+          "planned_steps":
+              planned,
+          "steps_share":
+              round(done / planned, 3),
+          # What `nemo.fit_records` would have ended inside the cap, with
+          # a tenth to spare.
+          "fit_records_in_cap":
+              max(100,
+                  int(fit.records * done / planned * 0.9) // 100 * 100),
+      }
+    log_milestone(
+        "nemo_fit_cut",
+        level=logging.WARNING,
+        table=table,
+        key=self._key,
+        adapter=self._served,
+        fit_steps=done,
+        fit_seconds=round(fit.seconds, 1),
+        fit_records=fit.records,
+        **fields,
+        note="nemo.fit_seconds_cap ended this adapter's fit before it had "
+        "seen its records, with the learning rate still high. Give the fit "
+        "the time (nemo.fit_seconds_cap) or fewer records (nemo.fit_records) "
+        "so it ends by itself; either one is a new adapter, fitted on the "
+        "next launch",
+    )
 
   # -- generation ---------------------------------------------------------
 
@@ -306,12 +367,14 @@ class B5NemoSafeSynthesizerEngine(B2LibraryEngine):
       keys: Sequence[tuple],
       cfg: GenerationConfig,
       matches: Mapping[str, Sequence[Sequence[Sequence]]] | None = None,
+      spans: Sequence[Sequence[int]] | None = None,
   ) -> Iterator[GeneratedRecord]:
     if not self._fitted or self._record_model is None:
       raise RuntimeError(
           "B5NemoSafeSynthesizerEngine.generate_for_keys called before "
           "setup()")
-    yield from self._written(super().generate_for_keys(keys, cfg, matches), cfg)
+    yield from self._written(
+        super().generate_for_keys(keys, cfg, matches, spans), cfg)
 
   def _written(self, outer: Iterator[GeneratedRecord],
                cfg: GenerationConfig) -> Iterator[GeneratedRecord]:
@@ -373,6 +436,7 @@ class B5NemoSafeSynthesizerEngine(B2LibraryEngine):
     rng = random.Random(seed)
     rows: list[dict[str, object]] = []
     reasons: Counter[str] = Counter()
+    refused: list[Refused] = []
     drawn = valid = sequences = cut = 0
     # Held to the record's schema, a completion is one record; left to the
     # model, as many as a training example held.
@@ -413,7 +477,7 @@ class B5NemoSafeSynthesizerEngine(B2LibraryEngine):
         is_cut = completion.finish_reason == "length"
         cut += is_cut
         records, why = parse_completion(
-            completion.text, self._names, cut=is_cut)
+            completion.text, self._names, cut=is_cut, refused=refused)
         reasons.update(why)
         drawn += len(records) + sum(why.values())
         for parsed in records:
@@ -426,6 +490,7 @@ class B5NemoSafeSynthesizerEngine(B2LibraryEngine):
             rows.append(values)
           else:
             reasons[reason] += 1
+            refused.append(_refused_value(reason, record))
     rows = rows[:n]
     short = n - len(rows)
     self._note(sequences, drawn, valid)
@@ -442,8 +507,76 @@ class B5NemoSafeSynthesizerEngine(B2LibraryEngine):
         short=short,
         guide=settings.record_guide,
         reasons=json.dumps(dict(reasons.most_common()), separators=(",", ":")),
+        **_broken(refused),
     )
+    self._log_samples(refused)
+    self._say_if_poor()
     return rows
+
+  def _log_samples(self, refused: Sequence[Refused]) -> None:
+    """`nemo_refused_sample`: what a few refused stretches looked like,
+        when the launch asks (`prompt_debug`): their shape under `redacted`
+        (letters as `a`, digits as `9`, the JSON marks as written), their
+        text under `full`. At most `_SAMPLES_PER_REASON` per kind of reason,
+        table and worker process, so a launch's log stays what it was."""
+    assert self._ctx is not None
+    mode = self._ctx.prompt_debug
+    if mode == _DEBUG_OFF:
+      return
+    for item in refused:
+      kind = item.reason.split(":", 1)[0]
+      if not item.text or self._sampled[kind] >= _SAMPLES_PER_REASON:
+        continue
+      self._sampled[kind] += 1
+      start = max(0, item.at - _SAMPLE_BEFORE)
+      excerpt = item.text[start:item.at + _SAMPLE_AFTER]
+      log_milestone(
+          "nemo_refused_sample",
+          level=logging.WARNING if mode == _DEBUG_FULL else logging.INFO,
+          table=self._ctx.table_schema.fqn,
+          reason=item.reason,
+          error=item.error,
+          column=item.column,
+          at=item.at,
+          length=len(item.text),
+          shown_from=start,
+          mode=mode,
+          # As JSON text, so a line break the model wrote, or left out,
+          # shows as one.
+          text=json.dumps(
+              excerpt if mode == _DEBUG_FULL else _shape(excerpt),
+              ensure_ascii=False),
+      )
+
+  def _say_if_poor(self) -> None:
+    """`nemo_adapter_poor`, once a table and worker process: most of what
+        this adapter writes is refused, so each row costs many draws and
+        batches come out short."""
+    sequences, drawn, valid = self._tally
+    if (self._poor_said or drawn < _POOR_AFTER_DRAWN or
+        valid >= drawn * _MIN_VALID_SHARE):
+      return
+    self._poor_said = True
+    assert self._ctx is not None and self._manifest is not None
+    fit = self._manifest.fit
+    log_milestone(
+        "nemo_adapter_poor",
+        level=logging.ERROR,
+        table=self._ctx.table_schema.fqn,
+        adapter=self._served,
+        sequences=sequences,
+        drawn=drawn,
+        valid=valid,
+        valid_share=round(valid / drawn, 4),
+        draws_per_row=round(drawn / valid, 1) if valid else None,
+        fit_stopped_by=fit.stopped_by,
+        fit_steps=fit.optimizer_steps,
+        guide=self._ctx.generator_config.nemo.record_guide,
+        note="fewer than one record in four is accepted. Read json_errors "
+        "and broke_at on nemo_sampled for what breaks; a fit its cap cut "
+        "(nemo_fit_cut) is the usual cause. nemo.record_guide=schema holds "
+        "every record to its schema on the same adapter",
+    )
 
   def _seen(self) -> tuple[float, float]:
     """The valid share and the records a sequence that earlier batches of
@@ -469,6 +602,45 @@ class B5NemoSafeSynthesizerEngine(B2LibraryEngine):
     except Exception:  # pylint: disable=broad-exception-caught
       return RECORD_MODEL
     return None
+
+
+def _broken(refused: Sequence[Refused]) -> dict[str, str]:
+  """`json_errors` and `broke_at` of `nemo_sampled`: of the stretches that
+    did not parse, the JSON reader's most frequent messages and the columns
+    whose value was being written. Empty when everything parsed: no value
+    is in either, only what the reader said and a column's name."""
+  unparsed = [item for item in refused if item.error]
+  if not unparsed:
+    return {}
+  errors = Counter(item.error for item in unparsed)
+  columns = Counter(item.column or "(before any column)" for item in unparsed)
+  return {
+      "json_errors":
+          json.dumps(dict(errors.most_common(_TOP)), separators=(",", ":")),
+      "broke_at":
+          json.dumps(dict(columns.most_common(_TOP)), separators=(",", ":")),
+  }
+
+
+def _refused_value(reason: str, record: Mapping[str, object]) -> Refused:
+  """A record refused for one column's value (`type:<column>`), as the
+    value the model wrote there; a record the table's record model refused
+    names no column and has no sample."""
+  _, _, column = reason.partition(":")
+  if column not in record:
+    return Refused(reason=reason)
+  return Refused(
+      reason=reason,
+      column=column,
+      text=json.dumps(record[column], ensure_ascii=False, default=str))
+
+
+def _shape(text: str) -> str:
+  """``text`` with every letter as `a` and every digit as `9`: where the
+    quotes, commas, braces and line breaks are, and nothing of what was
+    written between them."""
+  return "".join("a" if char.isalpha() else "9" if char.isdigit() else char
+                 for char in text)
 
 
 def _key_of(ctx: GenerationContext, plan: FitPlan) -> str:

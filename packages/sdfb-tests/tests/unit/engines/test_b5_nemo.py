@@ -14,6 +14,9 @@
 """`b5_nemo_safe_synthesizer` with no model and no torch: which columns the
 model writes, a row as JSON and back, the key a fit is stored under, and the
 engine over a fake completion client.
+
+Design: docs/DESIGN.md §2 Engines
+(ADR 0054).
 """
 
 # Test module: pytest fixtures and white-box access are intentional.
@@ -44,6 +47,7 @@ from sdfb_core.engines.b5_nemo_safe_synthesizer import (
 from sdfb_core.engines.b2_library.fidelity import ColumnKind
 from sdfb_core.engines.b5_nemo_safe_synthesizer import frame, parse
 from sdfb_core.engines.base import FINISH_ERROR, Completion
+from sdfb_core.observability import parse_milestone
 
 _MODEL_COLUMNS = [
     "status", "amount", "quantity", "ratio", "shipped", "ordered_on",
@@ -205,6 +209,29 @@ def test_a_column_of_one_value_and_nulls_is_the_models():
   assert record["flagged"] == 1 and parse.refusal(record, checks) is None
   assert parse.refusal({**record, "flagged": None}, checks) is None
   assert parse.refusal({**record, "flagged": 2}, checks) == "domain:flagged"
+
+
+def test_a_column_of_one_value_and_empties_is_the_models():
+  # The same two states with an empty string where the other test has NULL:
+  # left to b2_library as a constant, the one value landed in every row.
+  ddl = _ddl()
+  ddl["schema"].append({"name": "marked", "type": "STRING", "mode": "REQUIRED"})
+  rows = [{
+      **row, "marked": "Y" if i % 40 == 0 else ""
+  } for i, row in enumerate(_rows())]
+  ctx = _ctx(table_schema=TableSchema.model_validate(ddl), reference_rows=rows)
+  profiles = profile_table(ctx.table_schema, ctx.reference_rows)
+  assert profiles["marked"].kind is ColumnKind.CATEGORICAL
+
+  columns, left = frame.plan_model_columns(ctx, profiles)
+
+  assert [c.name for c in columns] == [*_MODEL_COLUMNS, "marked"]
+  assert "marked" not in left
+  checks = parse.column_checks(columns, profiles)
+  record = frame.encode_row(rows[1], columns)
+  assert record["marked"] == "" and parse.refusal(record, checks) is None
+  assert parse.refusal({**record, "marked": "Y"}, checks) is None
+  assert parse.refusal({**record, "marked": "N"}, checks) == "domain:marked"
 
 
 def test_a_table_of_too_few_rows_has_no_model():
@@ -987,3 +1014,182 @@ def test_a_column_claimed_after_the_fit_is_parsed_and_never_overwritten():
   assert "status" in engine._names
   assert "status" not in [c.name for c in engine._columns]
   assert len(list(engine.generate_batch(3, GenerationConfig(seed=1)))) == 3
+
+
+# ---------------------------------------------------------------------------
+# what a refused record says about itself (ADR 0054 D14)
+# ---------------------------------------------------------------------------
+
+
+def test_a_stretch_that_does_not_parse_says_where_it_broke():
+  good = '{"a":1,"b":"x"}'
+  # No comma before "b": the reader stops there, with `a` just written.
+  broken = '{"a":2 "b":"y"}'
+  text = f'{good}\nnot a record\n{broken} {good}'
+  refused: list[parse.Refused] = []
+
+  records, reasons = parse.parse_completion(
+      text, ["a", "b"], cut=False, refused=refused)
+
+  assert records == [{"a": 1, "b": "x"}, {"a": 1, "b": "x"}]
+  assert reasons == {"invalid_json": 2}
+  assert len(refused) == 2
+  line, record = refused[0], refused[1]
+  assert (line.text, line.column) == ("not a record", "")
+  assert record.text == broken + " "
+  assert record.error == "Expecting ',' delimiter"
+  assert record.column == "a" and record.text[record.at:].startswith('"b"')
+  # Without the list the parser keeps nothing of what it refused.
+  assert parse.parse_completion(
+      text, ["a", "b"], cut=False) == (records, reasons)
+
+
+def test_a_value_the_landing_type_cannot_hold_is_refused():
+  ctx = _ctx()
+  profiles = profile_table(ctx.table_schema, ctx.reference_rows)
+  columns, _ = frame.plan_model_columns(ctx, profiles)
+  # `note` is a STRING in the source that lands as a DATE.
+  checks = parse.column_checks(columns, profiles, {"note": "DATE"})
+  record = frame.encode_row(ctx.reference_rows[0], columns)
+
+  assert parse.refusal({**record, "note": "1996-04-17"}, checks) is None
+  assert parse.refusal({
+      **record, "note": "1996-04-00"
+  }, checks) == "landing_type:note"
+  assert parse.refusal({
+      **record, "note": "1996-04"
+  }, checks) == ("landing_type:note")
+  # Without a landing schema the source contract is all there is.
+  assert parse.refusal({
+      **record, "note": "1996-04-00"
+  }, parse.column_checks(columns, profiles)) is None
+
+
+class _BreaksRecords(FakeModelClient):
+  """An adapter that has not learnt the comma before `quantity`: it leaves
+    it out of every record but one in ``keep``."""
+
+  keep = 10
+  written = 0
+
+  def complete_text(self, prompt, *, model, seeds, max_tokens, temperature,
+                    **kwargs):
+    out = []
+    for completion in super().complete_text(
+        prompt,
+        model=model,
+        seeds=seeds,
+        max_tokens=max_tokens,
+        temperature=temperature,
+        **kwargs):
+      lines = completion.text.splitlines()
+      for index, line in enumerate(lines):
+        self.written += 1
+        if self.written % self.keep:
+          lines[index] = line.replace(',"quantity":', ' "quantity":')
+      out.append(Completion("\n".join(lines), completion.finish_reason))
+    return out
+
+
+def _broken_engine(prompt_debug: str = "off", **manifest_fit):
+  ctx = _ctx(prompt_debug=prompt_debug)
+  plan = plan_fit(ctx)
+  manifest = fake_manifest(plan)
+  manifest = manifest.model_copy(
+      update={"fit": manifest.fit.model_copy(update=manifest_fit)})
+  ctx = ctx.model_copy(update={
+      "adapter_store":
+          _Store({plan.spec.store_path(): manifest.model_dump_json()})
+  })
+  client = _BreaksRecords(reference_pool=[
+      frame.encode_row(row, plan.columns) for row in ctx.reference_rows
+  ])
+  engine = B5NemoSafeSynthesizerEngine()
+  return engine, client, ctx
+
+
+def _logged(caplog, name: str) -> list[dict]:
+  found = []
+  for record in caplog.records:
+    fields = parse_milestone(record.getMessage())
+    if fields and fields.get("name") == name:
+      found.append({**fields, "level": record.levelno})
+  return found
+
+
+def test_a_batch_says_which_json_error_and_which_column_broke_its_records(
+    caplog):
+  engine, client, ctx = _broken_engine()
+  with caplog.at_level(logging.INFO, logger="sdfb.milestone"):
+    engine.setup(client, ctx)
+    for seed in range(4):
+      list(engine.generate_batch(40, GenerationConfig(seed=seed)))
+
+  sampled = _logged(caplog, "nemo_sampled")
+  assert sampled
+  errors = json.loads(sampled[0]["json_errors"])
+  broke_at = json.loads(sampled[0]["broke_at"])
+  assert list(errors) == ["Expecting ',' delimiter"]
+  # The column whose value had just been written when the reader stopped.
+  assert list(broke_at) == ["amount"]
+  assert errors["Expecting ',' delimiter"] == broke_at["amount"] > 0
+  # Nothing of a record is logged unless the launch asks for samples.
+  assert not _logged(caplog, "nemo_refused_sample")
+  # Nine records in ten refused: said once, as an error.
+  poor = _logged(caplog, "nemo_adapter_poor")
+  assert len(poor) == 1 and poor[0]["level"] == logging.ERROR
+  assert 0 < float(poor[0]["valid_share"]) < 0.25
+
+
+@pytest.mark.parametrize("mode", ["redacted", "full"])
+def test_samples_of_what_was_refused_are_few_and_masked_unless_full(
+    caplog, mode):
+  engine, client, ctx = _broken_engine(prompt_debug=mode)
+  with caplog.at_level(logging.INFO, logger="sdfb.milestone"):
+    engine.setup(client, ctx)
+    for seed in range(4):
+      list(engine.generate_batch(40, GenerationConfig(seed=seed)))
+
+  samples = _logged(caplog, "nemo_refused_sample")
+  # Three of a kind for the table, however many batches refused records.
+  assert len(samples) == 3
+  for sample in samples:
+    assert sample["reason"] == "invalid_json" and sample["column"] == "amount"
+    assert sample["mode"] == mode
+    text = json.loads(sample["text"])
+    letters = {char for char in text if char.isalpha()}
+    digits = {char for char in text if char.isdigit()}
+    if mode == "redacted":
+      assert letters <= {"a"} and digits <= {"9"}
+      assert sample["level"] == logging.INFO
+      # The shape is kept: the keys are still quoted, the comma is missing.
+      assert '" "aaaaaaaa":' in text
+    else:
+      assert ' "quantity":' in text
+      assert sample["level"] == logging.WARNING
+
+
+def test_an_adapter_whose_fit_the_cap_cut_says_so_and_what_would_finish(caplog):
+  engine, client, ctx = _broken_engine(
+      stopped_by="seconds",
+      optimizer_steps=1292,
+      planned_steps=3125,
+      records=25000,
+      seconds=3600.0)
+  with caplog.at_level(logging.INFO, logger="sdfb.milestone"):
+    engine.setup(client, ctx)
+
+  cut = _logged(caplog, "nemo_fit_cut")
+  assert len(cut) == 1 and cut[0]["level"] == logging.WARNING
+  assert int(cut[0]["fit_steps"]) == 1292
+  assert int(cut[0]["planned_steps"]) == 3125
+  assert float(cut[0]["steps_share"]) == pytest.approx(0.413)
+  # 25,000 records x 1,292 / 3,125 steps, a tenth to spare, in hundreds.
+  assert int(cut[0]["fit_records_in_cap"]) == 9300
+
+
+def test_a_fit_that_ended_by_itself_says_nothing(caplog):
+  engine, client, ctx = _broken_engine()
+  with caplog.at_level(logging.INFO, logger="sdfb.milestone"):
+    engine.setup(client, ctx)
+  assert not _logged(caplog, "nemo_fit_cut")

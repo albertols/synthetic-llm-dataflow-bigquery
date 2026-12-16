@@ -163,6 +163,9 @@ class FitReport(BaseModel):
   reason: str = ""
   seconds: float = 0.0
   optimizer_steps: int = 0
+  # The steps the fit set out to make: more than `optimizer_steps` when the
+  # cap cut it. 0 in a manifest written before the fit reported it.
+  planned_steps: int = 0
   examples: int = 0
   records: int = 0
   rows: int = 0

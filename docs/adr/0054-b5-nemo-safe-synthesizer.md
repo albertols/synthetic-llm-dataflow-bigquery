@@ -214,6 +214,35 @@ It is `off` by default. NSS samples unguided unless asked (`generation.structure
 
 A guided launch sends one request a record, so `records_per_example` times as many as an unguided one; the prompt is the same in each. It is a setting and not a fallback the engine takes by itself: a batch's rows are the first valid records in seed order, and a switch that depended on what earlier batches saw would make them depend on the order of the batches. The setting shapes sampling only, so it is not part of the adapter's key: the same adapter serves both modes.
 
+### D14 — a refused record says why, and a launch can ask to see a few
+
+The first relational launch on Dataflow (2026-12-15, TinyLlama, five tables, adapters found again from the launch before) landed every table and was slow for a reason its log could count and not explain: on four of five tables 82 to 92 % of the records drawn were `invalid_json`, and the fifth, the only one whose fit had ended by itself, wrote 93 % valid records. "Does not parse" is where the reading stops, not why.
+
+What every launch now logs, with no line added:
+
+| Where | Field | What it says |
+|---|---|---|
+| `nemo_sampled` (one a sampling call, as before) | `json_errors` | the JSON reader's own messages for the stretches that did not parse, the three most frequent with their counts: `{"Expecting ',' delimiter":120}` |
+| | `broke_at` | the column whose value was being written when the reader stopped, the three most frequent: a column's name, never a value |
+| `nemo_adapter_poor` (ERROR, once a table and worker process) | `valid_share`, `draws_per_row`, `fit_stopped_by` | fewer than one record in four accepted of at least 200 drawn: each row costs many draws and batches come out short (D7) |
+| `nemo_fit_cut` (WARNING, once a table and worker process) | `fit_steps`, `planned_steps`, `fit_records_in_cap` | the time cap ended this adapter's fit; `fit_records_in_cap` is the `nemo.fit_records` that would have ended inside it, with a tenth to spare |
+
+What a launch can ask for: samples of what was refused, under the key that already governs prompt logging, `free_text.prompt_debug`. At most three per kind of reason, table and worker process, so a debug launch's log grows by tens of lines, not by the hundred thousand records it refused.
+
+```text
+prompt_debug   nemo_refused_sample text=                                   level
+off            (no line)
+redacted       "{\"aaaaaa\":\"aaaa\",\"aaaaaa\":\"999.99\" \"aaaaaaaa\":9,"   INFO
+full           "{\"status\":\"paid\",\"amount\":\"120.50\" \"quantity\":3,"   WARNING
+```
+
+`redacted` keeps where the quotes, commas, braces and line breaks are and writes every letter as `a` and every digit as `9`: enough to see a missing comma or a record spread over lines, and nothing of what the model wrote. `full` is the text, for a run on data that may be logged; the model was trained on source rows, so its text can be theirs. Each sample carries `reason`, `error`, `column` and `at`, the offset in the refused stretch the excerpt is taken around.
+
+Two refusals joined D7's list on the same evidence:
+
+- **`landing_type:<column>`.** A STRING source column the landing table types as a DATE accepted `1996-04-00` from the model: the source contract holds it and the load does not, and eight such rows went to the DLQ as blockers. The engine now reads the landing table's types (`GenerationContext.landing_types`, the same rule as `ValidateRecordDoFn`'s `schema.landing_type`) and draws such a record again.
+- **A flag is two states.** A column that is one value in some rows and an empty string in the others was a constant to b2_library's profile, so b5 left it to b2_library, which landed the one value in every row: `column.empty_rate_delta` of 0.99 on four columns of that launch. The profile now calls it a category with its empties (`fidelity.profile_column`), which makes it the model's column here, as one value or NULL already was (D6's list in `frame.py`). b2_library's own launches gain the same fix. A table with such a column has a new column plan, hence a new adapter key: its adapter is fitted again on the next launch.
+
 ## Alternatives considered
 
 - **Call NSS's own `generate`.** It imports its pinned vLLM in the calling process and holds the GPU beside this job's server. Rejected: one more server per worker for the same work, and no way to share it across SDK processes.
@@ -238,6 +267,9 @@ A guided launch sends one request a record, so `records_per_example` times as ma
 - **A served context shorter than the fit's rejects every completion.** The fit sizes its token budget to `serving.vllm_max_model_len`. Where the client has to clamp the served context to the GPU's free memory, requests exceed it and the table fails; the remedy is a context the card holds, which is also the adapter's key, so the table is fitted again. Since [ADR 0055](0055-serving-compatibility-registry.md) the server never asks for more than the base model has (a base shorter than `serving.vllm_max_model_len`, TinyLlama's 2,048 tokens under the default 8,192, used to stop the server at its start, after every fit), the fit is told the context the server will start with, and a server started with less than an adapter was fitted in says so (`nemo_context_short`).
 - **`GenerateRecordsDoFn` no longer releases a shared engine's client early.** The DoFn that built a shared engine used to tear its model client down with itself while siblings still held the engine; harmless when the model was asked once at setup, it would terminate the server under an engine that asks on every batch. The last holder releases it now, for every engine.
 - **Three things about NSS are relied on and not public API:** three backend methods, the prompt builder, and the minimum-rows check. The exact pin and the tests that name them are the guard.
+- **A fit the cap cut is said twice,** by the fit and by every worker that binds its adapter (`nemo_fit_cut`). It is still an adapter and not a failure; the launch of 2026-12-15 is one data point that it can be a poor one (D14).
+- **What that launch left open.** (1) Why a cut fit writes records that do not parse is not shown: the next launch's `json_errors` and `broke_at` are the evidence, and `nemo.record_guide: schema` on the same adapters is the comparison that costs no fit. (2) A fit that sizes itself to end inside its cap was considered and not built: it changes what `nemo.fit_records: null` trains on and cannot be tried on CUDA from the development machine. (3) Text the model writes was copied from the source on 23 of 33 text columns (`field.substantive_copy_rate` up to 0.155; privacy 0.914 against b1_rag's 0.994 on the same tables). Refusing a free-text value the source holds, with the rejection set of [ADR 0023](0023-source-domain-pool-rejection.md), was proposed and not built (decided 2026-12-16): until it is, `nemo.text_columns: pool` is the setting for a source whose text must not come back. (4) A model column that a key column determines loses that dependence, because the model writes its columns without reading the keys beside them (one pair on that launch: dependence 1.0 in the source, 0.01 landed).
+- **Spreading fits and gating each table on its own adapter stay left out,** with a reason to look again: that launch found all five adapters and spent no time fitting, and the launch before it had one worker for its whole fit stage, so neither would have gained a second. Look again when launches usually miss the adapter store and the fit stage is three tenths or more of a launch that had two workers or more while it ran.
 
 ## Acceptance
 
@@ -250,6 +282,8 @@ Closed by tests on this branch:
 - In CI (`nemo.yml`): the runtime's lock is current, its environment imports nothing of the generator's, and `docker/nemo/Dockerfile` builds on a stand-in for the project's image, self-check included.
 - On the local stack with a real model (2026-12-11, `scripts/local/run_local.py`, TinyLlama on Metal, the public card-payments table): the fit ran inside `FitAdapterDoFn`, the adapter was published, the local server started with it, every row asked for landed with unique keys and an empty DLQ; the same launch again found the adapter (`nemo_fit_cached`) and trained nothing.
 - The local campaign (2026-12-11 and 12, on Metal, [the evidence](../designs/2026-12-11-b5-nemo-safe-synthesizer.md)): every narrow table lands every row asked, the wide ones only under `nemo.record_guide: schema`; the card payments at the other engines' size, three seeds at 60 cards, land every row with unique keys, no orphan and an empty DLQ, and are read beside the other engines' stored sweeps; both modes of D11 are read for copies.
+- D14, by tests: a stretch that does not parse reports the reader's message and the column it stopped in; `nemo_sampled` names both for a client that leaves a comma out; samples are three of a kind and masked unless `full`; a cut fit reports its steps and the `fit_records` that fit the cap; a value the landing type cannot hold is refused; a flag column is the model's and may be empty.
+- Reported from the first Dataflow launches (2026-12-14 and 15, an operator's project, L4 workers, the image's vLLM re-locked at 0.30.0, TinyLlama): the image built, five rank-32 adapters were served over `/v1/completions`, a five-table relational model landed 31,359 rows with every `validation_runs` row passed, and the second launch found all five adapters and fitted nothing. That is items 1 and 3 below as observed there; neither has run on this project's own tiers.
 
 Open:
 

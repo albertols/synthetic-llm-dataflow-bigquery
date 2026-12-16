@@ -55,12 +55,19 @@ from typing import Any
 import apache_beam as beam
 from apache_beam.metrics import Metrics
 from apache_beam.transforms import combiners
+from apache_beam.transforms.window import GlobalWindows
 from sdfb_core.config.model import DEFAULT_CONFIG, GeneratorConfig
 from sdfb_core.contracts import TableSchema
 from sdfb_core.contracts.model_adjustment import ModelAdjustment
 from sdfb_core.engines import GenerationContext, ModelClient
-from sdfb_core.engines.fanout import FanoutPlan, conditional_edge_id
+from sdfb_core.engines.fanout import (
+    FanoutPlan,
+    conditional_edge_id,
+    key_rows,
+    spans_of,
+)
 from sdfb_core.observability import log_milestone
+from sdfb_core.validation.landing_type import landing_type_columns
 from sdfb_core.rag.chunking import (
     MAX_ROW_DOC_ROWS,
     chunk_free_text_value,
@@ -323,6 +330,8 @@ def generation_context(config: PipelineConfig,
       pool_store_key=config.pool_store_key,
       adapter_store=config.adapter_store,
       adapter_key=config.adapter_key,
+      landing_types=landing_type_columns(config.table_schema,
+                                         config.landing_schema),
   )
 
 
@@ -735,7 +744,14 @@ class FkEdgeSpec:
   # with the driving edge, so its remaining columns are CO-PARTITIONED —
   # joined on the shared values instead of drawn from a pool.
   mode: str = "side_input"
+  # Fanout edges only (ADR 0036 D7). A request of a driven child holds
+  # about `rows_per_batch` child rows, `generation.batch_size` as a root's
+  # does: keys with few children are packed up to it and a key with more is
+  # cut into slices of it. `keys_per_batch` is the most keys one request
+  # carries, whatever their rows: the bound on the candidates that ride
+  # with them (ADR 0037 §7).
   keys_per_batch: int = 100
+  rows_per_batch: int = DEFAULT_CONFIG.generation.batch_size
   # ADR 0037 — conditional edges only. `overlap` is the child columns
   # this edge shares with the driving edge (child names, in
   # `child_cols` order); the rest come from a parent row that holds the
@@ -1016,22 +1032,30 @@ def _fanout_requests(
     parent_valid,
     edge: FkEdgeSpec,
     prefix: str,
-    mean_fanout: float,
+    fanout: dict,
     conditional: tuple[tuple[int, FkEdgeSpec, Any], ...] = (),
     run_id: str = "",
 ) -> Any:
-  """The parent's landed key tuples as key-batch requests for a DRIVEN
-    child (ADR 0036): project, Distinct only when the tuple lacks the
-    parent PK, join each conditional edge's candidates on the shared
-    columns (ADR 0037), Reshuffle off the parent's write path, batch.
+  """The parent's landed key tuples as requests for a DRIVEN child (ADR
+    0036): project, Distinct only when the tuple lacks the parent PK, join
+    each conditional edge's candidates on the shared columns (ADR 0037),
+    read each key's fan-out, Reshuffle off the parent's write path, batch
+    by ROWS.
 
-    Each request carries ``n`` — the batch's EXPECTED child-row count
-    (``len(keys) * mean_fanout``, never below 1) — alongside ``keys``.
-    ``GenerateRecordsDoFn`` prefers ``keys`` for actual generation, but
+    A request holds about ``edge.rows_per_batch`` child rows (ADR 0036 D7).
+    A key's fan-out is the first draw of its own seed (`key_rows`), so it
+    is known here, before any engine sees the key: keys with few children
+    are packed, and a key with more than a request holds is cut into
+    slices, each its own request on whichever worker takes it. Batching by
+    a key COUNT sized from the mean fan-out made one hot key one request:
+    two keys of 846 held 83 % of a table's rows and ran for six hours each
+    on one worker while three others had nothing to do (2026-12-15).
+
+    Each request carries ``n``, the child rows it is for (never below 1),
+    alongside ``keys``. ``GenerateRecordsDoFn`` generates from ``keys``;
     the BLOCKER gate weights an ``engine_failure`` DLQ envelope by
-    ``raw_request["n"]`` (`_dlq_rule_weight`): without it, a crashed key
-    batch would count as a single lost row instead of the ~mean_fanout
-    rows it was expected to produce.
+    ``raw_request["n"]`` (`_dlq_rule_weight`), so a crashed request counts
+    as the rows it was for and not as one.
     """
   keys = parent_valid | f"{prefix}FanoutKeys" >> beam.Map(
       lambda r, rc=edge.ref_cols: tuple(
@@ -1060,14 +1084,163 @@ def _fanout_requests(
         _key_by_overlap, positions=positions, paired=paired)
     keys = _attach_matches(keyed, candidates, cond, cond_prefix)
     paired = True
+  rows_per_item = max(1, int(edge.rows_per_batch))
+  sized = keys | f"{prefix}FanoutRows" >> beam.ParDo(
+      _KeyRowsDoFn(fanout, run_id, paired=paired))
+  _log_fanout_planned(sized, edge, prefix, fanout, rows_per_item)
   batches = (
-      keys
+      sized
+      | f"{prefix}FanoutSlices" >> beam.FlatMap(
+          _key_slices, rows_per_item=rows_per_item)
       | f"{prefix}FanoutReshuffle" >> beam.Reshuffle()
-      | f"{prefix}FanoutBatch" >> beam.BatchElements(
-          min_batch_size=edge.keys_per_batch,
-          max_batch_size=edge.keys_per_batch))
+      | f"{prefix}FanoutBatch" >> beam.ParDo(
+          _PackSlicesDoFn(rows_per_item, edge.keys_per_batch)))
   return batches | f"{prefix}FanoutRequests" >> beam.Map(
-      _fanout_request_payload, mean_fanout=mean_fanout, paired=paired)
+      _fanout_request_payload, paired=paired)
+
+
+class _PackSlicesDoFn(beam.DoFn):
+  """Key slices into requests: as many as fit ``rows`` child rows, and
+    never more than ``keys`` of them.
+
+    A slice is at most ``rows`` long (`spans_of`), so a request never holds
+    more; a key with no child adds no row, so the keys with none, four in
+    five on a sparse edge, ride along up to the key bound instead of
+    costing a request each. `BatchElements` with a size function is not
+    used: after the first batch of a bundle it replays that batch's size as
+    the next target, and a slice longer than a small first batch then
+    flushes a batch with nothing in it.
+    """
+
+  def __init__(self, rows: int, keys: int) -> None:
+    super().__init__()
+    self._rows_cap = max(1, int(rows))
+    self._keys_cap = max(1, int(keys))
+    self._batch: list = []
+    self._rows = 0
+
+  def start_bundle(self):
+    self._batch, self._rows = [], 0
+
+  def process(self, element):  # pylint: disable=arguments-differ
+    n = int(element[2])
+    if self._batch and (self._rows + n > self._rows_cap or
+                        len(self._batch) >= self._keys_cap):
+      yield self._take()
+    self._batch.append(element)
+    self._rows += n
+
+  def finish_bundle(self):
+    if self._batch:
+      yield GlobalWindows.windowed_value_at_end_of_window(self._take())
+
+  def _take(self) -> list:
+    batch, self._batch, self._rows = self._batch, [], 0
+    return batch
+
+
+class _KeyRowsDoFn(beam.DoFn):
+  """Each driving key with the child rows it gets: ``(element, rows)``.
+
+    The fan-out is drawn from the key's own seed (`key_rows`), which is the
+    draw the engine makes again when it generates the key, so the two
+    agree. The plan is built once per worker, from the payload every
+    engine of this table reads (`GenerationContext.fanout`).
+    """
+
+  def __init__(self, fanout: dict, run_id: str, *, paired: bool) -> None:
+    super().__init__()
+    self._fanout = fanout
+    self._run_id = run_id
+    self._paired = paired
+    self._plan: FanoutPlan | None = None
+
+  def setup(self):
+    self._plan = FanoutPlan.from_payload(self._fanout)
+
+  def process(self, element):  # pylint: disable=arguments-differ
+    plan = self._plan
+    assert plan is not None
+    if self._paired:
+      key, matches = element
+      candidates = [matches.get(edge.id) or [] for edge in plan.conditional]
+    else:
+      key, candidates = element, None
+    yield element, key_rows(plan, tuple(key), self._run_id, candidates)
+
+
+def _key_slices(sized: tuple, rows_per_item: int):
+  """``(element, offset, n, rows)`` for each slice of one key: one for a
+    key a request holds, several for a key with more children (`spans_of`).
+    """
+  element, rows = sized
+  for offset, n in spans_of(rows, rows_per_item):
+    yield element, offset, n, rows
+
+
+class _FanoutStats(beam.CombineFn):
+  """``(keys, keys with no child, rows, most rows on one key)`` over a
+    driven child's keys."""
+
+  def create_accumulator(self):  # pylint: disable=arguments-differ
+    return (0, 0, 0, 0)
+
+  def add_input(self, mutable_accumulator, element):  # pylint: disable=arguments-differ
+    keys, zero, rows, most = mutable_accumulator
+    n = int(element[1])
+    return keys + 1, zero + (n == 0), rows + n, max(most, n)
+
+  def merge_accumulators(self, accumulators):  # pylint: disable=arguments-differ
+    keys = zero = rows = most = 0
+    for a_keys, a_zero, a_rows, a_most in accumulators:
+      keys, zero, rows = keys + a_keys, zero + a_zero, rows + a_rows
+      most = max(most, a_most)
+    return keys, zero, rows, most
+
+  def extract_output(self, accumulator):  # pylint: disable=arguments-differ
+    return accumulator
+
+
+def _log_fanout_planned(sized, edge: FkEdgeSpec, prefix: str, fanout: dict,
+                        rows_per_item: int) -> None:
+  """One ``fk_fanout_planned`` milestone per driven child (ADR 0036 D7):
+    the rows its keys were DRAWN for, beside the rows the launch projected
+    from the mean fan-out, and how hot its hottest key is. A fan-out with
+    a long tail has a mean no sample of keys reproduces; this is the
+    number the child's requests add up to. Two global combines beside the
+    request stream, each one accumulator a bundle."""
+  stats = sized | f"{prefix}FanoutStats" >> beam.CombineGlobally(_FanoutStats())
+  split = (
+      sized
+      | f"{prefix}FanoutHot" >> beam.Filter(
+          lambda element, cap=rows_per_item: len(spans_of(element[1], cap)) > 1)
+      | f"{prefix}FanoutHotCount" >> beam.combiners.Count.Globally())
+  _ = stats | f"{prefix}FanoutPlanned" >> beam.Map(
+      _emit_fanout_planned,
+      split=beam.pvalue.AsSingleton(split),
+      mean_fanout=FanoutPlan.from_payload(fanout).histogram.mean,
+      parent=edge.parent_table or edge.parent_landing,
+      child=prefix.rstrip("/"),
+      rows_per_item=rows_per_item)
+
+
+def _emit_fanout_planned(stats: tuple, *, split: int, mean_fanout: float,
+                         parent: str, child: str, rows_per_item: int) -> None:
+  keys, zero, rows, most = stats
+  log_milestone(
+      "fk_fanout_planned",
+      level=logging.WARNING if split else logging.INFO,
+      table=parent,
+      child=child,
+      keys=int(keys),
+      zero_keys=int(zero),
+      rows=int(rows),
+      projected_rows=round(keys * mean_fanout),
+      max_key_rows=int(most),
+      max_key_share=round(most / rows, 4) if rows else 0.0,
+      split_keys=int(split),
+      rows_per_request=rows_per_item,
+  )
 
 
 # `ApproximateUnique` sample size for an anchor that is not the parent
@@ -1132,16 +1305,19 @@ def _emit_parent_key_collapse(landed: int, expected: int, *, parent: str,
   )
 
 
-def _fanout_request_payload(ks: list, mean_fanout: float, *,
-                            paired: bool) -> dict:
-  """One key-batch request. Stable ``batch_id`` — never Python's
-    process-salted `hash()` — so a retried bundle reproduces the same
-    seed (`derive_batch_seed`).
+def _fanout_request_payload(items: list, *, paired: bool) -> dict:
+  """One request of a driven child, from the key slices batched into it
+    (``(element, offset, n, rows)`` each). Stable ``batch_id`` — never
+    Python's process-salted `hash()` — so a retried bundle reproduces the
+    same seed (`derive_batch_seed`).
 
     63 bits, not 32: at the 100M-key ceiling a 32-bit id collides on the
     birthday bound long before the batch count does, and two batches
     sharing an id share a seed. The final ``>> 1`` keeps it positive so it
-    survives a BigQuery INT64 round trip in a DLQ envelope.
+    survives a BigQuery INT64 round trip in a DLQ envelope. The id is the
+    hash of the first key, and of where its slice starts when that is not
+    the key's first child: the slices of one hot key are requests of their
+    own, with seeds of their own.
 
     ``paired`` says whether a conditional join ran, so the elements are
     ``(key, matches)`` pairs rather than bare key tuples. It is a
@@ -1153,28 +1329,38 @@ def _fanout_request_payload(ks: list, mean_fanout: float, *,
 
     When paired, the payload gains ``"matches": {edge_id:
     [candidates_for_key_0, …]}``, POSITIONALLY aligned with ``keys`` — an
-    unmatched key holds ``[]`` rather than disappearing. Otherwise the
-    payload is byte for byte what ADR 0036 produced, so no downstream
-    seed moves.
+    unmatched key holds ``[]`` rather than disappearing.
+
+    ``"spans"`` (ADR 0036 D7) is there only when a key of the request is a
+    slice: ``[offset, n]`` per key, aligned with ``keys``. A request of
+    whole keys is what ADR 0036 produced, with ``n`` the rows its keys were
+    drawn for instead of their number times the mean fan-out.
     """
-  keys = [key for key, _ in ks] if paired else list(ks)
+  elements = [element for element, _, _, _ in items]
+  keys = [key for key, _ in elements] if paired else list(elements)
+  first_offset = items[0][1]
+  identity = repr(keys[0]) if not first_offset else repr(
+      (keys[0], first_offset))
   batch_id = (
       int.from_bytes(
-          hashlib.blake2b(repr(keys[0]).encode(), digest_size=8).digest(),
-          "big") >> 1)
+          hashlib.blake2b(identity.encode(), digest_size=8).digest(), "big") >>
+      1)
   payload = {
       "batch_id": batch_id,
       "keys": keys,
-      "n": max(1, round(len(ks) * mean_fanout)),
+      "n": max(1, sum(n for _, _, n, _ in items)),
   }
+  if any(n != rows for _, _, n, rows in items):
+    payload["spans"] = [[offset, n] for _, offset, n, _ in items]
   if not paired:
     return payload
   # Every element carries every edge id (each one went through the same
   # `_attach_matches` chain), so this is O(keys x edges) with O(1)
   # membership — and it still holds if a future chain skips one.
-  edge_ids = dict.fromkeys(edge_id for _, matches in ks for edge_id in matches)
+  edge_ids = dict.fromkeys(
+      edge_id for _, matches in elements for edge_id in matches)
   payload["matches"] = {
-      edge_id: [matches.get(edge_id, []) for _, matches in ks]
+      edge_id: [matches.get(edge_id, []) for _, matches in elements]
       for edge_id in edge_ids
   }
   return payload
@@ -1377,12 +1563,11 @@ def _route_parent_edges(spec: TableSpec, valid_by_landing: dict[str, Any],
   if fanout_edge is None or fanout_payload is None:
     return fk_side, None
   edge, parent = fanout_edge
-  mean_fanout = FanoutPlan.from_payload(fanout_payload).histogram.mean
   requests = _fanout_requests(
       parent,
       edge,
       prefix,
-      mean_fanout,
+      fanout_payload,
       conditional=tuple(conditional_edges),
       run_id=spec.config.run_id,
   )
