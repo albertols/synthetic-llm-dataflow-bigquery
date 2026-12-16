@@ -79,6 +79,12 @@ const REWRITTEN_PROSE: Record<string, Partial<Record<ProseField, string>>> = {
 const REWRITTEN_TIPS: Record<string, string | undefined> = {
   build_pool_layer: undefined,
   build_rag_layer: undefined,
+  // ADR 0054 D14: the key also governs the samples b5 logs of the records it refused.
+  prompt_debug:
+    "With b5_nemo_safe_synthesizer it also logs a few of the records the engine refused " +
+    "(nemo_refused_sample), at most three per kind of reason, table and worker process. redacted " +
+    "writes every letter as a and every digit as 9 and keeps the quotes, commas and line breaks; " +
+    "full is the model's text, which can be the source's.",
   // ADR 0055: a value the model cannot run with is replaced, and the three keys say so.
   vllm_dtype:
     "A dtype the model or the GPU cannot run is replaced by the one they can, and the launch says so " +

@@ -433,7 +433,8 @@ export const generatorGuides: Readonly<Record<GeneratorKnobId, GeneratedGuide>> 
   "prompt_debug": {
     "purpose": "Log each built pool prompt as a milestone: off, redacted (seed exemplars elided) or full.",
     "up": "full logs verbatim prompts at WARNING: reference values reach Dataflow logs. Debug runs only.",
-    "down": "off logs nothing about prompts."
+    "down": "off logs nothing about prompts.",
+    "tip": "With b5_nemo_safe_synthesizer it also logs a few of the records the engine refused (nemo_refused_sample), at most three per kind of reason, table and worker process. redacted writes every letter as a and every digit as 9 and keeps the quotes, commas and line breaks; full is the model's text, which can be the source's."
   },
   "pool_pattern_guidance": {
     "purpose": "Constrain identifier-ish pool completions at decode time with a charset and length regex (vLLM structured output).",

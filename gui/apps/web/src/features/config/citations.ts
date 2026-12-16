@@ -9,10 +9,10 @@ export type Citation = { source: string; excerpt: string };
 const PIPELINE = "packages/sdfb-beam/src/sdfb_beam/pipeline.py";
 
 export const CITES = {
-  fkIntegrityLine: { source: `${PIPELINE}:511`, excerpt: "# Line 4 of defense (ADR 0031)" },
-  panderaBatch: { source: `${PIPELINE}:533`, excerpt: "beam.BatchElements(" },
-  uniquenessLine: { source: `${PIPELINE}:541`, excerpt: "# Line 3 of defense" },
-  gateAfterLoad: { source: `${PIPELINE}:647`, excerpt: "# Order the gate AFTER the FILE_LOADS load jobs commit" },
+  fkIntegrityLine: { source: `${PIPELINE}:520`, excerpt: "# Line 4 of defense (ADR 0031)" },
+  panderaBatch: { source: `${PIPELINE}:542`, excerpt: "beam.BatchElements(" },
+  uniquenessLine: { source: `${PIPELINE}:550`, excerpt: "# Line 3 of defense" },
+  gateAfterLoad: { source: `${PIPELINE}:656`, excerpt: "# Order the gate AFTER the FILE_LOADS load jobs commit" },
   loadSafety: {
     source: "packages/sdfb-beam/src/sdfb_beam/dofns/validate_record.py:66",
     excerpt: "# Load-safety bound",
@@ -32,7 +32,7 @@ export const CITES = {
     excerpt: "**D2 — The source filter's cardinality sizes the pool target",
   },
   poolTarget: {
-    source: "packages/sdfb-core/src/sdfb_core/engines/b1_rag/engine.py:1801",
+    source: "packages/sdfb-core/src/sdfb_core/engines/b1_rag/engine.py:1803",
     excerpt: "def _pool_target(",
   },
   article2Honest: {

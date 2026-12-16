@@ -2889,12 +2889,12 @@
           "excerpt": "in-range and novel-by-interpolation; `similarity` is unused here."
         },
         {
-          "source": "packages/sdfb-core/src/sdfb_core/engines/b1_rag/engine.py:1103",
+          "source": "packages/sdfb-core/src/sdfb_core/engines/b1_rag/engine.py:1105",
           "role": "code",
           "excerpt": "del similarity  # Unused: pool, routed and expansion draws ignore it."
         },
         {
-          "source": "packages/sdfb-core/src/sdfb_core/engines/b2_library/engine.py:441",
+          "source": "packages/sdfb-core/src/sdfb_core/engines/b2_library/engine.py:443",
           "role": "code",
           "excerpt": "return round(2.0 * (1.0 - s), 4)"
         },
@@ -4068,7 +4068,7 @@
     }
   ],
   "exported_from": {
-    "commit": "10685dbfef468a3fa7ad21554150ad4371077cf7",
+    "commit": "3336a1a5923bbac031e95b95bef3f8f9f2e7bde4",
     "dirty": []
   }
 }
