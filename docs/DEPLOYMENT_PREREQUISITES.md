@@ -155,7 +155,7 @@ The same `landing_ddl.json` also documents exactly what the pipeline will write 
 
 ### IAM — Dataflow worker SA
 
-- `bigquery.dataEditor` + `bigquery.jobUser` — landing/dlq/validation writes + reference `SELECT`. `dataEditor` includes `bigquery.tables.delete`, which one step needs on the landing dataset: a table that lands no row under `write_disposition: overwrite` is emptied with `TRUNCATE TABLE` (the load that would have replaced its rows never runs). A custom role without it leaves such a table as an earlier launch filled it and says so (`landing_truncate_failed`, ERROR).
+- `bigquery.dataEditor` + `bigquery.jobUser` — landing/dlq/validation writes + reference `SELECT`. One step issues a statement instead of a load: a table that lands no row under `write_disposition: overwrite` is emptied with `TRUNCATE TABLE` (the load that would have replaced its rows never runs). `dataEditor` on the landing dataset allows it; a narrower custom role that only allows loads may not, and then leaves such a table as an earlier launch filled it and says so with BigQuery's own error (`landing_truncate_failed`, ERROR).
 - `bigquery.readSessionUser` — the Storage Read API (`bigquery.readsessions.create`) for the per-column source-domain fetches ([ADR 0034](adr/0034-generation-throughput-single-barrier-shared-engines.md) D4). Without it the worker logs `source_values_arrow_fallback error=PermissionDenied` + `source_values_storage_api_disabled` once and pages the domain via REST (the 2026-08-29 run: 944k values in 5.5 min inside `DoFn.setup()`).
 - `storage.objectViewer` on the models bucket; `storage.objectAdmin` on staging/temp.
 

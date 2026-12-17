@@ -475,14 +475,14 @@ def test_a_table_with_rows_of_its_own_or_none_at_all_is_left_alone(
 
 def test_a_refused_truncate_is_said_and_never_raised(bigquery, caplog):
   bigquery.held = 12
-  bigquery.refuses = PermissionError("bigquery.tables.delete denied")
+  bigquery.refuses = PermissionError("403 Access Denied: Table p:land.child")
   with caplog.at_level(logging.INFO, logger="sdfb.milestone"):
     assert not _truncate(0)
   failed = _milestones(caplog, "landing_truncate_failed")
   assert len(failed) == 1
   said = failed[0]
   assert said["level"] == logging.ERROR
-  assert "bigquery.tables.delete" in said["note"]
+  assert "roles/bigquery.dataEditor" in said["note"]
   assert said["error"].startswith("PermissionError: ")
 
 

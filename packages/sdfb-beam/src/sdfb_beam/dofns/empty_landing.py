@@ -46,11 +46,13 @@ class TruncateEmptyLandingDoFn(beam.DoFn):
 
     Wired only for a launch whose landing write replaces the table. A table
     that does not exist, or holds nothing, is left alone: nothing in it is
-    stale and no statement is issued. `TRUNCATE TABLE` keeps the schema,
-    the descriptions and the partitioning. A refusal (the statement needs
-    `bigquery.tables.delete` beside the `updateData` a load needs) is said
-    at ERROR and never raised: the table's `validation_runs` row and its
-    gate are worth more than this step.
+    stale and no statement is issued. `TRUNCATE TABLE` keeps the table's
+    schema, description and labels. It is a statement and not a load, so
+    an account that may load a table is not thereby allowed to truncate
+    it (`roles/bigquery.dataEditor` on the landing dataset is). A refusal
+    is said at ERROR with BigQuery's own words and never raised: the
+    table's `validation_runs` row and its gate are worth more than this
+    step.
     """
 
   def __init__(self, table: str):
@@ -86,8 +88,9 @@ class TruncateEmptyLandingDoFn(beam.DoFn):
           error=f"{type(error).__name__}: {error}"[:_ERROR_MAX],
           note="this launch landed no row in the table and could not empty "
           "it: the rows it holds are an earlier launch's. Empty it by hand, "
-          "or grant the worker's service account bigquery.tables.delete on "
-          "the landing dataset",
+          "or give the worker's service account what the error names "
+          "(roles/bigquery.dataEditor on the landing dataset allows the "
+          "statement)",
       )
       return
     log_milestone(
