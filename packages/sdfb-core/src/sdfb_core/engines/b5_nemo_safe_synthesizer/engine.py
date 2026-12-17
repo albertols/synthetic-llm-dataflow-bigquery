@@ -71,12 +71,14 @@ from sdfb_core.engines.b5_nemo_safe_synthesizer.frame import (
     outside_columns,
 )
 from sdfb_core.engines.b5_nemo_safe_synthesizer.parse import (
+    NO_RECORD,
     ColumnCheck,
     Refused,
     column_checks,
     parse_completion,
     record_schema,
     refusal,
+    refusal_detail,
     utc_instants,
     whole_numbers,
 )
@@ -99,14 +101,27 @@ _MIN_VALID_SHARE = 0.25
 RECORD_MODEL = "record_model"
 # `nemo.record_guide`: each completion held to one record's JSON Schema.
 RECORD_GUIDE_SCHEMA = "schema"
+# What the model server of a guided launch is started with (ADR 0054 D15;
+# the launch adds it to the server's flags, `sdfb_beam.nemo.launch`). vLLM
+# reads both settings when it starts and from nowhere else: the same two
+# words sent with a request are ignored (0.26, 0.30 and 0.34 alike). Left at
+# its defaults a server lets a record hold any whitespace and stops a
+# bounded number at six decimals, and the adapter was taught up to ten
+# (pandas' `to_json`): after the sixth the model can only write a comma it
+# never saw there, or whitespace, and it wrote whitespace until its tokens
+# ran out on 22 % of one table's sequences (2026-12-17). `guidance` with no
+# whitespace writes the compact form the adapter was taught, and a number
+# of any length inside its range, on all three releases; `xgrammar` with no
+# whitespace puts a space after every comma and colon before 0.34.
+GUIDE_SERVER_FLAG = "structured-outputs-config"
+GUIDE_SERVER_CONFIG = '{"backend":"guidance","disable_any_whitespace":true}'
 # A guided record's token budget, over the longest record the fit saw.
 _GUIDED_TOKEN_MARGIN = 1.25
 # A reason of the sampling loop's own: a completion request that failed.
 REQUEST_ERROR = "request_error"
-# `FitReport.stopped_by` of a fit its time cap cut.
-_STOPPED_BY_SECONDS = "seconds"
 # A table is said to have a poor adapter, once, when fewer records than the
 # share a redraw is sized for were accepted of at least this many drawn.
+# When none at all was, this process asks the adapter for no more rows.
 _POOR_AFTER_DRAWN = 200
 # `prompt_debug`: samples of what was refused, this many per kind of reason,
 # table and worker process. `redacted` shows their shape, `full` their text.
@@ -162,6 +177,8 @@ class B5NemoSafeSynthesizerEngine(B2LibraryEngine):
     # whether this table's poor adapter has been said.
     self._sampled: Counter[str] = Counter()
     self._poor_said = False
+    # Nothing this adapter wrote was accepted: it is asked for no more.
+    self._silent = False
 
   # -- lifecycle ----------------------------------------------------------
 
@@ -197,6 +214,7 @@ class B5NemoSafeSynthesizerEngine(B2LibraryEngine):
     self._plan_ready = False
     self._sampled = Counter()
     self._poor_said = False
+    self._silent = False
     super().teardown()
 
   def __getstate__(self) -> dict:
@@ -307,46 +325,8 @@ class B5NemoSafeSynthesizerEngine(B2LibraryEngine):
         loss_last=_rounded(fit.loss_last),
         device=fit.device,
         precision=fit.precision,
-    )
-    if fit.stopped_by == _STOPPED_BY_SECONDS:
-      self._log_fit_cut(table, manifest)
-
-  def _log_fit_cut(self, table: str, manifest: AdapterManifest) -> None:
-    """Say that this adapter's fit was cut by its time cap, and what would
-        let it finish. Of five adapters of one launch, the one whose fit
-        ended by itself wrote 93 % valid records and the four that were
-        cut 5 to 21 % (2026-12-15)."""
-    fit = manifest.fit
-    planned = fit.planned_steps
-    done = fit.optimizer_steps
-    fields: dict[str, object] = {}
-    if planned > done > 0:
-      fields = {
-          "planned_steps":
-              planned,
-          "steps_share":
-              round(done / planned, 3),
-          # What `nemo.fit_records` would have ended inside the cap, with
-          # a tenth to spare.
-          "fit_records_in_cap":
-              max(100,
-                  int(fit.records * done / planned * 0.9) // 100 * 100),
-      }
-    log_milestone(
-        "nemo_fit_cut",
-        level=logging.WARNING,
-        table=table,
-        key=self._key,
-        adapter=self._served,
-        fit_steps=done,
-        fit_seconds=round(fit.seconds, 1),
-        fit_records=fit.records,
-        **fields,
-        note="nemo.fit_seconds_cap ended this adapter's fit before it had "
-        "seen its records, with the learning rate still high. Give the fit "
-        "the time (nemo.fit_seconds_cap) or fewer records (nemo.fit_records) "
-        "so it ends by itself; either one is a new adapter, fitted on the "
-        "next launch",
+        guide=ctx.generator_config.nemo.record_guide,
+        guided_tokens=self._guided_tokens or "",
     )
 
   # -- generation ---------------------------------------------------------
@@ -430,6 +410,9 @@ class B5NemoSafeSynthesizerEngine(B2LibraryEngine):
         other columns."""
     assert self._manifest is not None and self._client is not None
     assert self._ctx is not None and self._record_model is not None
+    if self._silent:
+      # Said once (`nemo_adapter_poor`): nothing it writes is accepted.
+      return []
     manifest = self._manifest
     settings = self._ctx.generator_config.nemo
     written = [column.name for column in self._columns]
@@ -490,7 +473,7 @@ class B5NemoSafeSynthesizerEngine(B2LibraryEngine):
             rows.append(values)
           else:
             reasons[reason] += 1
-            refused.append(_refused_value(reason, record))
+            refused.append(_refused_value(reason, record, self._checks))
     rows = rows[:n]
     short = n - len(rows)
     self._note(sequences, drawn, valid)
@@ -525,7 +508,9 @@ class B5NemoSafeSynthesizerEngine(B2LibraryEngine):
       return
     for item in refused:
       kind = item.reason.split(":", 1)[0]
-      if not item.text or self._sampled[kind] >= _SAMPLES_PER_REASON:
+      # An empty completion has no text, and that is what there is to show.
+      nothing_to_show = not item.text and kind != NO_RECORD
+      if nothing_to_show or self._sampled[kind] >= _SAMPLES_PER_REASON:
         continue
       self._sampled[kind] += 1
       start = max(0, item.at - _SAMPLE_BEFORE)
@@ -535,7 +520,9 @@ class B5NemoSafeSynthesizerEngine(B2LibraryEngine):
           level=logging.WARNING if mode == _DEBUG_FULL else logging.INFO,
           table=self._ctx.table_schema.fqn,
           reason=item.reason,
-          error=item.error,
+          # The JSON reader's message, or what is wrong with a value that
+          # parsed: neither holds the value.
+          error=item.error or item.detail,
           column=item.column,
           at=item.at,
           length=len(item.text),
@@ -551,12 +538,18 @@ class B5NemoSafeSynthesizerEngine(B2LibraryEngine):
   def _say_if_poor(self) -> None:
     """`nemo_adapter_poor`, once a table and worker process: most of what
         this adapter writes is refused, so each row costs many draws and
-        batches come out short."""
+        batches come out short. When nothing at all was accepted, this
+        process asks it for no more rows (`sampling=stopped`): one adapter
+        answered 8,000 requests with empty completions, which counted as
+        nothing drawn, and nothing said so (2026-12-16). A request the
+        server did not answer is not a record drawn, so a server that is
+        away stops nothing."""
     sequences, drawn, valid = self._tally
     if (self._poor_said or drawn < _POOR_AFTER_DRAWN or
         valid >= drawn * _MIN_VALID_SHARE):
       return
     self._poor_said = True
+    self._silent = valid == 0
     assert self._ctx is not None and self._manifest is not None
     fit = self._manifest.fit
     log_milestone(
@@ -572,10 +565,15 @@ class B5NemoSafeSynthesizerEngine(B2LibraryEngine):
         fit_stopped_by=fit.stopped_by,
         fit_steps=fit.optimizer_steps,
         guide=self._ctx.generator_config.nemo.record_guide,
-        note="fewer than one record in four is accepted. Read json_errors "
-        "and broke_at on nemo_sampled for what breaks; a fit its cap cut "
-        "(nemo_fit_cut) is the usual cause. nemo.record_guide=schema holds "
-        "every record to its schema on the same adapter",
+        sampling="stopped" if self._silent else "goes on",
+        note=("nothing this adapter writes is accepted, so this process "
+              "asks it for no more rows and the table lands none from here. "
+              if self._silent else "fewer than one record in four is "
+              "accepted. ") +
+        "Read reasons, json_errors and broke_at on nemo_sampled for what "
+        "breaks; a fit its cap cut (nemo_fit_cut) is the usual cause. "
+        "nemo.record_guide=schema holds every record to its schema on the "
+        "same adapter",
     )
 
   def _seen(self) -> tuple[float, float]:
@@ -622,17 +620,19 @@ def _broken(refused: Sequence[Refused]) -> dict[str, str]:
   }
 
 
-def _refused_value(reason: str, record: Mapping[str, object]) -> Refused:
+def _refused_value(reason: str, record: Mapping[str, object],
+                   checks: Sequence[ColumnCheck]) -> Refused:
   """A record refused for one column's value (`type:<column>`), as the
-    value the model wrote there; a record the table's record model refused
-    names no column and has no sample."""
+    value the model wrote there and what is wrong with it; a record the
+    table's record model refused names no column and has no sample."""
   _, _, column = reason.partition(":")
   if column not in record:
     return Refused(reason=reason)
   return Refused(
       reason=reason,
       column=column,
-      text=json.dumps(record[column], ensure_ascii=False, default=str))
+      text=json.dumps(record[column], ensure_ascii=False, default=str),
+      detail=refusal_detail(reason, record, checks))
 
 
 def _shape(text: str) -> str:
@@ -655,6 +655,9 @@ def _rounded(value: float | None) -> float | None:
 
 __all__ = [
     "ENGINE_NAME",
+    "GUIDE_SERVER_CONFIG",
+    "GUIDE_SERVER_FLAG",
+    "RECORD_GUIDE_SCHEMA",
     "AdapterUnavailableError",
     "B5NemoSafeSynthesizerEngine",
 ]

@@ -469,6 +469,11 @@ of one batch gets that for free, for every engine.
   and `fk_fanout_planned` reports the draws; a two-table pipeline lands
   the same `(parent key, cell)` children with a batch of 4 rows as with
   one that never cuts.
-- [ ] D7 on Dataflow: a relational launch with a hot key, read from
-  `fk_fanout_planned split_keys=` and the spread of `batch_done seconds=`
-  over workers.
+- [x] D7 on Dataflow, reported from an operator's launch (2026-12-16, four
+  L4 workers): `fk_fanout_planned keys=740 max_key_rows=3004
+  max_key_share=0.4651 split_keys=17 rows_per_request=35`; the table that
+  had run 7 h 16 min on three keys ran 5 min 49 s on four workers (longest
+  batch 93 s, from 22,767 s), and the launch's generation went from
+  7 h 56 min to 33 min. The plan D7 reads is also what the child's
+  `validation_runs` row is now held to
+  ([ADR 0039](0039-row-projection-before-the-graph.md), *Revision*).

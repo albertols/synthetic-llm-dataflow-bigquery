@@ -77,7 +77,11 @@ from sdfb_core.rag.chunking import (
 from sdfb_core.record import LaunchRecord
 from sdfb_core.version import generator_version
 from sdfb_core.validation import (
+    GATE_FAILED_STATUSES,
     STATUS_FAILED_BLOCKER,
+    STATUS_FAILED_NO_ROWS,
+    STATUS_PASSED,
+    TableLandedNoRows,
     BlockerThresholdExceeded,
     Thresholds,
     build_run_summary,
@@ -91,6 +95,7 @@ from sdfb_beam.dofns import (
     ValidateRecordDoFn,
 )
 from sdfb_beam.dofns.adapters import FitAdapterDoFn
+from sdfb_beam.dofns.empty_landing import TruncateEmptyLandingDoFn
 from sdfb_beam.dofns.fk_integrity import EnforceFkIntegrityDoFn
 from sdfb_beam.dofns.pools import BuildFreeTextPoolsDoFn
 from sdfb_beam.io.digest import compute_reference_digest
@@ -164,6 +169,10 @@ class PipelineConfig:
   # False when the live validation_runs table lacks status_reason, so
   # FILE_LOADS gets no unknown field.
   write_status_reason: bool = True
+  # The landing write replaces the table's rows (WRITE_TRUNCATE). It does
+  # so through a load job, and a table that lands no row has none: the
+  # pipeline then empties the table itself (ADR 0039, `empty_landing`).
+  truncate_empty_landing: bool = False
   # RAG layer (WS2 §4b). rag_chunks_table threads the READ path into the
   # worker ctx (self-gating on data); embedder identity pins the vector
   # space and must come from the ORIGINAL embedder URI (driver-side).
@@ -411,6 +420,8 @@ def build_pipeline(
     defer_shared_writes: bool = False,
     adapter_fit: AdapterFit | None = None,
     adapter_gate: Any = None,
+    planned: Any = None,
+    parent_run: Any = None,
 ) -> dict[str, Any]:
   """Wire the synthesis DAG onto an existing Beam Pipeline.
 
@@ -426,7 +437,12 @@ def build_pipeline(
     ``requests`` is ADR 0036's DRIVEN-child alternative: a PCollection of
     request dicts (`_fanout_requests`) that REPLACES the driver-built
     ``Create(request_specs)`` below — a driven child has no `--num_rows`
-    batch plan, only its parent's landed key batches.
+    batch plan, only its parent's landed key batches. ``planned`` is that
+    child's plan, the singleton its keys' draws add up to
+    (`_driven_requests`), and ``parent_run`` its driving parent's
+    `validation_runs` row: with them the child's own row is held to the
+    rows it was really to land, and fails with its parent when the parent
+    landed none (ADR 0039).
 
     ``defer_shared_writes`` leaves the three writes N tables share (the RAG
     chunks, the DLQ, the validation_runs row) and the BLOCKER gate to the
@@ -565,6 +581,14 @@ def build_pipeline(
 
   # Landing sink — valid, unique records only.
   _ = uniq["unique"] | f"{label_prefix}WriteLanding" >> landing_sink
+  if config.truncate_empty_landing:
+    # The write replaces the table's rows through its load job, and no row
+    # is no load job: what an earlier launch landed would stay.
+    _ = (
+        uniq["unique"]
+        | f"{label_prefix}CountLanded" >> beam.combiners.Count.Globally()
+        | f"{label_prefix}TruncateEmptyLanding" >> beam.ParDo(
+            TruncateEmptyLandingDoFn(config.landing_table)))
 
   # DLQ — flatten every failure tag (five with the FK gate wired),
   # then normalize the heterogeneous envelopes into the uniform
@@ -633,6 +657,11 @@ def build_pipeline(
             ),
             valid_count=beam.pvalue.AsSingleton(valid_count),
             dlq_by_rule=beam.pvalue.AsSingleton(dlq_by_rule),
+            **{
+                name: beam.pvalue.AsSingleton(side) for name, side in (
+                    ("planned", planned),
+                    ("parent_run", parent_run)) if side is not None
+            },
         ))
     if not defer_shared_writes:
       write_result = summary_rows | f"{label_prefix}WriteValidationRun" >> validation_runs_sink
@@ -1036,6 +1065,19 @@ def _fanout_requests(
     conditional: tuple[tuple[int, FkEdgeSpec, Any], ...] = (),
     run_id: str = "",
 ) -> Any:
+  """`_driven_requests`, without the plan."""
+  return _driven_requests(parent_valid, edge, prefix, fanout, conditional,
+                          run_id)[0]
+
+
+def _driven_requests(
+    parent_valid,
+    edge: FkEdgeSpec,
+    prefix: str,
+    fanout: dict,
+    conditional: tuple[tuple[int, FkEdgeSpec, Any], ...] = (),
+    run_id: str = "",
+) -> tuple[Any, Any]:
   """The parent's landed key tuples as requests for a DRIVEN child (ADR
     0036): project, Distinct only when the tuple lacks the parent PK, join
     each conditional edge's candidates on the shared columns (ADR 0037),
@@ -1056,6 +1098,11 @@ def _fanout_requests(
     the BLOCKER gate weights an ``engine_failure`` DLQ envelope by
     ``raw_request["n"]`` (`_dlq_rule_weight`), so a crashed request counts
     as the rows it was for and not as one.
+
+    Returns ``(requests, planned)``. ``planned`` is the one-element
+    PCollection `_FanoutStats` gives: ``(keys, keys with no child, rows,
+    most rows on one key)``. Its ``rows`` is what the child is to land,
+    which its `validation_runs` row is held to.
     """
   keys = parent_valid | f"{prefix}FanoutKeys" >> beam.Map(
       lambda r, rc=edge.ref_cols: tuple(
@@ -1087,7 +1134,7 @@ def _fanout_requests(
   rows_per_item = max(1, int(edge.rows_per_batch))
   sized = keys | f"{prefix}FanoutRows" >> beam.ParDo(
       _KeyRowsDoFn(fanout, run_id, paired=paired))
-  _log_fanout_planned(sized, edge, prefix, fanout, rows_per_item)
+  planned = _log_fanout_planned(sized, edge, prefix, fanout, rows_per_item)
   batches = (
       sized
       | f"{prefix}FanoutSlices" >> beam.FlatMap(
@@ -1096,7 +1143,7 @@ def _fanout_requests(
       | f"{prefix}FanoutBatch" >> beam.ParDo(
           _PackSlicesDoFn(rows_per_item, edge.keys_per_batch)))
   return batches | f"{prefix}FanoutRequests" >> beam.Map(
-      _fanout_request_payload, paired=paired)
+      _fanout_request_payload, paired=paired), planned
 
 
 class _PackSlicesDoFn(beam.DoFn):
@@ -1202,13 +1249,14 @@ class _FanoutStats(beam.CombineFn):
 
 
 def _log_fanout_planned(sized, edge: FkEdgeSpec, prefix: str, fanout: dict,
-                        rows_per_item: int) -> None:
+                        rows_per_item: int):
   """One ``fk_fanout_planned`` milestone per driven child (ADR 0036 D7):
     the rows its keys were DRAWN for, beside the rows the launch projected
     from the mean fan-out, and how hot its hottest key is. A fan-out with
     a long tail has a mean no sample of keys reproduces; this is the
     number the child's requests add up to. Two global combines beside the
-    request stream, each one accumulator a bundle."""
+    request stream, each one accumulator a bundle. Returns the first, the
+    child's plan."""
   stats = sized | f"{prefix}FanoutStats" >> beam.CombineGlobally(_FanoutStats())
   split = (
       sized
@@ -1222,11 +1270,23 @@ def _log_fanout_planned(sized, edge: FkEdgeSpec, prefix: str, fanout: dict,
       parent=edge.parent_table or edge.parent_landing,
       child=prefix.rstrip("/"),
       rows_per_item=rows_per_item)
+  return stats
 
 
 def _emit_fanout_planned(stats: tuple, *, split: int, mean_fanout: float,
                          parent: str, child: str, rows_per_item: int) -> None:
   keys, zero, rows, most = stats
+  projected = round(keys * mean_fanout)
+  fields: dict[str, Any] = {}
+  if projected and rows < projected * ROW_SHORTFALL_TOLERANCE:
+    # A mean a few keys carry: a sample of keys rarely holds one of them.
+    fields = {
+        "drawn_share": round(rows / projected, 4),
+        "note": "these keys were drawn for fewer rows than the mean fan-out "
+                "projects: the mean is carried by a few source keys, which a "
+                "draw of this many keys rarely holds. rows is what the table "
+                "is to land, and what its validation_runs row is held to",
+    }
   log_milestone(
       "fk_fanout_planned",
       level=logging.WARNING if split else logging.INFO,
@@ -1235,11 +1295,12 @@ def _emit_fanout_planned(stats: tuple, *, split: int, mean_fanout: float,
       keys=int(keys),
       zero_keys=int(zero),
       rows=int(rows),
-      projected_rows=round(keys * mean_fanout),
+      projected_rows=projected,
       max_key_rows=int(most),
       max_key_share=round(most / rows, 4) if rows else 0.0,
       split_keys=int(split),
       rows_per_request=rows_per_item,
+      **fields,
   )
 
 
@@ -1540,8 +1601,10 @@ def _side_input_pools(side_input_edges: list[tuple[int, FkEdgeSpec, Any]],
 
 
 def _route_parent_edges(spec: TableSpec, valid_by_landing: dict[str, Any],
-                        prefix: str) -> tuple[Any, Any]:
-  """``(fk_side, requests)`` for one table (ADR 0036/0037). The three
+                        prefix: str) -> tuple[Any, Any, Any, str]:
+  """``(fk_side, requests, planned, driving parent)`` for one table (ADR
+    0036/0037); the last two are None and "" for a table no parent drives
+    (`_driven_requests`). The three
     paths are independent, and a STAR-schema child takes two of them at
     once: a fanout edge supplies the request stream (with its conditional
     edges' candidates already joined on), while independent edges keep
@@ -1561,9 +1624,9 @@ def _route_parent_edges(spec: TableSpec, valid_by_landing: dict[str, Any],
                      f"edge needs PipelineConfig.fanout set (ADR 0036)")
   fk_side = _side_input_pools(side_input_edges, prefix)
   if fanout_edge is None or fanout_payload is None:
-    return fk_side, None
+    return fk_side, None, None, ""
   edge, parent = fanout_edge
-  requests = _fanout_requests(
+  requests, planned = _driven_requests(
       parent,
       edge,
       prefix,
@@ -1571,7 +1634,7 @@ def _route_parent_edges(spec: TableSpec, valid_by_landing: dict[str, Any],
       conditional=tuple(conditional_edges),
       run_id=spec.config.run_id,
   )
-  return fk_side, requests
+  return fk_side, requests, planned, edge.parent_landing
 
 
 def _adapter_gate(p: beam.Pipeline, specs: Sequence[TableSpec]):
@@ -1630,7 +1693,8 @@ def build_relational_pipeline(
   for spec in specs:
     name = spec.config.landing_table.rsplit(".", 1)[-1]
     prefix = f"{name}/"
-    side, requests = _route_parent_edges(spec, valid_by_landing, prefix)
+    side, requests, planned, driving = _route_parent_edges(
+        spec, valid_by_landing, prefix)
     result = build_pipeline(
         p,
         reference_rows=spec.reference_rows,
@@ -1646,6 +1710,8 @@ def build_relational_pipeline(
         requests=requests,
         defer_shared_writes=True,
         adapter_gate=adapter_gate,
+        planned=planned,
+        parent_run=results.get(driving, {}).get("validation_run"),
     )
     results[spec.config.landing_table] = result
     valid_by_landing[spec.config.landing_table] = result["valid"]
@@ -1925,14 +1991,25 @@ def _dlq_rule_weight(envelope: dict) -> tuple[str, int]:
 ROW_SHORTFALL_TOLERANCE = 0.9
 
 
-def _log_row_shortfall(summary, *, tolerance: float) -> None:
-  """`row_projection_shortfall` when ``valid_count / num_rows_requested``
-    is under ``tolerance`` — the run produced materially fewer rows than
-    the launch projected (ADR 0039), whatever the BLOCKER gate said."""
+def _log_row_shortfall(summary,
+                       *,
+                       tolerance: float,
+                       rows_planned: int | None = None) -> None:
+  """`row_projection_shortfall` when the table's valid rows are under
+    ``tolerance`` of what it was to land (ADR 0039), whatever the BLOCKER
+    gate said.
+
+    What it was to land is ``rows_planned`` for a driven child, the rows
+    its parent keys were drawn for (`fk_fanout_planned`), and the launch's
+    request otherwise. Held to the request, a child whose edge has a long
+    tail read as 24 % landed when every row it was drawn for had landed:
+    the request is keys times the MEAN fan-out, and the mean is carried by
+    keys a draw rarely holds (2026-12-17)."""
   requested = summary.num_rows_requested
-  if requested <= 0:
+  planned = requested if rows_planned is None else rows_planned
+  if planned <= 0:
     return
-  ratio = summary.valid_count / requested
+  ratio = summary.valid_count / planned
   if ratio >= tolerance:
     return
   log_milestone(
@@ -1940,16 +2017,19 @@ def _log_row_shortfall(summary, *, tolerance: float) -> None:
       level=logging.WARNING,
       table=summary.landing_table,
       requested=requested,
+      planned=planned,
       valid_count=summary.valid_count,
       dlq_count=summary.dlq_count,
       ratio=round(ratio, 4),
       tolerance=tolerance,
       status=summary.status,
-      note="the table landed materially fewer valid rows than the "
-      "launch requested; the status is unchanged (this is not a gate). "
-      "Read the launch's row_projection block and "
-      "model_adjustment_descendant_rows for the sizing, and dlq_by_rule "
-      "for the rows that diverted",
+      note="the table landed materially fewer valid rows than it was to "
+      "land (planned: the rows its parent keys were drawn for when a "
+      "parent drives it, the launch's request otherwise). A table that "
+      f"lands none is {STATUS_FAILED_NO_ROWS}; short of that the status "
+      "is unchanged (this is not a gate). Read dlq_by_rule for the rows "
+      "that diverted and the table's generation milestones for the rows "
+      "its engine did not produce",
   )
 
 
@@ -1970,6 +2050,8 @@ def _build_validation_run_row(
     source_repeat_share: float | None = None,
     repeat_share_tolerance: float,
     write_status_reason: bool = True,
+    rows_planned: int | None = None,
+    empty_parent: str = "",
 ) -> dict:
   """Driver of the single validation_runs row (side inputs are singletons).
 
@@ -1993,6 +2075,8 @@ def _build_validation_run_row(
       excluded_blocker_rules=excluded_blocker_rules,
       source_repeat_share=source_repeat_share,
       repeat_share_tolerance=repeat_share_tolerance,
+      rows_planned=rows_planned,
+      empty_parent=empty_parent,
   )
   if summary.source_repeat_share is not None:
     log_milestone(
@@ -2013,8 +2097,29 @@ def _build_validation_run_row(
         within_tolerance=summary.repeat_share_within_tolerance,
         excluded_blocker_rules=summary.excluded_blocker_rules,
     )
-  _log_row_shortfall(summary, tolerance=ROW_SHORTFALL_TOLERANCE)
+  _log_row_shortfall(
+      summary, tolerance=ROW_SHORTFALL_TOLERANCE, rows_planned=rows_planned)
+  if summary.status == STATUS_FAILED_NO_ROWS:
+    log_milestone(
+        "table_landed_no_rows",
+        level=logging.ERROR,
+        table=landing_table,
+        requested=num_rows,
+        planned=num_rows if rows_planned is None else rows_planned,
+        dlq_count=summary.dlq_count,
+        reason=summary.status_reason,
+    )
   return summary.to_bq_row(with_status_reason=write_status_reason)
+
+
+def _empty_parent(parent_run: dict | None) -> str:
+  """The driving parent's landing table when it failed with no valid row,
+    else "". A parent that passed with none had none to land, and neither
+    has its child."""
+  if (not parent_run or parent_run.get("status") == STATUS_PASSED or
+      parent_run.get("valid_count")):
+    return ""
+  return str(parent_run.get("landing_table") or "its driving parent")
 
 
 class _BuildValidationRunDoFn(beam.DoFn):
@@ -2058,7 +2163,12 @@ class _BuildValidationRunDoFn(beam.DoFn):
     self._worker = {"job_id": job_id, "generator_version": worker_version}
 
   # pylint: disable-next=arguments-renamed  # Beam passes the element positionally
-  def process(self, unused_seed, valid_count=None, dlq_by_rule=None):
+  def process(self,
+              unused_seed,
+              valid_count=None,
+              dlq_by_rule=None,
+              planned=None,
+              parent_run=None):
     if self._prebuilt_row is not None:
       row = dict(self._prebuilt_row)
     else:
@@ -2066,6 +2176,9 @@ class _BuildValidationRunDoFn(beam.DoFn):
           unused_seed,
           valid_count=valid_count,
           dlq_by_rule=dlq_by_rule,
+          # `_FanoutStats`: (keys, keys with no child, rows, most on a key).
+          rows_planned=None if planned is None else int(planned[2]),
+          empty_parent=_empty_parent(parent_run),
           **self._row_kwargs)
     if self._record is not None:
       row.update(self._record.columns)
@@ -2074,7 +2187,8 @@ class _BuildValidationRunDoFn(beam.DoFn):
 
 
 class _BlockerGateDoFn(beam.DoFn):
-  """Fails the Dataflow job when the run summary tripped the BLOCKER gate.
+  """Fails the Dataflow job when the run summary tripped the BLOCKER gate,
+    or its table landed none of the rows it was to land (`FAILED_NO_ROWS`).
 
     With ``fail_job=False`` (a whole-model batch) it logs
     ``blocker_gate_recorded`` and yields instead.
@@ -2096,19 +2210,25 @@ class _BlockerGateDoFn(beam.DoFn):
 
   # pylint: disable-next=arguments-renamed  # Beam passes the element positionally
   def process(self, row: dict, wait_on_write=None):  # pylint: disable=unused-argument
-    if row.get("status") == STATUS_FAILED_BLOCKER and not self._fail_job:
+    status = row.get("status")
+    if status in GATE_FAILED_STATUSES and not self._fail_job:
       log_milestone(
           "blocker_gate_recorded",
           level=logging.ERROR,
           table=(row.get("landing_table") or "").rsplit(".", 1)[-1],
           run_id=row.get("run_id"),
+          status=status,
           blocker_count=row.get("blocker_count"),
           observed=row.get("observed_blocker_ratio"),
           gate=row.get("blocker_failure_ratio"),
       )
-    elif row.get("status") == STATUS_FAILED_BLOCKER:
+    elif status == STATUS_FAILED_BLOCKER:
       raise BlockerThresholdExceeded(
           f"run_id={row.get('run_id')} blocker_count={row.get('blocker_count')} "
           f"observed={row.get('observed_blocker_ratio')} > "
           f"gate={row.get('blocker_failure_ratio')} (env={row.get('env')})")
+    elif status == STATUS_FAILED_NO_ROWS:
+      raise TableLandedNoRows(
+          f"run_id={row.get('run_id')} table={row.get('landing_table')} "
+          f"{row.get('status_reason') or 'landed none of its rows'}")
     yield row

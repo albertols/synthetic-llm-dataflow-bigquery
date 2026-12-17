@@ -38,6 +38,10 @@ Writes, under docs/designs/assets/, one figure per claim:
   b5-nemo-launch.png
       A cold launch is mostly the fit; a launch that finds its adapter is
       generation only.
+  b5-nemo-guide.png
+      On Dataflow, held to the record's schema, an adapter that wrote
+      nothing landed its table: the share of records accepted per table,
+      on the same stored adapters, with the guide off and on.
 
 `--doc` writes the markdown tables of the design document between their
 markers (`--table` prints them), so those are generated too, not typed.
@@ -50,7 +54,9 @@ launch's own `nemo_ready` and `nemo_sampled` milestones, the readings are the
 evaluator's, from the run's scoreboard. The other engines' readings are the
 means of their stored five-seed sweeps on the same table
 (`runs/local_loop/_sweeps/`), as `docs/designs/2026-12-08-engines-compared.md`
-reads them.
+reads them. One block is not from this machine: `GUIDE_ON_DATAFLOW` is two
+launches on L4 workers in an operator's project, read from their
+de-identified run reports (the sums of each launch's `nemo_sampled`).
 
 Palette: one hue per engine, the engines-compared figures' own, with one more
 for b5; the OKLab separation check runs over the neighbours in that order on
@@ -1092,6 +1098,31 @@ STAMPS_AFTER = (LAUNCHES["payments_seed1"].requested,
 PEOPLE_AUC_BEFORE, PEOPLE_AUC_AFTER = 1.0000, 0.7381
 
 
+class Guided(NamedTuple):
+  """One table of a five-table relational model on Dataflow (L4 workers,
+    TinyLlama, an operator's project): the share of the records drawn that
+    the engine accepted, on the same stored adapter, with
+    `nemo.record_guide: off` (launch of 2026-12-16) and `schema`
+    (2026-12-17). Sums of the launch's `nemo_sampled` milestones, valid over
+    drawn, as its run report gives them: 1,081 of 1,162, 0 of 7, 3,237 of
+    61,234 and 6,876 of 13,030 unguided; 1,015 of 1,021, 2,124 of 2,246,
+    3,342 of 3,378, 6,134 of 6,152 and 8,883 of 11,377 guided. None: nothing
+    was drawn, because the table's parent had landed no key."""
+  table: str
+  off: float | None
+  schema: float
+
+
+GUIDE_ON_DATAFLOW: tuple[Guided, ...] = (
+    Guided("the root\n(its fit ended by itself)", 0.930, 0.994),
+    Guided("a child whose adapter\nanswered with nothing", 0.000, 0.946),
+    Guided("that table's child", None, 0.989),
+    Guided("a child whose fit\nthe cap cut", 0.053, 0.997),
+    Guided("that table's child\n(22 % of sequences end in whitespace)", 0.528,
+           0.781),
+)
+
+
 class Text(NamedTuple):
   """One setting of nemo.text_columns on `thelook_text.catalog`: the
     evaluator's readings of the table and of its three text columns."""
@@ -1689,6 +1720,57 @@ def fig_launch():
 # ============================================================================
 
 
+def fig_guide():
+  """The share of records accepted per table, guide off and on (ADR 0054
+    D15)."""
+  tables = GUIDE_ON_DATAFLOW
+  fig, ax = plt.subplots(figsize=(9.2, 4.3))
+  fig.subplots_adjust(left=0.3, right=0.97, top=0.76, bottom=0.13)
+  _style(ax)
+  hue = ENGINES["b5"][1]
+  for at, table in enumerate(tables):
+    for offset, value, tone in ((-0.2, table.off, REFUSED_GREY),
+                                (0.2, table.schema, hue)):
+      shown = value or 0.0
+      ax.barh(
+          at + offset,
+          shown,
+          color=tone,
+          height=0.36,
+          edgecolor=SURFACE,
+          linewidth=2)
+      # One decimal: 99.7 % and 100 % are not the same launch.
+      label = ("no parent key: nothing drawn"
+               if value is None else f"{100 * value:.1f}%")
+      ax.text(
+          shown + 0.015,
+          at + offset,
+          label,
+          va="center",
+          color=INK,
+          fontsize=8.5)
+  ax.set_yticks(
+      range(len(tables)), [table.table for table in tables],
+      color=INK,
+      fontsize=8.5)
+  ax.set_ylim(len(tables) - 0.4, -0.6)
+  ax.set_xlim(0, 1.32)
+  ax.set_xticks([0, 0.25, 0.5, 0.75, 1], ["0", "25%", "50%", "75%", "100%"])
+  ax.set_xlabel(
+      "records the engine accepted, of the records drawn",
+      color=MUTED,
+      fontsize=9)
+  _legend(
+      ax, (REFUSED_GREY, hue),
+      ("record_guide: off (2026-12-16)", "record_guide: schema (2026-12-17)"))
+  _suptitle(
+      fig, "Held to the record's schema, an adapter that wrote nothing "
+      "landed its table",
+      "Five tables of one relational model on Dataflow (L4, TinyLlama), the "
+      "same stored adapters in both launches")
+  _save(fig, "guide")
+
+
 def launches_table() -> str:
   lines = [
       "| table | launch | base model | columns the model writes | optimizer "
@@ -1951,6 +2033,7 @@ def main() -> None:
   fig_fit_length()
   fig_fixes()
   fig_launch()
+  fig_guide()
 
 
 if __name__ == "__main__":

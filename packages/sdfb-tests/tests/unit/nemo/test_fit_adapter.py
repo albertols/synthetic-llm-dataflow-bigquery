@@ -107,6 +107,65 @@ def test_the_first_launch_fits_and_the_next_one_reads(adapters_root, rows,
   assert not Path(trainer.calls[0]["scratch_dir"]).parent.exists()
 
 
+class _Cut(_Counting):
+  """A trainer whose fit the time cap ends at 40 of 100 steps."""
+
+  def fit(self, plan, rows, out_dir, *, base_model_dir="", scratch_dir=""):
+    status = super().fit(
+        plan,
+        rows,
+        out_dir,
+        base_model_dir=base_model_dir,
+        scratch_dir=scratch_dir)
+    path = Path(out_dir) / MANIFEST_NAME
+    manifest = AdapterManifest.model_validate_json(path.read_text())
+    cut = manifest.fit.model_copy(
+        update={
+            "stopped_by": "seconds",
+            "optimizer_steps": 40,
+            "planned_steps": 100,
+            "records": 25000,
+        })
+    path.write_text(manifest.model_copy(update={"fit": cut}).model_dump_json())
+    return status
+
+
+def test_a_cut_fit_is_said_once_by_the_stage_that_ran_or_found_it(
+    adapters_root, rows, caplog):
+  """Once a table and job: every worker process that read the manifest
+    said it too, 34 lines for five adapters (2026-12-17)."""
+  dofn, fit = _stage(adapters_root, rows, _Cut())
+
+  def said() -> list[str]:
+    return [
+        r.getMessage()
+        for r in caplog.records
+        if "name=nemo_fit_cut" in r.getMessage()
+    ]
+
+  with caplog.at_level(logging.INFO, logger="sdfb.milestone"):
+    assert _run(dofn)["status"] == STATUS_FITTED
+    (fresh,) = said()
+    caplog.clear()
+    assert _run(dofn)["status"] == STATUS_CACHED
+    (cached,) = said()
+
+  for line in (fresh, cached):
+    assert f"adapter={fit.plan.spec.adapter_name()}" in line
+    assert "fit_steps=40" in line and "planned_steps=100" in line
+    # 25,000 records x 40 / 100 steps, a tenth to spare.
+    assert "fit_records_in_cap=9000" in line
+
+
+def test_a_fit_that_ended_by_itself_is_not_said_cut(adapters_root, rows,
+                                                    caplog):
+  dofn, _ = _stage(adapters_root, rows, _Counting())
+  with caplog.at_level(logging.INFO, logger="sdfb.milestone"):
+    _run(dofn)
+    _run(dofn)
+  assert "nemo_fit_cut" not in caplog.text
+
+
 def test_a_table_that_cannot_be_fitted_is_tried_once(adapters_root, rows):
   trainer = _Counting([UNFITTABLE])
   dofn, fit = _stage(adapters_root, rows, trainer)

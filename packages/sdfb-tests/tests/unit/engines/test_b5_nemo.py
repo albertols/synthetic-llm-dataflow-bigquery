@@ -42,6 +42,7 @@ from sdfb_core.engines.b5_nemo_safe_synthesizer import (
     AdapterUnavailableError,
     B5NemoSafeSynthesizerEngine,
     failed_manifest,
+    log_fit_cut,
     plan_fit,
 )
 from sdfb_core.engines.b2_library.fidelity import ColumnKind
@@ -128,6 +129,12 @@ def _ctx(**updates) -> GenerationContext:
 
 def _config(**nemo) -> object:
   return DEFAULT_CONFIG.model_copy(update={"nemo": NemoSettings(**nemo)})
+
+
+def _unguided() -> object:
+  """The model left to write as it was taught: several records a
+    completion, and whatever else it writes."""
+  return _config(record_guide="off")
 
 
 class _Store:
@@ -655,14 +662,22 @@ def test_a_guided_completion_is_one_record_of_the_tables_schema(caplog):
   assert "sequences=12" in sampled and "drawn=12" in sampled
 
 
-def test_unguided_is_the_default_and_sends_no_schema():
-  ctx = _fitted_ctx()
+def test_a_guide_is_the_default_and_off_sends_no_schema():
+  """On the same five adapters the share of records accepted went from
+    0.00-0.93 to 0.78-0.997 with the guide (2026-12-17)."""
+  assert DEFAULT_CONFIG.nemo.record_guide == "schema"
+  guided = _fitted_ctx()
+  client = _client(guided)
+  engine = B5NemoSafeSynthesizerEngine()
+  engine.setup(client, guided)
+  list(engine.generate_batch(12, GenerationConfig(seed=7)))
+  assert client.schemas_seen and all(client.schemas_seen)
+
+  ctx = _fitted_ctx(generator_config=_unguided())
   client = _client(ctx)
   engine = B5NemoSafeSynthesizerEngine()
   engine.setup(client, ctx)
   list(engine.generate_batch(12, GenerationConfig(seed=7)))
-
-  assert DEFAULT_CONFIG.nemo.record_guide == "off"
   assert client.schemas_seen and not any(client.schemas_seen)
 
 
@@ -711,7 +726,7 @@ class _Garbage(FakeModelClient):
 
 
 def test_a_refused_record_is_drawn_again_within_a_bound_and_never_padded():
-  ctx = _fitted_ctx()
+  ctx = _fitted_ctx(generator_config=_unguided())
   client = _Garbage()
   engine = B5NemoSafeSynthesizerEngine()
   engine.setup(client, ctx)
@@ -747,7 +762,7 @@ class _HalfValid(FakeModelClient):
 
 
 def test_refused_records_are_made_up_for_by_more_completions():
-  ctx = _fitted_ctx()
+  ctx = _fitted_ctx(generator_config=_unguided())
   plan = plan_fit(ctx)
   client = _HalfValid(
       [frame.encode_row(row, plan.columns) for row in ctx.reference_rows])
@@ -883,7 +898,7 @@ class _OneLost(FakeModelClient):
 
 
 def test_a_lost_request_is_drawn_again_and_counted(caplog):
-  ctx = _fitted_ctx()
+  ctx = _fitted_ctx(generator_config=_unguided())
   plan = plan_fit(ctx)
   client = _OneLost(reference_pool=[
       frame.encode_row(row, plan.columns) for row in ctx.reference_rows
@@ -899,7 +914,7 @@ def test_a_lost_request_is_drawn_again_and_counted(caplog):
 
 
 def test_a_later_batch_asks_once_for_what_an_earlier_one_learned():
-  ctx = _fitted_ctx()
+  ctx = _fitted_ctx(generator_config=_unguided())
   plan = plan_fit(ctx)
   pool = [frame.encode_row(row, plan.columns) for row in ctx.reference_rows]
   client = _HalfValid(pool)
@@ -1169,18 +1184,26 @@ def test_samples_of_what_was_refused_are_few_and_masked_unless_full(
       assert sample["level"] == logging.WARNING
 
 
-def test_an_adapter_whose_fit_the_cap_cut_says_so_and_what_would_finish(caplog):
-  engine, client, ctx = _broken_engine(
+def _cut_manifest(**fit):
+  plan = plan_fit(_ctx())
+  manifest = fake_manifest(plan)
+  return plan, manifest.model_copy(
+      update={"fit": manifest.fit.model_copy(update=fit)})
+
+
+def test_a_fit_the_cap_cut_says_so_and_what_would_finish(caplog):
+  plan, manifest = _cut_manifest(
       stopped_by="seconds",
       optimizer_steps=1292,
       planned_steps=3125,
       records=25000,
       seconds=3600.0)
   with caplog.at_level(logging.INFO, logger="sdfb.milestone"):
-    engine.setup(client, ctx)
+    assert log_fit_cut(plan.spec.table, manifest)
 
   cut = _logged(caplog, "nemo_fit_cut")
   assert len(cut) == 1 and cut[0]["level"] == logging.WARNING
+  assert cut[0]["adapter"] == plan.spec.adapter_name()
   assert int(cut[0]["fit_steps"]) == 1292
   assert int(cut[0]["planned_steps"]) == 3125
   assert float(cut[0]["steps_share"]) == pytest.approx(0.413)
@@ -1189,7 +1212,200 @@ def test_an_adapter_whose_fit_the_cap_cut_says_so_and_what_would_finish(caplog):
 
 
 def test_a_fit_that_ended_by_itself_says_nothing(caplog):
-  engine, client, ctx = _broken_engine()
+  plan, manifest = _cut_manifest()
+  with caplog.at_level(logging.INFO, logger="sdfb.milestone"):
+    assert not log_fit_cut(plan.spec.table, manifest)
+  assert not _logged(caplog, "nemo_fit_cut")
+
+
+def test_a_worker_process_does_not_say_a_cut_fit_again(caplog):
+  """The fit stage says it once a table and job; every process that read
+    the manifest said it too, 34 lines for five adapters (2026-12-17)."""
+  engine, client, ctx = _broken_engine(
+      stopped_by="seconds", optimizer_steps=10, planned_steps=20)
   with caplog.at_level(logging.INFO, logger="sdfb.milestone"):
     engine.setup(client, ctx)
   assert not _logged(caplog, "nemo_fit_cut")
+  ready = _logged(caplog, "nemo_ready")
+  assert [(line["fit_stopped_by"], line["guide"]) for line in ready
+         ] == [("seconds", "schema")]
+
+
+# ---------------------------------------------------------------------------
+# a completion that holds nothing, and one that ran into whitespace
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("text", ["", "\n", "  \n \n"])
+def test_a_completion_that_holds_nothing_is_one_no_record(text):
+  """One adapter answered 8,000 requests with nothing, and each counted as
+    nothing drawn and nothing refused (2026-12-16)."""
+  refused: list = []
+  records, reasons = parse.parse_completion(
+      text, _MODEL_COLUMNS, cut=False, refused=refused)
+  assert not records and dict(reasons) == {"no_record": 1}
+  assert [(item.reason, item.text) for item in refused] == [("no_record", text)]
+
+
+def _first_columns(until: str) -> str:
+  """A record's start, up to and with the value of ``until``."""
+  row = frame.encode_row(_rows(1)[0], plan_fit(_ctx()).columns)
+  text = json.dumps(row, separators=(",", ":"))
+  key = json.dumps(until) + ":"
+  end = text.index(",", text.index(key))
+  return text[:end]
+
+
+def test_a_cut_completion_that_was_writing_whitespace_is_a_whitespace_run():
+  """A server left at its defaults lets a guided record hold whitespace,
+    and the model wrote it until its tokens ran out on 22 % of one table's
+    sequences, 2,462 of 2,468 of them after one number column
+    (2026-12-17)."""
+  written = _first_columns("ratio")
+  refused: list = []
+  records, reasons = parse.parse_completion(
+      written + "   \n" * 40, _MODEL_COLUMNS, cut=True, refused=refused)
+
+  assert not records and dict(reasons) == {"whitespace_run": 1}
+  assert len(refused) == 1
+  item = refused[0]
+  assert item.column == "ratio" and item.error == "Expecting ',' delimiter"
+  # The sample starts where the record stops, not 100 characters into the
+  # whitespace.
+  assert item.at == len(written) and item.text[:item.at] == written
+
+
+def test_a_completion_cut_inside_a_value_is_still_truncated():
+  written = _first_columns("ratio")
+  for tail in ("", " ", "   \n"):
+    _, reasons = parse.parse_completion(
+        written + tail, _MODEL_COLUMNS, cut=True)
+    assert dict(reasons) == {"truncated": 1}, tail
+  # Whitespace alone until the tokens ran out is a run too.
+  _, reasons = parse.parse_completion(" \n" * 30, _MODEL_COLUMNS, cut=True)
+  assert dict(reasons) == {"whitespace_run": 1}
+  # Not cut: the same text is a record that does not parse.
+  _, reasons = parse.parse_completion(
+      written + "   \n" * 40, _MODEL_COLUMNS, cut=False)
+  assert dict(reasons) == {"invalid_json": 1}
+
+
+class _Silent(FakeModelClient):
+  """An adapter that ends every completion before writing anything."""
+
+  def __init__(self) -> None:
+    super().__init__(responses=[{}])
+    self.sequences = 0
+
+  def complete_text(self, prompt, *, seeds, **_):  # pylint: disable=arguments-differ
+    self.sequences += len(seeds)
+    return [Completion("", "stop") for _ in seeds]
+
+
+def test_an_adapter_that_writes_nothing_is_said_once_and_asked_no_more(caplog):
+  ctx = _fitted_ctx(prompt_debug="redacted")
+  client = _Silent()
+  engine = B5NemoSafeSynthesizerEngine()
+  with caplog.at_level(logging.INFO, logger="sdfb.milestone"):
+    engine.setup(client, ctx)
+    # Four draws a row: 240 empty completions, past the 200 that decide.
+    assert not list(engine.generate_batch(60, GenerationConfig(seed=1)))
+    asked = client.sequences
+    assert not list(engine.generate_batch(60, GenerationConfig(seed=2)))
+
+  assert asked == 240 and client.sequences == asked
+  # An empty completion is a record drawn and refused, by name.
+  sampled = _logged(caplog, "nemo_sampled")
+  assert sum(int(line["drawn"]) for line in sampled) == 240
+  assert all(int(line["valid"]) == 0 for line in sampled)
+  assert {key for line in sampled for key in json.loads(line["reasons"])
+         } == {"no_record"}
+  said = _logged(caplog, "nemo_adapter_poor")
+  assert len(said) == 1
+  poor = said[0]
+  assert poor["level"] == logging.ERROR and poor["sampling"] == "stopped"
+  assert int(poor["valid"]) == 0 and int(poor["drawn"]) == 240
+  samples = _logged(caplog, "nemo_refused_sample")
+  assert len(samples) == 3
+  assert {(s["reason"], int(s["length"])) for s in samples} == {("no_record", 0)
+                                                               }
+
+
+def test_a_server_that_does_not_answer_stops_nothing():
+  """A request that fails is no record drawn: the adapter is not judged
+    by a server that is away."""
+
+  class _Away(_Silent):
+
+    def complete_text(self, prompt, *, seeds, **_):  # pylint: disable=arguments-differ
+      self.sequences += len(seeds)
+      return [Completion("", FINISH_ERROR) for _ in seeds]
+
+  ctx = _fitted_ctx()
+  client = _Away()
+  engine = B5NemoSafeSynthesizerEngine()
+  engine.setup(client, ctx)
+  assert not list(engine.generate_batch(60, GenerationConfig(seed=1)))
+  asked = client.sequences
+  assert not list(engine.generate_batch(60, GenerationConfig(seed=2)))
+  assert client.sequences == 2 * asked
+
+
+# ---------------------------------------------------------------------------
+# what is wrong with a refused value
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("column,value,detail", [
+    ("updated_at", "2024-13-05T10:00:00+00:00", "month out of range"),
+    ("updated_at", "2024-02-30T10:00:00+00:00", "day out of range"),
+    ("updated_at", "2024-02-03T25:00:00+00:00", "hour out of range"),
+    ("updated_at", "2024-02-03T10:61:00+00:00", "minute out of range"),
+    ("updated_at", "2024-02-03T10:00:00", "no offset"),
+    ("updated_at", "2024-02-03", "no time of day"),
+    ("updated_at", "2024/02/03 10:00:00+00:00", "not written as a TIMESTAMP"),
+    ("ordered_on", "2024-02-03T10:00:00", "a time on a DATE"),
+    ("ordered_on", "2024-00-03", "month out of range"),
+    ("ordered_on", "2024-2-3", "not in the notation of its column"),
+    ("quantity", "seven", "text for a INT64 column"),
+    ("note", 7, "a number for a STRING column"),
+])
+def test_a_refused_value_says_what_is_wrong_with_it_and_not_the_value(
+    column, value, detail):
+  """84 refused dates and times of one launch were shown as a well-formed
+    shape and no reason: the fault was in digits the shape hides
+    (2026-12-17)."""
+  ctx = _ctx()
+  plan = plan_fit(ctx)
+  profiles = profile_table(ctx.table_schema, ctx.reference_rows)
+  checks = parse.column_checks(plan.columns, profiles)
+  record = {
+      **frame.encode_row(ctx.reference_rows[0], plan.columns), column: value
+  }
+  reason = parse.refusal(record, checks)
+  assert reason == f"type:{column}"
+  said = parse.refusal_detail(reason, record, checks)
+  assert said == detail
+  assert str(value) not in said
+
+
+def test_a_value_outside_the_range_or_the_landing_type_says_which_side():
+  ctx = _ctx()
+  plan = plan_fit(ctx)
+  profiles = profile_table(ctx.table_schema, ctx.reference_rows)
+  row = frame.encode_row(ctx.reference_rows[0], plan.columns)
+  checks = parse.column_checks(plan.columns, profiles)
+  for value, side in ((10**9, "above"), (-(10**9), "below")):
+    record = {**row, "quantity": value}
+    assert parse.refusal(record, checks) == "range:quantity"
+    assert parse.refusal_detail(
+        "range:quantity", record,
+        checks) == (f"{side} the reference sample's range")
+  landing = parse.column_checks(plan.columns, profiles, {"note": "DATE"})
+  record = {**row, "note": "1996-04-00"}
+  assert parse.refusal(record, landing) == "landing_type:note"
+  assert parse.refusal_detail("landing_type:note", record,
+                              landing) == "day out of range"
+  # A reason that says it all, or names no column, adds nothing.
+  assert parse.refusal_detail("domain:status", row, checks) == ""
+  assert parse.refusal_detail("record_model", row, checks) == ""

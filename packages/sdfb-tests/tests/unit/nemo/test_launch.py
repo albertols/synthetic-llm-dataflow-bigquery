@@ -16,6 +16,8 @@
 
 from __future__ import annotations
 
+import json
+import logging
 import os
 import sys
 
@@ -26,9 +28,12 @@ from sdfb_beam.nemo.trainer import PYTHON_ENV, SubprocessTrainer
 from sdfb_beam.pipeline import TableSpec, generation_context
 from sdfb_core.config.model import DEFAULT_CONFIG
 from sdfb_core.contracts import TableSchema
+from sdfb_core.config.model import NemoSettings
 from sdfb_core.engines.b5_nemo_safe_synthesizer import (
     BASE_FAMILIES,
     ENGINE_NAME,
+    GUIDE_SERVER_CONFIG,
+    GUIDE_SERVER_FLAG,
     base_family,
     plan_fit,
 )
@@ -187,6 +192,79 @@ def test_the_server_is_told_every_adapter_of_the_job(adapters_root):
   # The fake echoes each table's rows under its adapter's name.
   assert sorted(client.adapter_pools) == sorted(names)
   assert len(client.adapter_pools[names[0]]) == 240
+
+
+class _Served:
+  """A client that starts a model server: what a launch can tell it."""
+
+  def __init__(self, **flags) -> None:
+    self.server_flags = dict(flags)
+
+
+def _fitted_spec(adapters_root, client) -> TableSpec:
+  rows = orders_rows()
+  config, fit = launch.plan_table(
+      orders_config(model_client=client),
+      rows, [],
+      root=adapters_root,
+      client_type="fake")
+  return TableSpec(
+      config=config,
+      reference_rows=rows,
+      landing_sink=None,
+      dlq_sink=None,
+      adapter_fit=fit)
+
+
+def test_a_guided_launch_starts_its_server_for_compact_records(
+    adapters_root, caplog):
+  """vLLM reads the guide's backend and its whitespace rule when the server
+    starts, and ignores them on a request: left at its defaults the model
+    wrote whitespace until its tokens ran out on 22 % of one table's
+    sequences (2026-12-17)."""
+  client = _Served(**{"language-model-only": True})
+  with caplog.at_level(logging.INFO, logger="sdfb.milestone"):
+    launch.serve_adapters(client, [_fitted_spec(adapters_root, client)],
+                          DEFAULT_CONFIG)
+
+  assert DEFAULT_CONFIG.nemo.record_guide == "schema"
+  assert client.server_flags == {
+      "language-model-only": True,
+      GUIDE_SERVER_FLAG: GUIDE_SERVER_CONFIG,
+  }
+  assert json.loads(GUIDE_SERVER_CONFIG) == {
+      "backend": "guidance",
+      "disable_any_whitespace": True
+  }
+  # One argument on a command line: no space in it.
+  assert " " not in GUIDE_SERVER_CONFIG
+  assert "name=nemo_guide_server" in caplog.text
+  assert f"source={ENGINE_NAME}" in caplog.text
+
+
+def test_a_launch_that_names_the_guides_backend_keeps_its_own(
+    adapters_root, caplog):
+  own = '{"backend":"xgrammar"}'
+  client = _Served(**{GUIDE_SERVER_FLAG: own})
+  with caplog.at_level(logging.INFO, logger="sdfb.milestone"):
+    launch.serve_adapters(client, [_fitted_spec(adapters_root, client)],
+                          DEFAULT_CONFIG)
+  assert client.server_flags == {GUIDE_SERVER_FLAG: own}
+  assert "source=serving.vllm_server_args" in caplog.text
+
+
+def test_an_unguided_launch_and_a_client_with_no_server_get_no_flag(
+    adapters_root):
+  unguided = DEFAULT_CONFIG.model_copy(
+      update={"nemo": NemoSettings(record_guide="off")})
+  client = _Served()
+  launch.serve_adapters(client, [_fitted_spec(adapters_root, client)], unguided)
+  assert not client.server_flags
+
+  fake = orders_config().model_client
+  launch.serve_adapters(fake, [_fitted_spec(adapters_root, fake)],
+                        DEFAULT_CONFIG)
+  assert not hasattr(fake, "server_flags")
 
 
 def test_a_job_without_adapters_leaves_the_client_alone(adapters_root):

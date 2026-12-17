@@ -293,7 +293,7 @@ The question the plan put first was whether NeMo's recipe writes valid rows on a
 
 ## 11. What this does not say
 
-- **Anything about a GPU.** Steps a minute, memory, the valid share an hour of fit reaches on an L4 or an A100: none is measured. The image has not been built, and the image's vLLM has not met a NeMo adapter (its source says it reads one: ADR 0054, Acceptance).
+- **Anything about a GPU, from this machine.** Steps a minute, memory, the valid share an hour of fit reaches on an L4 or an A100: none is measured here. Since this campaign an operator has run the engine on Dataflow with L4 workers (ADR 0054, Acceptance); §13 holds the one reading of those launches this document draws.
 - **What a wide table's rows are after a real fit.** Fifteen minutes on Metal is a dozen optimizer steps on a wide table: enough to land rows with the guide, not enough for rows that resemble the source (§5). The fit NeMo's recipe gives on its own hardware has not been run.
 - **Free text after a long fit.** §6 compares the two settings of `nemo.text_columns` on a fifteen-minute fit, where nothing is copied; a model fitted for hours has seen each value many times.
 - **Seed spread for b5.** One run a table so far.
@@ -309,7 +309,15 @@ The question the plan put first was whether NeMo's recipe writes valid rows on a
 | a fit that stands still is ended and says where | `nemo_fit_failed silent=True where=…`, then a second attempt | ten minutes without a line from the fit |
 | the model's rows are accepted | `valid / drawn` of `nemo_sampled` | above nine in ten on a table of up to 19 columns after fifteen minutes of fit on this machine |
 
-## 13. Figure provenance
+## 13. On Dataflow: the guide on the same adapters
+
+![b5-nemo-guide](assets/b5-nemo-guide.png)
+
+*Held to the record's schema, an adapter that wrote nothing landed its table.* Two launches of one five-table relational model on L4 workers, in an operator's project, on the same five stored adapters and the same code: `nemo.record_guide: off` on 2026-12-16 and `schema` on 2026-12-17. Unguided, one adapter (fitted again that day, its fit cut by the cap at 57 % of its steps) answered 8,000 requests with nothing that was a record, its table landed no row and its child had no parent key; another accepted one record in nineteen. Guided, every table landed the rows its keys were drawn for: 20,595 rows in 43 minutes against 10,690 in 2 h 56 min, of which 2 h 02 min was the two fits the second launch did not need.
+
+This is §5's reading at another scale: the guide turns a refused record into a landed one, on an adapter a longer fit would not have needed it for. It is why `schema` became the default ([ADR 0054](../adr/0054-b5-nemo-safe-synthesizer.md) D15). The last bar is what the guide still lost there, and D15's other half: 22 % of that table's sequences ran out of tokens in whitespace after one number column, because a server at its defaults lets a guided record hold whitespace. What a row is worth is still the evaluator's to say: on these tables fidelity read 0.902 and diversity 0.783, ahead of `b1_rag` on every table, and privacy 0.916, behind it on every table.
+
+## 14. Figure provenance
 
 | Figure | File | Content | Source |
 |---|---|---|---|
@@ -318,5 +326,6 @@ The question the plan put first was whether NeMo's recipe writes valid rows on a
 | fit-length | `assets/b5-nemo-fit-length.png` | one table at four values of `nemo.fit_seconds_cap`: the accepted share of the lines the model wrote | sums of `nemo_sampled` over each launch; `nemo_ready` for the fit |
 | fixes | `assets/b5-nemo-fixes.png` | three tables before and after a fix to how a completion is read or guided; the NULL pattern of a fourth before and after a fix to which columns the model writes; the rows landed of a fifth before and after a fix to how a timestamp is read | `nemo_sampled` sums of the launches named in `FIXES`; `row.null_pattern_tvd` of the two `people` launches; rows sampled and landed in the first seed of the two payments sweeps at 60 cards |
 | launch | `assets/b5-nemo-launch.png` | a launch's seconds: fit, rows, the rest | `nemo_ready`, `batch_done` and the launch's first and last log lines |
+| guide | `assets/b5-nemo-guide.png` | five tables of one relational model on Dataflow: the accepted share of the records drawn, guide off and on, same adapters | sums of `nemo_sampled` per table, as two de-identified run reports of an operator's launches give them (`GUIDE_ON_DATAFLOW`); not runs of this machine |
 
 The probe of §5 is a scratch script, not in the repository: it prints counts and no text of a completion. The key counts of §3 are computed from the landed rows of each run's fixture (`runs/local_loop/<RUN>/fixture/`), not read from a log. Palette: the engines-compared figures' hue per engine, plus one for b5, checked on each regeneration (OKLab separation between neighbours); every mark carries its value, and stacked parts have a legend. External sources are cited in [ADR 0054](../adr/0054-b5-nemo-safe-synthesizer.md).

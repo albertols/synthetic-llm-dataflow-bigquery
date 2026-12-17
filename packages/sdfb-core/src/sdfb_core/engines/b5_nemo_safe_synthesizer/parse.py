@@ -33,6 +33,11 @@ record.
     invalid_json           does not parse
     truncated              is the cut end of a completion that ran out of
                            tokens
+    whitespace_run         is the cut end of a completion that wrote spaces
+                           and line breaks until its tokens ran out (a
+                           server's guide that lets a record hold them)
+    no_record              (a whole completion) is empty: the model ended
+                           it before writing anything
     not_object             parses to something that is not an object
     duplicate_column       names a column twice
     unknown_column         names a column the model does not write
@@ -57,6 +62,7 @@ import datetime as dt
 import decimal
 import json
 import math
+import re
 from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
@@ -74,6 +80,12 @@ from sdfb_core.validation.landing_type import landing_type_error
 
 INVALID_JSON = "invalid_json"
 TRUNCATED = "truncated"
+WHITESPACE_RUN = "whitespace_run"
+NO_RECORD = "no_record"
+# A cut completion that ends in at least this much whitespace was writing
+# whitespace when its tokens ran out: a record cut inside a value ends in
+# the value.
+_RUN_CHARACTERS = 16
 NOT_OBJECT = "not_object"
 DUPLICATE_COLUMN = "duplicate_column"
 UNKNOWN_COLUMN = "unknown_column"
@@ -101,9 +113,11 @@ class Refused:
     ``error`` is the JSON reader's own message when the stretch does not
     parse (`Expecting ',' delimiter`), and ``column`` the last of the
     model's columns the stretch had named before that point: the one whose
-    value was being written. Neither holds a value. ``text`` is the stretch
-    itself and ``at`` the offset in it; the engine shows them only when the
-    launch asks for samples (`prompt_debug`).
+    value was being written. ``detail`` is what is wrong with a value that
+    parsed and was refused (`month out of range`, `refusal_detail`). None of
+    them holds a value. ``text`` is the stretch itself and ``at`` the offset
+    in it; the engine shows them only when the launch asks for samples
+    (`prompt_debug`).
     """
 
   reason: str
@@ -111,6 +125,7 @@ class Refused:
   column: str = ""
   text: str = ""
   at: int = 0
+  detail: str = ""
 
 
 _DECODER = json.JSONDecoder(object_pairs_hook=_unique_pairs)
@@ -130,16 +145,20 @@ def parse_completion(
 
     ``cut`` says the completion ended on its token budget: what it was
     writing last is then the start of a record, and is counted as
-    ``truncated``. ``refused``, when given, receives one `Refused` per
+    ``truncated``, or as ``whitespace_run`` when what it wrote last was
+    whitespace. A completion that holds nothing at all is one
+    ``no_record``. ``refused``, when given, receives one `Refused` per
     stretch that did not become a record.
     """
   wanted = set(columns)
   records: list[dict[str, object]] = []
   reasons: Counter[str] = Counter()
+  held = False
   for parsed, why, at_end, where in _values(text):
+    held = True
     cut_here = cut and at_end
     if why == INVALID_JSON:
-      reason = TRUNCATED if cut_here else INVALID_JSON
+      reason = _cut_reason(text) if cut_here else INVALID_JSON
     elif why is not None:
       reason = why
     elif not isinstance(parsed, dict):
@@ -154,7 +173,21 @@ def parse_completion(
     reasons[reason] += 1
     if refused is not None:
       refused.append(_refused(reason, text, where, columns))
+  if not held:
+    # Nothing to read: the model ended the completion at once, or wrote
+    # whitespace alone until its tokens ran out.
+    reason = WHITESPACE_RUN if cut and text else NO_RECORD
+    reasons[reason] += 1
+    if refused is not None:
+      refused.append(Refused(reason=reason, text=text))
   return records, reasons
+
+
+def _cut_reason(text: str) -> str:
+  """Why the cut end of ``text`` is no record: it was writing whitespace,
+    or a value."""
+  run = len(text) - len(text.rstrip())
+  return WHITESPACE_RUN if run >= _RUN_CHARACTERS else TRUNCATED
 
 
 def _refused(reason: str, text: str, where: tuple[int, int, str, int],
@@ -162,6 +195,10 @@ def _refused(reason: str, text: str, where: tuple[int, int, str, int],
   start, end, error, position = where
   stretch = text[start:end]
   at = max(0, min(position - start, len(stretch)))
+  if reason == WHITESPACE_RUN:
+    # Where the whitespace starts: what stands before it is what the model
+    # had written when it stopped writing the record.
+    at = len(stretch.rstrip())
   return Refused(
       reason=reason,
       error=error,
@@ -477,6 +514,118 @@ def _refused_as(check: ColumnCheck, value: object) -> str | None:
   return None
 
 
+_JSON_KIND = {
+    bool: "true or false",
+    int: "a number",
+    float: "a number",
+    str: "text",
+    dict: "an object",
+    list: "a list",
+}
+# A date, and a time and an offset where there is one, however many digits
+# each part was written with: what `_calendar_fault` reads the parts of.
+_CALENDAR = re.compile(
+    r"(?P<y>\d+)-(?P<mo>\d+)-(?P<d>\d+)"
+    r"(?:[Tt ](?P<h>\d+):(?P<mi>\d+)(?::(?P<s>\d+)(?:\.\d+)?)?)?"
+    r"\s*(?P<z>[Zz]|[+-]\d{1,2}(?::?\d{2})?)?")
+_CALENDAR_TYPES = frozenset({"DATE", "DATETIME", "TIMESTAMP"})
+
+
+def refusal_detail(reason: str, record: Mapping[str, object],
+                   checks: Sequence[ColumnCheck]) -> str:
+  """What is wrong with the value ``reason`` names (`type:<column>`), as a
+    kind of fault and never the value: `month out of range`, `no offset`,
+    `text for an INT64 column`, `above the reference sample's range`.
+
+    A refused timestamp's shape (`9999-99-99a99:99:99+99:99`) is a
+    well-formed one whenever the fault is in its digits, so the shape alone
+    did not say why 84 values of one launch were refused (2026-12-17).
+    Empty for a reason that names no column, or that says it all
+    (`null:`, `domain:`).
+    """
+  kind, _, name = reason.partition(":")
+  check = next((c for c in checks if c.column.name == name), None)
+  value = record.get(name) if check is not None else None
+  if check is None or value is None:
+    return ""
+  column = check.column
+  if kind == "type" and not _of_kind(column.wire, value):
+    written = _JSON_KIND.get(type(value), "a value")
+    return f"{written} for a {column.bq_type} column"
+  if kind == "type":
+    return _calendar_fault(column.bq_type, str(value))
+  if kind == "landing_type" and check.landing_type is not None:
+    fault = landing_type_error(check.landing_type, str(value)) or ""
+    # The check's own words, without the part that can quote a digit.
+    return _calendar_fault(check.landing_type,
+                           str(value)) or fault.split(" (")[0]
+  if kind == "range":
+    return _range_fault(value, check.minimum)
+  return ""
+
+
+def _range_fault(value: object, minimum: float | None) -> str:
+  try:
+    below = minimum is not None and float(str(value)) < minimum
+  except ValueError:
+    return "not a number"
+  side = "below" if below else "above"
+  return f"{side} the reference sample's range"
+
+
+def _calendar_fault(bq_type: str, text: str) -> str:
+  """Which part of a date or time ``text`` gets wrong for a ``bq_type``
+    column; empty for a type that is none of the three."""
+  if bq_type not in _CALENDAR_TYPES:
+    return ""
+  match = _CALENDAR.fullmatch(text.strip())
+  if match is None:
+    return f"not written as a {bq_type}"
+  faults = (*_date_faults(match), *_time_faults(match),
+            *_notation_faults(bq_type, match))
+  return next(iter(faults), "not in the notation of its column")
+
+
+def _date_faults(match: re.Match[str]) -> Iterator[str]:
+  year, month, day = int(match["y"]), int(match["mo"]), int(match["d"])
+  if not 1 <= year <= dt.MAXYEAR:
+    yield "year out of range"
+  elif not 1 <= month <= 12:  # noqa: PLR2004 — the months of a year
+    yield "month out of range"
+  else:
+    try:
+      dt.date(year, month, day)
+    except ValueError:
+      yield "day out of range"
+
+
+def _time_faults(match: re.Match[str]) -> Iterator[str]:
+  if match["h"] is None:
+    return
+  limits = (("hour", match["h"], 23), ("minute", match["mi"], 59),
+            ("second", match["s"] or "0", 59))
+  for part, written, most in limits:
+    if int(written) > most:
+      yield f"{part} out of range"
+  zone = match["z"]
+  if zone and zone not in "Zz":
+    digits = zone[1:].replace(":", "")
+    if int(digits[:2]) > 23 or int(digits[2:] or 0) > 59:  # noqa: PLR2004
+      yield "offset out of range"
+
+
+def _notation_faults(bq_type: str, match: re.Match[str]) -> Iterator[str]:
+  timed, zone = match["h"] is not None, match["z"] is not None
+  if bq_type == "DATE" and (timed or zone):
+    yield "a time on a DATE"
+  if bq_type == "DATETIME" and zone:
+    yield "an offset on a DATETIME"
+  if bq_type == "TIMESTAMP" and not timed:
+    yield "no time of day"
+  elif bq_type == "TIMESTAMP" and not zone:
+    yield "no offset"
+
+
 def _of_kind(wire: str, value: object) -> bool:
   if wire == WIRE_BOOL:
     return isinstance(value, bool)
@@ -507,14 +656,17 @@ __all__ = [
     "INVALID_JSON",
     "MISSING_COLUMN",
     "NOT_OBJECT",
+    "NO_RECORD",
     "TRUNCATED",
     "UNKNOWN_COLUMN",
+    "WHITESPACE_RUN",
     "ColumnCheck",
     "Refused",
     "column_checks",
     "parse_completion",
     "record_schema",
     "refusal",
+    "refusal_detail",
     "utc_instants",
     "whole_numbers",
 ]

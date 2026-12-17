@@ -984,9 +984,12 @@ class VLLMModelClient:
 
         ``json_schema`` holds each continuation to one JSON value of that
         schema (vLLM's `structured_outputs`, which the completions endpoint
-        takes as it takes the chat one's `response_format`), written
-        without optional whitespace: the compact form the adapter was
-        taught.
+        takes as it takes the chat one's `response_format`). Whether that
+        value may hold spaces and line breaks is not this request's to say:
+        vLLM reads `disable_any_whitespace` from the server's own
+        `--structured-outputs-config` and ignores the same field on a
+        request, so the launch that wants compact records starts the server
+        for them (`sdfb_beam.nemo.launch.serve_compact_records`).
         """
     if self._client is None:
       self.setup()
@@ -998,10 +1001,7 @@ class VLLMModelClient:
     errors: list[Exception] = []
     extra: dict[str, object] = {"repetition_penalty": repetition_penalty}
     if json_schema is not None:
-      extra["structured_outputs"] = {
-          "json": dict(json_schema),
-          "disable_any_whitespace": True,
-      }
+      extra["structured_outputs"] = {"json": dict(json_schema)}
 
     def one(seed: int) -> Completion:
       try:
@@ -1498,7 +1498,9 @@ class VLLMModelClient:
     from importlib import metadata
 
     fields: dict[str, Any] = {}
-    for package in ("vllm", "torch", "transformers"):
+    # xgrammar and llguidance write a server's guided completions: which
+    # one, and at which release, decides what a guide lets a model write.
+    for package in ("vllm", "torch", "transformers", "xgrammar", "llguidance"):
       try:
         fields[package] = metadata.version(package)
       except metadata.PackageNotFoundError:
@@ -1517,6 +1519,10 @@ class VLLMModelClient:
       pass  # no torch, no card: the versions alone
     if not fields:
       return
+    # The guide's backend and whitespace rule as the server is started with
+    # them: its own defaults unless a flag says otherwise.
+    fields["structured_outputs"] = self._server_kwargs().get(
+        "structured-outputs-config", "default")
     log_milestone("vllm_worker_stack", **fields)
     checked = compatibility_registry().stack.vllm.checked
     release = ".".join(str(fields.get("vllm", "")).split(".")[:2])

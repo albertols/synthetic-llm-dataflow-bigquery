@@ -62,6 +62,7 @@ import apache_beam as beam
 from sdfb_core.engines.b5_nemo_safe_synthesizer import (
     AdapterManifest,
     FitPlan,
+    log_fit_cut,
 )
 from sdfb_core.observability import log_milestone, milestone_scope
 
@@ -208,7 +209,18 @@ class FitAdapterDoFn(beam.DoFn):
         reason=manifest.fit.reason,
         location=self.store.location(plan.spec.store_path()),
     )
+    log_fit_cut(plan.spec.table, manifest)
     return STATUS_CACHED if manifest.fitted else STATUS_FAILED
+
+  def _say_if_cut(self, plan: FitPlan) -> None:
+    """`nemo_fit_cut` for the fit this stage just published, read back
+        from the store as every worker will read it."""
+    try:
+      text = self.store.read_manifest(plan.spec.store_path())
+      if text:
+        log_fit_cut(plan.spec.table, AdapterManifest.model_validate_json(text))
+    except Exception:  # pylint: disable=broad-exception-caught
+      pass  # a note about the fit, never a reason to lose it
 
   @staticmethod
   def _acquire(lock: _PortMutex, table: str) -> None:
@@ -244,6 +256,7 @@ class FitAdapterDoFn(beam.DoFn):
               seconds=round(time.monotonic() - started, 1),
               location=self.store.location(plan.spec.store_path()),
           )
+          self._say_if_cut(plan)
           return status
       except Exception as error:  # pylint: disable=broad-exception-caught
         # One table's fit must not take the job with it (ADR 0054 D8):

@@ -42,6 +42,9 @@ from typing import Any
 from sdfb_core.config.model import GeneratorConfig
 from sdfb_core.engines.b5_nemo_safe_synthesizer import (
     ENGINE_NAME,
+    GUIDE_SERVER_CONFIG,
+    GUIDE_SERVER_FLAG,
+    RECORD_GUIDE_SCHEMA,
     base_family,
     encode_row,
     plan_fit,
@@ -249,6 +252,8 @@ def serve_adapters(model_client: Any, specs: Sequence[TableSpec],
   fitted = [spec for spec in specs if spec.adapter_fit is not None]
   if not fitted:
     return
+  if config.nemo.record_guide == RECORD_GUIDE_SCHEMA:
+    serve_compact_records(model_client)
   fits = [spec.adapter_fit for spec in fitted]
   names = [fit.plan.spec.adapter_name() for fit in fits]
   model_client.adapters = ServedAdapters(
@@ -273,6 +278,33 @@ def serve_adapters(model_client: Any, specs: Sequence[TableSpec],
   )
 
 
+def serve_compact_records(model_client: Any) -> None:
+  """Start the job's model server so that a guided record is written as
+    the adapter was taught: compact, with numbers of any length (ADR 0054
+    D15, `GUIDE_SERVER_CONFIG`).
+
+    The server reads this when it starts, never from a request, so it goes
+    on the command line with the flags of `serving.vllm_server_args`, and
+    shares their fate: a server that will not start with them is started
+    once more without (`vllm_server_args_dropped`), and the records then
+    say so themselves (`whitespace_run` on `nemo_sampled`). A launch that
+    sets the flag itself keeps its own value. A client with no server (the
+    fake one) is left alone.
+    """
+  flags = getattr(model_client, "server_flags", None)
+  if flags is None:
+    return
+  own = GUIDE_SERVER_FLAG in flags
+  if not own:
+    flags[GUIDE_SERVER_FLAG] = GUIDE_SERVER_CONFIG
+  log_milestone(
+      "nemo_guide_server",
+      flag=GUIDE_SERVER_FLAG,
+      value=flags[GUIDE_SERVER_FLAG],
+      source="serving.vllm_server_args" if own else ENGINE_NAME,
+  )
+
+
 __all__ = [
     "CLIENTS",
     "adapters_root",
@@ -280,6 +312,7 @@ __all__ = [
     "is_nemo",
     "plan_table",
     "serve_adapters",
+    "serve_compact_records",
     "without_layers",
     "worker_image",
 ]

@@ -547,8 +547,10 @@ ends DONE.* Under `launch.tables: all` a table whose driver-side preflight
 fails is skipped with the rest of its connected component inside the batch,
 and the other tables launch; a tripped BLOCKER gate records its verdict
 instead of failing the job. Every table's verdict lives in `validation_runs`:
-`PASSED`, `FAILED_BLOCKER` or `FAILED_PREFLIGHT`, with the reason in
-`status_reason`. The generation DAG's `fail_if_a_table_failed` reads those
+`PASSED`, `FAILED_BLOCKER`, `FAILED_NO_ROWS` (it was to land rows and landed
+none, or its parent did:
+[ADR 0039](adr/0039-row-projection-before-the-graph.md), *Revision*) or
+`FAILED_PREFLIGHT`, with the reason in `status_reason`. The generation DAG's `fail_if_a_table_failed` reads those
 rows once every batch has ended and fails the run naming each table that did
 not pass or has no row; the evaluation still covers every batch that reached
 DONE. An explicit launch keeps failing its job

@@ -323,8 +323,35 @@ def test_a_vllm_release_the_rules_were_not_checked_on_is_said(
   client = VLLMModelClient(model_uri=_URI)
   with caplog.at_level(logging.INFO, logger="sdfb.milestone"):
     client._log_stack()
-  assert f"SDFB_MILESTONE name=vllm_worker_stack vllm={version}" in caplog.text
+  line = next(
+      r.message for r in caplog.records if "vllm_worker_stack" in r.message)
+  assert f"vllm={version}" in line and "structured_outputs=default" in line
   assert ("vllm_version_unverified" in caplog.text) == unverified
+
+
+def test_the_guides_libraries_and_setting_are_logged_with_the_versions(
+    monkeypatch, caplog):
+  """A guided completion is written by one of two libraries, as the
+    server's own setting says: a run report could name neither
+    (2026-12-17)."""
+  installed = {"vllm": "0.30.0", "xgrammar": "0.1.25", "llguidance": "0.7.30"}
+
+  def version(package: str) -> str:
+    if package in installed:
+      return installed[package]
+    raise metadata.PackageNotFoundError(package)
+
+  monkeypatch.setattr(metadata, "version", version)
+  monkeypatch.setitem(sys.modules, "torch", None)
+  setting = '{"backend":"guidance","disable_any_whitespace":true}'
+  client = VLLMModelClient(
+      model_uri=_URI, server_flags={"structured-outputs-config": setting})
+  with caplog.at_level(logging.INFO, logger="sdfb.milestone"):
+    client._log_stack()
+  line = next(
+      r.message for r in caplog.records if "vllm_worker_stack" in r.message)
+  assert "xgrammar=0.1.25" in line and "llguidance=0.7.30" in line
+  assert "structured_outputs=" in line and "guidance" in line
 
 
 def test_the_card_and_its_driver_are_logged_with_the_versions(

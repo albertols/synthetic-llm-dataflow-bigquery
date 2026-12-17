@@ -358,12 +358,28 @@ No model server may be running when a fit starts (`scripts/local/stack.sh`
 shows one): a fit needs the machine's memory to itself, and the launch stops
 with that message.
 
-A wide table does not land on this machine inside a fifteen-minute fit: its
-adapter writes records with categories its columns do not have, and every
-one is refused. `record_guide: schema` in the `nemo` section of the launch's
-config has the server hold each completion to one record of the table's
-schema; the launch finds the adapter it already fitted and trains nothing
-([ADR 0054](adr/0054-b5-nemo-safe-synthesizer.md) D13).
+The server holds each completion to one record of the table's schema
+(`nemo.record_guide: schema`, the default since 2026-12-17), and a guided
+launch starts its server for compact records (`nemo_guide_server`;
+[ADR 0054](adr/0054-b5-nemo-safe-synthesizer.md) D13, D15). Without it
+(`record_guide: 'off'`) a wide table does not land on this machine inside a
+fifteen-minute fit: its adapter writes records with categories its columns
+do not have, and every one is refused. Changing the setting fits nothing:
+the launch finds the adapter it already stored.
+
+What a guide lets a model write is the server's grammar library's business,
+and it differs by library and by vLLM release. One command asks the two
+libraries directly, with no model and no server, in the local server's own
+Python:
+
+```bash
+uv run python scripts/local/guide_probe.py     # compact, spaced, ten decimals, a whitespace run: accepted or refused
+```
+
+Read it before changing the setting a guided launch starts its server with,
+and after a new vLLM release. A server left running in a terminal
+(`stack.sh llm`) was started without that setting, and a launch that finds
+it uses it as it is.
 
 ### Putting the model in the loop
 

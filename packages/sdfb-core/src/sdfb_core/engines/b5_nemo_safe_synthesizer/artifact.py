@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -50,6 +51,7 @@ from sdfb_core.engines.b5_nemo_safe_synthesizer.frame import (
     plan_model_columns,
 )
 from sdfb_core.engines.base import GenerationContext
+from sdfb_core.observability import log_milestone
 
 # The file a fit leaves beside its adapter, and the one a failed fit leaves
 # alone.
@@ -60,6 +62,8 @@ RUNTIME = "sdfb-nemo/1"
 
 FITTED: Final = "fitted"
 FAILED: Final = "failed"
+# `FitReport.stopped_by` of a fit its time cap cut.
+STOPPED_BY_SECONDS: Final = "seconds"
 
 _KEY_HEX = 16
 _NAME_KEY_HEX = 8
@@ -205,6 +209,52 @@ class AdapterManifest(BaseModel):
     return self.fit.status == FITTED
 
 
+def log_fit_cut(table: str, manifest: AdapterManifest) -> bool:
+  """`nemo_fit_cut` when the time cap ended this adapter's fit: how far it
+    got, and what would let it finish. True when it was said.
+
+    Of five adapters of one launch, the one whose fit ended by itself wrote
+    93 % valid records and the four that were cut 5 to 21 % (2026-12-15).
+    The fit stage says it, once a table and job, for a fit it ran and for
+    one it found in the store. The engine used to, in every worker process
+    that read the manifest: 34 lines for five adapters (2026-12-17).
+    """
+  fit = manifest.fit
+  if not manifest.fitted or fit.stopped_by != STOPPED_BY_SECONDS:
+    return False
+  planned, done = fit.planned_steps, fit.optimizer_steps
+  fields: dict[str, object] = {}
+  if planned > done > 0:
+    fields = {
+        "planned_steps":
+            planned,
+        "steps_share":
+            round(done / planned, 3),
+        # What `nemo.fit_records` would have ended inside the cap, with a
+        # tenth to spare.
+        "fit_records_in_cap":
+            max(100,
+                int(fit.records * done / planned * 0.9) // 100 * 100),
+    }
+  log_milestone(
+      "nemo_fit_cut",
+      level=logging.WARNING,
+      table=table,
+      key=manifest.key,
+      adapter=adapter_name_of(table, manifest.key),
+      fit_steps=done,
+      fit_seconds=round(fit.seconds, 1),
+      fit_records=fit.records,
+      **fields,
+      note="nemo.fit_seconds_cap ended this adapter's fit before it had "
+      "seen its records, with the learning rate still high. Give the fit "
+      "the time (nemo.fit_seconds_cap) or fewer records (nemo.fit_records) "
+      "so it ends by itself; either one is a new adapter, fitted on the "
+      "next launch",
+  )
+  return True
+
+
 class ManifestSource(Protocol):
   """Where the engine reads a manifest from: the adapter store, as far as
     sdfb-core knows it (`GenerationContext.adapter_store`)."""
@@ -281,6 +331,7 @@ __all__ = [
     "FITTED",
     "MANIFEST_NAME",
     "RUNTIME",
+    "STOPPED_BY_SECONDS",
     "AdapterManifest",
     "FitColumn",
     "FitPlan",
@@ -290,6 +341,7 @@ __all__ = [
     "adapter_name_of",
     "base_family",
     "failed_manifest",
+    "log_fit_cut",
     "plan_fit",
     "store_path_of",
 ]

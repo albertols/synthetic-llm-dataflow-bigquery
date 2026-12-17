@@ -29,6 +29,7 @@ from pathlib import Path
 from unittest import mock
 
 import pytest
+from sdfb_beam.handlers import vllm_client as vllm_client_mod
 from sdfb_beam.handlers import vllm_local_client as local
 from sdfb_beam.handlers.vllm_client import VLLMModelClient
 from sdfb_beam.handlers.vllm_local_client import VLLMLocalModelClient
@@ -127,6 +128,30 @@ def test_the_server_is_started_with_the_fitted_adapters(adapters, caplog):
   ]
   assert "name=vllm_adapters" in caplog.text
   assert "count=2" in caplog.text and "declared=4" in caplog.text
+
+
+def test_the_guides_setting_is_one_flag_of_the_server_and_can_be_dropped(
+    adapters):
+  """It rides with the flags of `serving.vllm_server_args`: a server that
+    will not start with them is started once more without."""
+  setting = '{"backend":"guidance","disable_any_whitespace":true}'
+  client = VLLMModelClient(
+      model_uri="/local/model",
+      server_flags={"structured-outputs-config": setting})
+  client._served_model_name = "/local/model"
+  client.adapters = adapters
+  client._localize_adapters()
+  with mock.patch.object(
+      client, "_dynamic_gpu_memory_utilization", return_value=None):
+    cmd = client._server_command()
+    assert cmd[cmd.index("--structured-outputs-config") + 1] == setting
+    # Refused at start: the next command goes without it.
+    reason = "error: unrecognized arguments: --structured-outputs-config"
+    assert client._drop_server_flags(2, 1.0, reason)
+    try:
+      assert "--structured-outputs-config" not in client._server_command()
+    finally:
+      vllm_client_mod._DROPPED_SERVER_FLAGS.pop(client.base_url, None)
 
 
 def test_the_local_server_takes_the_same_flags(adapters, tmp_path, monkeypatch):
@@ -270,12 +295,13 @@ def test_a_schema_travels_as_the_servers_structured_output():
   (request,) = [
       call.kwargs for call in openai.completions.create.call_args_list
   ]
-  # Held to the schema, and written compact, as the adapter was taught.
+  # Held to the schema. Whether the value may hold whitespace is the
+  # server's own setting: vLLM ignores `disable_any_whitespace` on a
+  # request, so none is sent to suggest otherwise.
   assert request["extra_body"] == {
       "repetition_penalty": 1.0,
       "structured_outputs": {
-          "json": schema,
-          "disable_any_whitespace": True
+          "json": schema
       },
   }
   # Still the completions endpoint: the prompt as written.

@@ -610,12 +610,12 @@ nemo:
   # record of the table's own shape (schema), every column once and a
   # category of the reference sample where a column has few, or lets the
   # model write as it was taught (off). [ADR 0054]
-  # ↑ schema: every completion is a record with known categories, so a wide
-  # table or a fit cut short still lands its rows; one record a request, and
-  # a category is the sample's whatever the model would have written. · ↓
-  # off: completions as NeMo samples them, several records each; right for an
-  # adapter fitted long enough to write the table by itself.
-  record_guide: 'off'
+  # ↑ schema (default): every completion is a record with known categories,
+  # so a wide table or a fit cut short still lands its rows; one record a
+  # request, and a category is the sample's whatever the model would have
+  # written. · ↓ off: completions as NeMo samples them, several records each;
+  # for an adapter fitted long enough to write the table by itself.
+  record_guide: schema
 
 # =========================================================================
 # GUARDRAILS — the gate and the landing write mode

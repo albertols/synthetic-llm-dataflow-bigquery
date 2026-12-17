@@ -34,11 +34,15 @@ from sdfb_core.engines.b5_nemo_safe_synthesizer.artifact import (
     adapter_name_of,
     base_family,
     failed_manifest,
+    log_fit_cut,
     plan_fit,
     store_path_of,
 )
 from sdfb_core.engines.b5_nemo_safe_synthesizer.engine import (
     ENGINE_NAME,
+    GUIDE_SERVER_CONFIG,
+    GUIDE_SERVER_FLAG,
+    RECORD_GUIDE_SCHEMA,
     AdapterUnavailableError,
     B5NemoSafeSynthesizerEngine,
 )
@@ -53,7 +57,10 @@ register_engine(ENGINE_NAME, B5NemoSafeSynthesizerEngine)
 __all__ = [
     "BASE_FAMILIES",
     "ENGINE_NAME",
+    "GUIDE_SERVER_CONFIG",
+    "GUIDE_SERVER_FLAG",
     "MANIFEST_NAME",
+    "RECORD_GUIDE_SCHEMA",
     "AdapterManifest",
     "AdapterUnavailableError",
     "B5NemoSafeSynthesizerEngine",
@@ -66,6 +73,7 @@ __all__ = [
     "encode_row",
     "encode_rows",
     "failed_manifest",
+    "log_fit_cut",
     "plan_fit",
     "store_path_of",
 ]

@@ -4433,6 +4433,11 @@ def _prepare_table_spec(
       # A whole-model batch records the gate's verdict instead of raising.
       blocker_verdict_only=getattr(args, "_blocker_verdict_only", False),
       write_status_reason=getattr(args, "_write_status_reason", True),
+      # WRITE_TRUNCATE replaces the table through a load job, and a table
+      # that lands no row has none: the pipeline empties it then.
+      truncate_empty_landing=resolve_landing_dispositions(
+          args.write_disposition,
+          False)[0] == BigQueryDisposition.WRITE_TRUNCATE,
       rag_chunks_table=args.rag_chunks_table,
       embedder_id=embedder_id,
       embedder_version=embedder_version,

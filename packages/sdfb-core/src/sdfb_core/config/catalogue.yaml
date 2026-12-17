@@ -708,11 +708,14 @@ settings:
     purpose: Whether the model server holds each completion to one record of the table's own shape (schema),
       every column once and a category of the reference sample where a column has few, or lets the model
       write as it was taught (off).
-    up: 'schema: every completion is a record with known categories, so a wide table or a fit cut short
-      still lands its rows; one record a request, and a category is the sample''s whatever the model would
-      have written.'
-    down: 'off: completions as NeMo samples them, several records each; right for an adapter fitted long
-      enough to write the table by itself.'
+    up: 'schema (default): every completion is a record with known categories, so a wide table or a fit
+      cut short still lands its rows; one record a request, and a category is the sample''s whatever the
+      model would have written.'
+    down: 'off: completions as NeMo samples them, several records each; for an adapter fitted long enough
+      to write the table by itself.'
+    tip: On the same five adapters the share of records accepted went from 0.00-0.93 to 0.78-0.997 with
+      schema (2026-12-17). A guided launch starts its model server with structured-outputs-config set
+      for compact records (nemo_guide_server); serving.vllm_server_args can name another.
     adrs:
     - '0054'
   guardrails.env:
