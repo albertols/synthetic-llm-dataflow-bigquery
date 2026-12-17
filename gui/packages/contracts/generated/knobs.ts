@@ -1297,7 +1297,7 @@ export const knobs: KnobsFile = {
       "channel": "nemo",
       "group": "Rows (b5)",
       "label": "Record guide",
-      "value": "off",
+      "value": "schema",
       "unit": null,
       "settable_via": [
         "config"
@@ -4212,7 +4212,7 @@ export const knobs: KnobsFile = {
     }
   ],
   "exported_from": {
-    "commit": "3336a1a5923bbac031e95b95bef3f8f9f2e7bde4",
+    "commit": "bb8898120bec79efca068a9191a61ebc15ead039",
     "dirty": []
   }
 };

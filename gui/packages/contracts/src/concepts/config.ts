@@ -566,7 +566,7 @@ const configConcepts: Concept[] = [
       P.pydantic,
       P.pandera,
       P.beamDlq,
-      code("sdfb_beam/pipeline.py", "packages/sdfb-beam/src/sdfb_beam/pipeline.py", 520),
+      code("sdfb_beam/pipeline.py", "packages/sdfb-beam/src/sdfb_beam/pipeline.py", 536),
     ],
   },
   {
@@ -595,7 +595,7 @@ const configConcepts: Concept[] = [
       tip: "An ADR 0038 adjusted table excludes pk.duplicate from both sides of the ratio.",
     },
     links: [
-      code("sdfb_core/validation/summary.py", "packages/sdfb-core/src/sdfb_core/validation/summary.py", 206),
+      code("sdfb_core/validation/summary.py", "packages/sdfb-core/src/sdfb_core/validation/summary.py", 227),
       adr("0038"),
     ],
   },
