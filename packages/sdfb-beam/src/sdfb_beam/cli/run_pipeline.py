@@ -38,7 +38,7 @@ Design: docs/DESIGN.md §2 Engines; §3 Serving; §4 Relational generation;
 §5 Fidelity; §6 Throughput; §7 Validation and the dead-letter queue;
 §8 Configuration; §11 Evaluation (sdfb-evaluation)
 (ADR 0019, 0022, 0023, 0024, 0027, 0028, 0029, 0030, 0031, 0032, 0034, 0035,
-0036, 0037, 0038, 0039, 0043, 0044, 0045, 0046, 0047, 0050, 0051).
+0036, 0037, 0038, 0039, 0043, 0044, 0045, 0046, 0047, 0050, 0051, 0054, 0055).
 """
 
 # Heavy or optional dependencies are imported lazily, where they are used.
@@ -177,6 +177,7 @@ from sdfb_core.validation import (
 )
 from sdfb_core.version import generator_version
 
+from sdfb_beam.cli import compatibility as serving_compatibility
 from sdfb_beam.cli.preflight import (
     DEFAULT_FK_CANDIDATE_CAP,
     KEY_SET_INHERITED,
@@ -221,6 +222,7 @@ from sdfb_beam.pipeline import (
     build_relational_pipeline,
     generation_context,
 )
+from sdfb_beam.nemo import launch as nemo_launch
 from sdfb_beam.pools.store import BigQueryFreeTextPoolStore
 from sdfb_beam.rag.store import BigQueryChunkStore
 
@@ -698,7 +700,7 @@ def parse_args(  # noqa: PLR0915 — one flat list of flags; splitting it hides 
       "Empty = no cap (native context).")
   p.add_argument(
       "--gpu",
-      choices=["l4", "t4"],
+      choices=["l4", "t4", "a100"],
       help="The workers' GPU profile (default l4). The Composer DAG picks "
       "the worker machine from it; the launcher derives --vllm_dtype "
       "from it when that is unset (ADR 0043).")
@@ -797,10 +799,17 @@ def parse_args(  # noqa: PLR0915 — one flat list of flags; splitting it hides 
   problems = model_launch_problems(resolution.config)
   if problems:
     p.error("; ".join(problems))
+  # ADR 0055 — the GPU and dtype the model can run with, before anything
+  # reads them: the record, the adapter keys and the client take what runs.
+  try:
+    resolution, serving = serving_compatibility.apply(resolution)
+  except serving_compatibility.IncompatibleError as e:
+    p.error(str(e))
   args = argparse.Namespace(
       **namespace_values(resolution),
       config_uri=config_uri,
-      config_resolution=resolution)
+      config_resolution=resolution,
+      serving_resolution=serving)
   # A build layer's true is a no-op without its table (the default is
   # true). Only a true typed as a flag is refused without it, as on master:
   # a config file may be a replayed record, whose values hold every key.
@@ -897,12 +906,15 @@ def log_defaults_mismatch(resolution: ConfigResolution) -> None:
         image=image)
 
 
-def log_vllm_dtype(resolution: ConfigResolution) -> None:
+def log_vllm_dtype(resolution: ConfigResolution,
+                   adjusted: bool = False) -> None:
   """The dtype vLLM runs with, the GPU, and why: `derived` from the GPU
-    when serving.vllm_dtype is unset, else where the value came from."""
+    when serving.vllm_dtype is unset, `compatibility` when the launch asked
+    for one the model or the GPU cannot run (``adjusted``, ADR 0055), else
+    where the value came from."""
   config = resolution.config
-  source = ("derived" if config.serving.vllm_dtype is None else
-            resolution.provenance["serving.vllm_dtype"])
+  source = ("derived" if config.serving.vllm_dtype is None else "compatibility"
+            if adjusted else resolution.provenance["serving.vllm_dtype"])
   log_milestone(
       "vllm_dtype_resolved",
       dtype=value_of(config, "serving.vllm_dtype"),
@@ -1033,19 +1045,22 @@ def prepare_record_base(args: argparse.Namespace,
     return None
   reg = registry or RelationshipRegistry()
   thresholds = resolve_thresholds(args.thresholds_uri, args.env)
+  derived: dict[str, Any] = {
+      "serving.vllm_dtype": value_of(resolution.config, "serving.vllm_dtype"),
+      "temperature_ladder": list(escalating_temperatures()),
+      "profiler_version": PROFILER_VERSION,
+      "cache_keys": cache_keys_of(args, reg),
+  }
+  # ADR 0055 — what the launch asked to serve with and did not: the config
+  # above holds what ran. Absent when nothing was changed.
+  adjusted = serving_compatibility.record(
+      getattr(args, "serving_resolution", None))
+  if adjusted:
+    derived["compatibility"] = adjusted
   return RecordBase(
       resolution=resolution,
       launch_run_id=args.run_id,
-      derived={
-          "serving.vllm_dtype":
-              value_of(resolution.config, "serving.vllm_dtype"),
-          "temperature_ladder":
-              list(escalating_temperatures()),
-          "profiler_version":
-              PROFILER_VERSION,
-          "cache_keys":
-              cache_keys_of(args, reg),
-      },
+      derived=derived,
       thresholds={
           "uri": args.thresholds_uri,
           "env": thresholds.env,
@@ -2988,6 +3003,7 @@ def configure_pipeline_options(
     num_workers: int | None = None,
     autoscaling: str = "auto",
     default_job_name: str | None = None,
+    engine: str = "",
 ) -> None:
   """Set runner-dependent options.
 
@@ -3008,7 +3024,10 @@ def configure_pipeline_options(
     + Composer DAG never have to carry it. Without this, workers boot the stock
     Beam SDK container (no ``sdfb_core``/``sdfb_beam``) and DoFn unpickling dies
     with ``ModuleNotFoundError: No module named 'sdfb_core'``. An explicit
-    ``--sdk_container_image`` on the launch wins.
+    ``--sdk_container_image`` on the launch wins. A ``b5_nemo_safe_synthesizer``
+    launch (``engine``) pins its workers to the image that also holds the
+    NeMo environment, whose coordinate the same build bakes into
+    ``SDFB_NEMO_SDK_CONTAINER_IMAGE`` (ADR 0054).
 
     ``num_workers`` (ADR 0034) pins the INITIAL worker count the same way:
     a scale run starts at its ceiling instead of waiting on the
@@ -3045,7 +3064,9 @@ def configure_pipeline_options(
       worker_options.disk_size_gb = _DEFAULT_WORKER_DISK_GB
       logger.info("Pinned worker disk_size_gb to %d GB.",
                   _DEFAULT_WORKER_DISK_GB)
-    sdk_image = os.environ.get("SDFB_SDK_CONTAINER_IMAGE")
+    sdk_image = nemo_launch.worker_image(
+        engine, os.environ) if nemo_launch.is_nemo(engine) else os.environ.get(
+            "SDFB_SDK_CONTAINER_IMAGE")
     if worker_options.sdk_container_image:
       logger.info(
           "Worker sdk_container_image already set explicitly (%s); leaving as-is "
@@ -3729,7 +3750,15 @@ def main(argv: list[str] | None = None) -> int:
   args, beam_argv = parse_args(argv or sys.argv[1:])
   log_config_resolution(args.config_resolution)
   log_defaults_mismatch(args.config_resolution)
-  log_vllm_dtype(args.config_resolution)
+  serving = getattr(args, "serving_resolution", None)
+  log_vllm_dtype(
+      args.config_resolution,
+      adjusted=serving is not None and
+      serving.adjusted("serving.vllm_dtype") is not None)
+  serving_compatibility.log(serving, config_of(args))
+  if nemo_launch.is_nemo(args.engine):
+    nemo_launch.check_launch(
+        client_type=args.client_type, model_uri=args.model_uri)
   if args.tables == TABLES_ALL:
     # ADR 0045 — every enabled table of one model, batch by batch.
     return _run_model(args, beam_argv)
@@ -3949,6 +3978,7 @@ def in_set_parent_edges(
     key_sample_caps: Mapping[tuple[str, ...], int],
     edge_roles: Mapping | None = None,
     keys_per_batch: int = 100,
+    rows_per_batch: int = DEFAULT_CONFIG.generation.batch_size,
     table_schema=None,
     generation_schema=None,
     candidate_cap: int = DEFAULT_FK_CANDIDATE_CAP,
@@ -4034,6 +4064,7 @@ def in_set_parent_edges(
                 tuple(fk.cols), config.relational.fk_key_sample_floor),
             mode=_EDGE_MODES.get(role, "side_input"),
             keys_per_batch=keys_per_batch,
+            rows_per_batch=max(1, int(rows_per_batch)),
             overlap=(registry.edge_overlap(landing_table, fk)
                      if role == "conditional" else ()),
             candidate_cap=candidate_cap,
@@ -4349,6 +4380,8 @@ def _prepare_table_spec(
 
   freetext_pools_store, source_value_store = resolve_pool_layer(
       args, reference_rows)
+  rag_chunks_sink, freetext_pools_store = _layers_of_engine(
+      args, rag_chunks_sink, freetext_pools_store)
   # ADR 0046 — tuples that drive a grandchild and that the source holds
   # 1:1 with this table's PK generate 1:1 by construction.
   candidate_keys = (
@@ -4400,6 +4433,11 @@ def _prepare_table_spec(
       # A whole-model batch records the gate's verdict instead of raising.
       blocker_verdict_only=getattr(args, "_blocker_verdict_only", False),
       write_status_reason=getattr(args, "_write_status_reason", True),
+      # WRITE_TRUNCATE replaces the table through a load job, and a table
+      # that lands no row has none: the pipeline empties it then.
+      truncate_empty_landing=resolve_landing_dispositions(
+          args.write_disposition,
+          False)[0] == BigQueryDisposition.WRITE_TRUNCATE,
       rag_chunks_table=args.rag_chunks_table,
       embedder_id=embedder_id,
       embedder_version=embedder_version,
@@ -4475,14 +4513,11 @@ def _prepare_table_spec(
   # In-set enforced edges: parents live in THIS job's spec list — no BQ
   # pool load; the composer wires the parent's landed keys as a side
   # input (ADR 0030). parent_pk is patched in by the relational runner.
-  # ADR 0036: a driven child's fanout edge batches parent keys sized
-  # to land ~batch_size children per element (the composer's floor of
-  # 100 keys/batch otherwise).
-  keys_per_batch = (
-      min(
-          _MAX_KEYS_PER_BATCH,
-          max(1, round(batch_size / max(_mean_k(fanout["histogram"]), 1e-6))),
-      ) if driven else 100)
+  # ADR 0036 D7: a driven child's requests hold ~batch_size child rows,
+  # read from each key's own fan-out draw, so `keys_per_batch` is only
+  # the most keys one request may carry (the composer's floor of 100
+  # otherwise, which nothing reads).
+  keys_per_batch = _MAX_KEYS_PER_BATCH if driven else 100
   parent_edges = in_set_parent_edges(
       registry,
       args.landing_table,
@@ -4490,6 +4525,7 @@ def _prepare_table_spec(
       key_sample_caps=pf.fk_key_sample_caps,
       edge_roles=edge_roles,
       keys_per_batch=keys_per_batch,
+      rows_per_batch=batch_size,
       table_schema=nullable_schema,
       generation_schema=table_schema,
       # The payload holds the operator's `--fk_candidate_cap` (fix
@@ -4503,6 +4539,9 @@ def _prepare_table_spec(
       config=config_of(args),
   )
 
+  config, adapter_fit = _adapter_layer(args, config, reference_rows,
+                                       parent_edges)
+
   return TableSpec(
       config=config,
       reference_rows=reference_rows,
@@ -4514,8 +4553,53 @@ def _prepare_table_spec(
       source_value_store=(source_value_store
                           if freetext_pools_store is not None else None),
       parent_edges=parent_edges,
+      adapter_fit=adapter_fit,
       adjustments=adjusted,
   )
+
+
+def _layers_of_engine(args, rag_chunks_sink, freetext_pools_store) -> tuple:
+  """The RAG population sink and the pool store this launch builds: the
+    two it resolved, or neither under `b5_nemo_safe_synthesizer`, which
+    reads neither and fits its adapter on the same GPU (ADR 0054)."""
+  if not nemo_launch.is_nemo(args.engine):
+    return rag_chunks_sink, freetext_pools_store
+  return nemo_launch.without_layers(args.landing_table, rag_chunks_sink,
+                                    freetext_pools_store)
+
+
+def _adapter_layer(args, config: PipelineConfig, reference_rows: list[dict],
+                   parent_edges: Sequence[FkEdgeSpec]) -> tuple:
+  """``(config, adapter_fit)`` for one table (ADR 0054): under
+    `b5_nemo_safe_synthesizer` the table's adapter is keyed here, once, and
+    the fit stage, the model server and the engines all read that key;
+    every other engine gets its config back and no fit."""
+  if not nemo_launch.is_nemo(args.engine):
+    return config, None
+  root = getattr(args, "_adapters_root", "") or nemo_launch.adapters_root(
+      config_of(args).nemo.adapters_uri, "", remote=False)
+  return nemo_launch.plan_table(
+      config,
+      reference_rows, [edge.child_cols for edge in parent_edges],
+      root=root,
+      client_type=args.client_type)
+
+
+def _set_adapters_root(args, options: PipelineOptions, runner: str) -> None:
+  """Where a `b5_nemo_safe_synthesizer` launch keeps its adapters (ADR
+    0054), resolved once per job and read back by `_prepare_table_spec`:
+    `nemo.adapters_uri`, else under the job's temp location on Dataflow,
+    else under `output/` here."""
+  if not nemo_launch.is_nemo(args.engine):
+    return
+  cloud = options.view_as(GoogleCloudOptions)
+  # pylint: disable-next=protected-access
+  args._adapters_root = nemo_launch.adapters_root(
+      config_of(args).nemo.adapters_uri,
+      # Beam itself falls back to the staging location, but only once the
+      # pipeline is built, which is after this.
+      cloud.temp_location or cloud.staging_location or "",
+      remote=runner == "DataflowRunner")
 
 
 def _run_one_table(
@@ -4532,7 +4616,11 @@ def _run_one_table(
       num_workers=resolve_num_workers(getattr(args, "initial_workers", "")),
       autoscaling=getattr(args, "autoscaling", "auto"),
       default_job_name=getattr(args, "_batch_job_name", None),
+      engine=args.engine,
   )
+  serving_compatibility.check_accelerator(
+      config_of(args),
+      options.view_as(DebugOptions).experiments)
   cross_process = resolve_cross_process(
       runner,
       options.view_as(DebugOptions).experiments)
@@ -4557,7 +4645,9 @@ def _run_one_table(
   # pylint: disable-next=protected-access
   args._write_status_reason = status_reason_supported(
       args.validation_runs_table)
+  _set_adapters_root(args, options, runner)
   spec = _prepare_table_spec(args, model_client, registry=registry)
+  nemo_launch.serve_adapters(model_client, [spec], config_of(args))
   report_model_adjustments([spec],
                            registry or RelationshipRegistry(),
                            options,
@@ -4597,6 +4687,7 @@ def _run_one_table(
         rag_chunks_sink=spec.rag_chunks_sink,
         freetext_pools_store=spec.freetext_pools_store,
         source_value_store=spec.source_value_store,
+        adapter_fit=spec.adapter_fit,
     )
     logger.info(
         "Pipeline launched: run_id=%s reference_digest=%s",
@@ -4838,7 +4929,11 @@ def _run_relational_job(
       num_workers=resolve_num_workers(getattr(args, "initial_workers", "")),
       autoscaling=getattr(args, "autoscaling", "auto"),
       default_job_name=getattr(args, "_batch_job_name", None),
+      engine=args.engine,
   )
+  serving_compatibility.check_accelerator(
+      config_of(args),
+      options.view_as(DebugOptions).experiments)
   cross_process = resolve_cross_process(
       runner,
       options.view_as(DebugOptions).experiments)
@@ -4867,6 +4962,7 @@ def _run_relational_job(
   distinct_keys_by_landing: dict[str, int] = {}
   # One schema check per job: every table's row has the same columns.
   write_status_reason = status_reason_supported(args.validation_runs_table)
+  _set_adapters_root(args, options, runner)
   table_args_list = _relational_table_args(
       plan,
       args,
@@ -4889,6 +4985,9 @@ def _run_relational_job(
           run.landing_table: table_args
           for run, table_args in zip(plan.runs, table_args_list, strict=True)
       })
+  # ADR 0054 — one model server per worker serves every table: it is told
+  # all of the job's adapters before the job starts.
+  nemo_launch.serve_adapters(model_client, specs, config_of(args))
   # Patch each edge's parent_pk from the sibling spec so the composer
   # can skip the Distinct shuffle when ref tuple == parent PK.
   pk_by_landing = {

@@ -87,6 +87,11 @@ CLIENT = "--client_type="
 # would not see the emulator shims, and more threads fail inside Beam
 # (`Invalid PaneInfoEncoding`, measured with four, on both engines).
 ONE_WORKER = {"--direct_running_mode": "in_memory", "--direct_num_workers": "1"}
+# The engines a local launch can name. `b5_nemo_safe_synthesizer` fine-tunes
+# the launch's model first (ADR 0054): it needs `packages/sdfb-nemo`'s
+# environment, a --model small enough for this machine, and
+# config/generator.local.nemo.example.yaml (docs/LOCAL_STACK.md).
+ENGINES = ("b1_rag", "b2_library", "b5_nemo_safe_synthesizer")
 
 
 class RunnerRefusedError(SystemExit):
@@ -157,8 +162,7 @@ def parse_args(argv: list[str]) -> tuple[argparse.Namespace, list[str]]:
       "--relationships",
       help="a relationship model file: generates --table's whole connected "
       "component in one job, keys and foreign keys from the model")
-  parser.add_argument(
-      "--engine", default="b1_rag", choices=["b1_rag", "b2_library"])
+  parser.add_argument("--engine", default="b1_rag", choices=list(ENGINES))
   parser.add_argument("--num_rows", type=int, default=50)
   parser.add_argument(
       "--pk_cols",

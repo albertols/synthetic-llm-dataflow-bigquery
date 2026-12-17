@@ -397,6 +397,13 @@ def profile_column(
     )
 
   kind = _classify(field, substantive if substantive else non_null)
+  if kind is ColumnKind.CONSTANT and 0 < len(substantive) < len(non_null):
+    # One value in some rows and an empty string in the others is two
+    # states, not a constant: a flag that is `Y` or nothing. Called a
+    # constant, it landed `Y` in every row of a column that is empty in
+    # 99.9 % of the source (2026-12-15). The frequency table below keeps
+    # both, the empties with their share.
+    kind = ColumnKind.CATEGORICAL
 
   # `route: "llm"` (ADR 0024): STRING columns override their typed
   # classification into the LLM free-text route (B.1 parity). Non-STRING

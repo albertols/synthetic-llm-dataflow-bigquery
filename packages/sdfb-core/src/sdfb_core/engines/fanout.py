@@ -56,7 +56,15 @@ __all__ = [
     "conditional_edge_id",
     "expand_keys",
     "joint_key_draw",
+    "key_rows",
+    "span_starts",
+    "spans_of",
 ]
+
+# A key is never cut into more slices than this (`spans_of`): each slice
+# draws the key's cells again before it takes its own, so the slices of one
+# key cost the square of its rows over the slice size.
+_MAX_SPANS_PER_KEY = 1024
 
 # Above this fraction of the table, sampling without replacement switches
 # from rejection (expected O(k) draws) to a weighted permutation
@@ -499,12 +507,70 @@ def joint_key_draw(
   return KeyDraw(tuple(cells), values, k, capacity)
 
 
+def key_rows(
+    plan: FanoutPlan,
+    key: tuple,
+    run_id: str,
+    candidates: Sequence[Sequence[Sequence]] | None = None,
+) -> int:
+  """How many children ``key`` gets: the count `expand_keys` and
+    `joint_key_draw` arrive at, without drawing a cell.
+
+    The fan-out is the first draw of the key's own seed, so it can be read
+    before the key reaches an engine: that is what lets the request stream
+    be sized by rows (ADR 0036 D7). ``candidates`` is what `joint_key_draw`
+    takes, one list per conditional edge; only their counts are read.
+    """
+  key_t = tuple(key)
+  k = plan.histogram.sample(random.Random(derive_key_seed(run_id, key_t)))
+  if k <= 0:
+    return 0
+  if not plan.conditional or not plan.exact_cells:
+    return k
+  # Only how many candidates each edge has is read here.
+  orders: list[list[tuple]] = [[tuple(c)
+                                for c in edge_candidates]
+                               for edge_candidates in (candidates or ())]
+  if not orders:
+    orders = [[] for _ in plan.conditional]
+  bound, _, _ = _walk_dimensions(plan, orders)
+  return min(k, prod(bound))
+
+
+def spans_of(rows: int, rows_per_item: int) -> list[tuple[int, int]]:
+  """``(offset, n)`` slices of a key's ``rows`` children, none longer than
+    one work item: ``rows_per_item`` rows, or more when the key is so hot
+    that it would otherwise be cut into more than `_MAX_SPANS_PER_KEY`.
+    A key that fits is one slice; a key with no child is ``(0, 0)``."""
+  size = max(1, int(rows_per_item), -(-rows // _MAX_SPANS_PER_KEY))
+  if rows <= size:
+    return [(0, max(0, rows))]
+  return [(offset, min(size, rows - offset)) for offset in range(0, rows, size)]
+
+
+def span_starts(
+    keys: Sequence[tuple],
+    spans: Sequence[Sequence[int]] | None,
+) -> dict[tuple, int]:
+  """Where each key's children start in this request: the running child
+    counter `apply_conditional_overrides` continues from, so a slice of a
+    hot key reads the candidates of its own children."""
+  if not spans:
+    return {}
+  return {
+      tuple(key): int(span[0])
+      for key, span in zip(keys, spans, strict=True)
+      if span[0]
+  }
+
+
 def expand_keys(
     plan: FanoutPlan,
     keys: Sequence[tuple],
     run_id: str,
     chunk_rows: int,
     draws: Mapping[tuple, KeyDraw | None] | None = None,
+    spans: Sequence[Sequence[int]] | None = None,
 ) -> Iterator[list[tuple[tuple, tuple]]]:
   """``(key, cell)`` pairs for every child of every key, in chunks of at
     most ``chunk_rows`` — a hot parent never makes an oversized bundle,
@@ -518,10 +584,16 @@ def expand_keys(
     mapping, or mapped to ``None`` (dropped: no candidate on a
     non-nullable edge), emits nothing. Without it — every ADR 0036 plan —
     the cells are drawn here exactly as before.
+
+    ``spans`` (ADR 0036 D7) holds, per key, the ``(offset, n)`` slice of its
+    children this request generates. The key's cells are drawn whole, from
+    the key's own seed, and the slice is taken from them: the slices of one
+    key share nothing and together are the key's children, whichever
+    request each one runs in. Without it every key gives all its children.
     """
   chunk_rows = max(1, int(chunk_rows))
   chunk: list[tuple[tuple, tuple]] = []
-  for key in keys:
+  for position, key in enumerate(keys):
     cells: list[tuple]
     if draws is not None:
       draw = draws.get(tuple(key))
@@ -536,6 +608,9 @@ def expand_keys(
       cells = (
           plan.cells.draw(k, rng, exact=plan.exact_cells)
           if plan.cells is not None else [()] * k)
+    if spans is not None:
+      offset, n = spans[position]
+      cells = cells[int(offset):int(offset) + int(n)]
     for cell in cells:
       chunk.append((tuple(key), tuple(cell)))
       if len(chunk) >= chunk_rows:

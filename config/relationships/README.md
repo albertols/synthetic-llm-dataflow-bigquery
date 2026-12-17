@@ -526,6 +526,7 @@ is its `validation_runs` row:
 |---|---|---|
 | `FAILED_PREFLIGHT` | skipped before generation: its preflight stopped it (or a read failed, or another table of its component did); `valid_count` 0, the reason in `status_reason` | runs on: the batch's other tables land |
 | `FAILED_BLOCKER` | generated and landed, then the BLOCKER gate tripped; the gate's sentence in `status_reason` | ends DONE: the verdict is recorded, not raised |
+| `FAILED_NO_ROWS` | generated, and none of the rows it was to land is valid: `status_reason` starts `no_rows:` (its engine produced none) or `parent_empty:` (the parent that drives it landed none, so it had no key). Its landing table is emptied when the write replaces it, never left with an earlier launch's rows | ends DONE: the verdict is recorded, not raised |
 | no row | nothing recorded for the table: its batch job failed (every table of the batch skipped, a one-table batch whose table stopped at preflight, or an infrastructure failure), or no `validation_runs_table` was named | failed, or the record is off |
 
 In the source repository the Composer generation DAG fails a `tables=all`

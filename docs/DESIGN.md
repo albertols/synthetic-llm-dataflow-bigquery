@@ -113,6 +113,43 @@ flowchart TB
   worker log (`b2_backend_fallback reason=sdgx_incompatible`).
 - Each run logs one `generation_plan` line naming the strategy chosen for every
   column, so the synthesis is auditable from worker logs.
+- **`b5_nemo_safe_synthesizer`** is the exception to the claim above, and it
+  is opt-in ([ADR 0054](adr/0054-b5-nemo-safe-synthesizer.md)). NVIDIA NeMo
+  Safe Synthesizer fine-tunes the launch's base model on a table once, in a
+  stage of its own ahead of generation, and the job's vLLM server writes rows
+  through that adapter; a record that does not parse into typed values is
+  drawn again and never repaired. Keys, foreign keys and fan-out stay with
+  `b2_library`'s code.
+
+**The fit is a stage, not a setup.** An engine is built once per SDK process,
+so a fit in `setup()` would train a table once per vCPU. Under b5 each table's
+fit is a branch with one trigger element, and every table's generation waits
+on all of them through a side input:
+
+```mermaid
+flowchart LR
+  classDef beam  fill:#eb6834,color:#fff,stroke:#b44f26
+  classDef gpu   fill:#7a3fd1,color:#fff,stroke:#5a2f9d
+  classDef store fill:#2a78d6,color:#fff,stroke:#1d5599
+
+  T1["🧺 orders trigger"]:::beam --> F1["🔀 orders/FitAdapter"]:::beam
+  T2["🧺 items trigger"]:::beam --> F2["🔀 items/FitAdapter"]:::beam
+  F1 --> N["🧠 fit process<br/>one at a time"]:::gpu
+  F2 --> N
+  N --> A[("🪣 adapter store")]:::store
+  F1 --> G["🔀 AdapterFits<br/>Flatten, no shuffle"]:::beam
+  F2 --> G
+  G -. "AsList gate" .-> W1["🔀 orders/Generate"]:::beam
+  G -. "AsList gate" .-> W2["🔀 items/Generate"]:::beam
+  A --> S["🧠 vLLM server<br/>base + adapters"]:::gpu
+  S <--> W1
+  S <--> W2
+```
+
+A fit is found again by the hash of what decides it (the reference digest, the
+columns the model writes, the base model, the served context, the `nemo` keys),
+so a repeat launch trains nothing. A fit that fails leaves its own table's
+requests to fail in the engine; the other tables land.
 
 **Row documents: one value, two sides.** The launcher resolves
 `--rag_row_docs_limit` once per table, clamped to the reference sample, and
@@ -141,7 +178,11 @@ each one logs: [`RUN_PLAYBOOK.md` §6e](RUN_PLAYBOOK.md#6e---rag_row_docs_limit-
 
 Code: [`sdfb_core/engines/base.py`](../packages/sdfb-core/src/sdfb_core/engines/base.py),
 [`engines/b1_rag/`](../packages/sdfb-core/src/sdfb_core/engines/b1_rag),
-[`engines/b2_library/`](../packages/sdfb-core/src/sdfb_core/engines/b2_library).
+[`engines/b2_library/`](../packages/sdfb-core/src/sdfb_core/engines/b2_library),
+[`engines/b5_nemo_safe_synthesizer/`](../packages/sdfb-core/src/sdfb_core/engines/b5_nemo_safe_synthesizer),
+[`sdfb_beam/nemo/`](../packages/sdfb-beam/src/sdfb_beam/nemo),
+[`dofns/adapters.py`](../packages/sdfb-beam/src/sdfb_beam/dofns/adapters.py),
+[`packages/sdfb-nemo/`](../packages/sdfb-nemo).
 
 ## 3. Serving: a vLLM server owned by the engine
 
@@ -182,6 +223,38 @@ sequenceDiagram
   owns are refused there. A server that exits at start with them is started
   once more without them, so a flag never costs a launch
   ([ADR 0050](adr/0050-llm-requests-sized-and-observable.md)).
+- **What a launch serves with is decided from one registry**
+  ([ADR 0055](adr/0055-serving-compatibility-registry.md)).
+  [`compatibility/registry.yaml`](../packages/sdfb-core/src/sdfb_core/compatibility/registry.yaml)
+  holds each GPU profile, each model family and each staged checkpoint. The
+  model a launch names is kept; a dtype, a context or a GPU it cannot run
+  with gives way to the nearest that works, and the launch says so
+  (`serving_adjusted`). A value that works is kept, whatever the default is.
+
+  ```mermaid
+  flowchart LR
+    classDef beam  fill:#eb6834,color:#fff,stroke:#b44f26
+    classDef gpu   fill:#7a3fd1,color:#fff,stroke:#5a2f9d
+    classDef store fill:#2a78d6,color:#fff,stroke:#1d5599
+    classDef cpu   fill:#1baf7a,color:#fff,stroke:#127a55
+
+    R[("📄 registry.yaml")]:::store
+    V["⚙️ resolve"]:::cpu
+    D["🔀 Composer route<br/>machine and accelerator"]:::beam
+    L["🔀 launcher<br/>GPU and dtype"]:::beam
+    W["🧠 model client<br/>context, then vLLM"]:::gpu
+    R --> V
+    V -->|generated mirror| D
+    V --> L
+    D --> L --> W
+  ```
+
+  The Composer DAG chooses the worker machine, so it moves the GPU from a
+  generated mirror of the registry; the launcher decides the same and puts
+  the GPU and the dtype that run into the config; the model client caps the
+  context at the checkpoint on its own disk, since vLLM refuses a longer one.
+  A server that exits is logged with its own reason at ERROR
+  (`vllm_server_exited`).
 
 ### Why not `apache_beam.ml.inference.vllm_inference`
 
@@ -321,6 +394,15 @@ so the draw is structured per parent key ([ADR 0036](adr/0036-parent-driven-fano
 distinct keys a model can produce against the rows asked for, including the
 members bound by a foreign key ([ADR 0035](adr/0035-pk-capacity-fk-bound-members.md)). Code:
 [`engines/fanout.py::FanoutPlan`](../packages/sdfb-core/src/sdfb_core/engines/fanout.py).
+
+A key's fan-out is the first draw of the key's own seed, so the job reads it
+before any engine does and sizes a child's requests by rows: keys with few
+children are packed up to `generation.batch_size` rows, and a key with more
+is cut into requests of that size, each for a slice of its children, spread
+over the workers like any other request. The children are the same ones
+either way, for every engine ([ADR 0036](adr/0036-parent-driven-fanout-generation.md) D7).
+Code: [`pipeline.py::_fanout_requests`](../packages/sdfb-beam/src/sdfb_beam/pipeline.py),
+[`engines/fanout.py::key_rows`](../packages/sdfb-core/src/sdfb_core/engines/fanout.py).
 
 ### 4.2 Several parents: every edge gets a role
 
@@ -465,8 +547,10 @@ ends DONE.* Under `launch.tables: all` a table whose driver-side preflight
 fails is skipped with the rest of its connected component inside the batch,
 and the other tables launch; a tripped BLOCKER gate records its verdict
 instead of failing the job. Every table's verdict lives in `validation_runs`:
-`PASSED`, `FAILED_BLOCKER` or `FAILED_PREFLIGHT`, with the reason in
-`status_reason`. The generation DAG's `fail_if_a_table_failed` reads those
+`PASSED`, `FAILED_BLOCKER`, `FAILED_NO_ROWS` (it was to land rows and landed
+none, or its parent did:
+[ADR 0039](adr/0039-row-projection-before-the-graph.md), *Revision*) or
+`FAILED_PREFLIGHT`, with the reason in `status_reason`. The generation DAG's `fail_if_a_table_failed` reads those
 rows once every batch has ended and fails the run naming each table that did
 not pass or has no row; the evaluation still covers every batch that reached
 DONE. An explicit launch keeps failing its job
@@ -857,6 +941,8 @@ record; the section is where this document summarizes it.
 | 0048 | [§5 Fidelity](#5-fidelity-value-pools-and-constraints) | [The columns of a row are drawn together](adr/0048-row-coherent-sampling.md) |
 | 0050 | [§5 Fidelity](#5-fidelity-value-pools-and-constraints) | [What `b1_rag` asks the model is measurable, a pool round is sized from what the pool misses, and the server takes flags from the config](adr/0050-llm-requests-sized-and-observable.md) |
 | 0051 | [§11 Evaluation (sdfb-evaluation)](#11-evaluation-sdfb-evaluation) | [A generation records how it produced each column, and the evaluation reads it](adr/0051-column-routes-on-record.md) |
+| 0054 | [§2 Engines](#2-engines-and-the-llm-as-a-distribution-estimator) | [NeMo Safe Synthesizer fine-tunes a base model once per table, inside the job, and the job's vLLM server writes the rows (`b5_nemo_safe_synthesizer`)](adr/0054-b5-nemo-safe-synthesizer.md) |
+| 0055 | [§3 Serving](#3-serving-a-vllm-server-owned-by-the-engine) | [One compatibility registry decides what a launch serves with: the model stays, and the dtype, the context and the GPU give way](adr/0055-serving-compatibility-registry.md) |
 <!-- adr-map:end -->
 
 ## 10. Figure provenance

@@ -29,8 +29,9 @@ repair-loop concern.
 REF: .claude/skills/engine-contract.md
 REF: .claude/skills/beam-dofn.md
 
-Design: docs/DESIGN.md §4 Relational generation; §5 Fidelity; §6 Throughput
-(ADR 0023, 0030, 0034, 0037, 0046).
+Design: docs/DESIGN.md §2 Engines; §4 Relational generation; §5 Fidelity;
+§6 Throughput
+(ADR 0023, 0030, 0034, 0036, 0037, 0046, 0054).
 """
 
 # Heavy or optional dependencies are imported lazily, where they are used.
@@ -166,19 +167,38 @@ def _release_shared_engine(key: tuple, engine):
 # batch itself can hold `--keys_per_batch` (up to 10k) tuples, and the
 # envelope is a BigQuery row the gate reads back — a sample plus the
 # totals diagnoses the crash; the full list only inflates the table.
+def _serves_a_shared_engine(key: tuple, client) -> bool:
+  """Whether ``client`` is the one a still-held shared engine was built
+    with."""
+  with _ENGINE_REGISTRY_LOCK:
+    entry = _ENGINE_REGISTRY.get(key)
+    return entry is not None and entry.client is client
+
+
 _DLQ_KEY_SAMPLE = 10
 
 
-def keys_digest(keys) -> str:
+def keys_digest(keys, spans=None) -> str:
   """A stable fingerprint of a key batch's key SET: 16 hex chars of
     blake2b over the sorted key reprs.
 
     ``batch_id`` hashes ``keys[0]`` only, and a re-executed Reshuffle ->
-    BatchElements may regroup keys, so a retried batch can carry a new
+    batching may regroup keys, so a retried batch can carry a new
     ``batch_id``. The digest is order-free and container-free (a coder
     may hand a tuple key back as a list), so a retry of the same keys is
-    recognisable whatever its id."""
-  reprs = sorted(repr(tuple(k)) for k in keys)
+    recognisable whatever its id.
+
+    ``spans`` (ADR 0036 D7) are the slices of the keys a request is for. A
+    slice that does not start at a key's first child is part of what the
+    batch is: two slices of one hot key are two batches, not one batch run
+    twice, and their digests differ. A batch of whole keys, and a key's
+    first slice, keep the digest the key set has."""
+  if spans is None:
+    reprs = sorted(repr(tuple(k)) for k in keys)
+  else:
+    reprs = sorted(
+        repr(tuple(k)) if not int(span[0]) else repr((tuple(k), int(span[0])))
+        for k, span in zip(keys, spans, strict=True))
   return hashlib.blake2b("\n".join(reprs).encode(), digest_size=8).hexdigest()
 
 
@@ -479,8 +499,10 @@ class GenerateRecordsDoFn(beam.DoFn):
         `fk.unmatched`, weighted by their share of the batch's expected
         rows so the BLOCKER gate does not silently under-count them.
 
-        Returns `(keys, matches, envelopes, expected_rows)`,
-        index-aligned; `matches` is never `None` here (the caller only
+        Returns `(keys, matches, envelopes, expected_rows, kept)`,
+        index-aligned, `kept` being the positions of the surviving keys in
+        the request (a request's `spans` follow them); `matches` is never
+        `None` here (the caller only
         passes `None` through when the request carried no `"matches"` key
         at all). `expected_rows` is what the SURVIVING keys are still
         expected to produce: each dropped key's share is already weighted
@@ -493,8 +515,9 @@ class GenerateRecordsDoFn(beam.DoFn):
     non_nullable = [
         entry for entry in conditional if entry.get("nullable") is False
     ]
+    everyone = list(range(len(keys)))
     if not non_nullable:
-      return keys, matches, [], request.get("n", n)
+      return keys, matches, [], request.get("n", n), everyone
 
     keep_idx: list[int] = []
     offenders: dict[int, str] = {}
@@ -510,7 +533,7 @@ class GenerateRecordsDoFn(beam.DoFn):
       else:
         offenders[i] = edge_id
     if not offenders:
-      return keys, matches, [], request.get("n", n)
+      return keys, matches, [], request.get("n", n), everyone
 
     weight_n = request.get("n", n)
     expected = max(1, round(weight_n / len(keys)))
@@ -544,22 +567,24 @@ class GenerateRecordsDoFn(beam.DoFn):
         filtered_matches,
         envelopes,
         max(0, weight_n - expected * len(offenders)),
+        keep_idx,
     )
 
-  def _generate(self, keys, matches, n: int, cfg: GenerationConfig):
+  def _generate(self, keys, matches, n: int, cfg: GenerationConfig, spans=None):
     """Call the engine. `matches=` rides along ONLY when the request
-        carried a `"matches"` key (`matches is not None`) — otherwise
+        carried a `"matches"` key (`matches is not None`), and `spans=` only
+        when it carried slices of a hot key (ADR 0036 D7) — otherwise
         today's positional call stays byte-identical, since not every
-        `generate_for_keys` test double accepts the kwarg."""
+        `generate_for_keys` test double accepts the kwargs."""
     if keys is None:
       return self._engine.generate_batch(n, cfg)  # type: ignore[union-attr]
+    extra: dict = {}
     if matches is not None:
-      return self._engine.generate_for_keys(  # type: ignore[union-attr]
-          [tuple(k) for k in keys],
-          cfg,
-          matches=matches)
-    return self._engine.generate_for_keys([tuple(k) for k in keys],
-                                          cfg)  # type: ignore[union-attr]
+      extra["matches"] = matches
+    if spans is not None:
+      extra["spans"] = [tuple(span) for span in spans]
+    return self._engine.generate_for_keys(  # type: ignore[union-attr]
+        [tuple(k) for k in keys], cfg, **extra)
 
   def _batch_seeds(self, batch_id: int) -> tuple[int, int]:
     """``(batch seed, pool seed)`` for one request.
@@ -592,15 +617,20 @@ class GenerateRecordsDoFn(beam.DoFn):
     # Who ran this batch, and which keys it was (before the NULL-policy
     # drop below — the digest names what a retry would replay).
     attempt_fields = {"attempt": self._attempt()}
+    # The slice of each key this request is for, when a key in it has more
+    # children than one request holds (ADR 0036 D7).
+    spans = request.get("spans") if keys is not None else None
     if keys is not None:
-      attempt_fields["keys_digest"] = keys_digest(keys)
+      attempt_fields["keys_digest"] = keys_digest(keys, spans)
     matches = None
     keys_dropped = 0
     if keys is not None and "matches" in request:
-      kept, matches, envelopes, expected_rows = self._filter_unmatched_keys(
-          keys, request, batch_id, n, attempt_fields)
+      (kept, matches, envelopes, expected_rows,
+       positions) = self._filter_unmatched_keys(keys, request, batch_id, n,
+                                                attempt_fields)
       keys_dropped = len(keys) - len(kept)
       keys = kept
+      spans = None if spans is None else [spans[i] for i in positions]
       if keys_dropped:
         # The batch is now the SURVIVING keys: every count that
         # stands for it — the milestones, and the expected-rows
@@ -641,6 +671,9 @@ class GenerateRecordsDoFn(beam.DoFn):
           "batch_start",
           batch_id=batch_id,
           keys=n,
+          # The rows this key batch is drawn for: a batch that will take
+          # long says so when it starts, not hours later.
+          expected_rows=int(request.get("n", n)),
           **dropped_field,
           **attempt_fields,
       )
@@ -649,7 +682,7 @@ class GenerateRecordsDoFn(beam.DoFn):
     t0 = time.monotonic()
     count = 0
     try:
-      records = self._generate(keys, matches, n, cfg)
+      records = self._generate(keys, matches, n, cfg, spans)
       for row_index, record in enumerate(records):
         self._yielded.inc()
         count += 1
@@ -703,7 +736,8 @@ class GenerateRecordsDoFn(beam.DoFn):
   def teardown(self):
     # The shared engine (and the ModelClient it was built with) go
     # down with the LAST holder; every DoFn still releases its own
-    # client, which is a no-op for a client that never ignited.
+    # client, which is a no-op for a client that never ignited, unless
+    # that client is the shared engine's and others still hold it.
     released = None
     try:
       if self._engine is not None:
@@ -714,7 +748,13 @@ class GenerateRecordsDoFn(beam.DoFn):
         finally:
           self._engine = None
     finally:
-      clients = [self.model_client]
+      # This DoFn's own client, unless it is the one a shared engine was
+      # built with and other holders still generate through: an engine that
+      # asks the model on every batch (ADR 0054) would find its server
+      # terminated under it. The last holder tears that client down.
+      clients = []
+      if not _serves_a_shared_engine(self._engine_key_held, self.model_client):
+        clients.append(self.model_client)
       if released is not None and released[1] is not self.model_client:
         clients.append(released[1])
       for client in clients:

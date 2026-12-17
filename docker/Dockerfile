@@ -209,6 +209,13 @@ ENV SDFB_SDK_CONTAINER_IMAGE=$SDFB_SDK_CONTAINER_IMAGE_ARG
 # The evaluator's driver reads its own variable for the same purpose. Same
 # value, same build argument: an evaluation job's workers run THIS image too.
 ENV SDFB_EVAL_SDK_CONTAINER_IMAGE=$SDFB_SDK_CONTAINER_IMAGE_ARG
+# The workers of a `b5_nemo_safe_synthesizer` launch run another image: this
+# one plus the environment NeMo Safe Synthesizer fine-tunes in
+# (docker/nemo/Dockerfile, built FROM this image; ADR 0054). Its coordinate is
+# baked here so the launcher, which runs in THIS image, can pin them to it.
+# Empty when a deployment does not build it: a b5 launch then says so.
+ARG SDFB_NEMO_SDK_CONTAINER_IMAGE_ARG=""
+ENV SDFB_NEMO_SDK_CONTAINER_IMAGE=$SDFB_NEMO_SDK_CONTAINER_IMAGE_ARG
 
 # Build identity (ADR 0044): the commit and branch this image was built from.
 # sdfb_core.version reads them where no git checkout exists (every image) and

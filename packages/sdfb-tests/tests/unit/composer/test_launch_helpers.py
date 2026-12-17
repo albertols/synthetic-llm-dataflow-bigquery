@@ -689,7 +689,7 @@ def test_a_file_without_the_keys_leaves_the_params(layers, text):
 @pytest.mark.parametrize(
     "text, key",
     [
-        ("serving:\n  gpu: a100\n", "gpu"),
+        ("serving:\n  gpu: h100\n", "gpu"),
         ("serving:\n  gpu: ''\n", "gpu"),
         ("serving:\n  gpu: null\n", "gpu"),
         ("serving:\n  gpu: on\n", "gpu"),  # YAML 1.1: a boolean

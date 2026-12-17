@@ -39,7 +39,7 @@ rt = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(rt)
 
 VARS = {"PROJECT_ID": "p1", "MODELS_BUCKET": "mb", "DATAFLOW_BUCKET": "db"}
-TIERS = ["S0", "R1p", "R2p", "R3p", "N4", "P6", "P7"]
+TIERS = ["S0", "R1p", "R2p", "R3p", "N4", "P6", "P7", "B5S0", "B5T4", "B5T4w"]
 TABLES = ["citibike", "hacker_news"]
 
 meta = json.loads(METADATA.read_text())

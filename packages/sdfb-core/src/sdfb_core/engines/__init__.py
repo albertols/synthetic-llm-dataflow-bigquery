@@ -19,9 +19,14 @@ worktrees and are merged into `main` via PRs:
 
   - B.1 RAG engine          → `engines/b1_rag/`        (worktrees/b1-rag)
   - B.2 library-wrapper     → `engines/b2_library/`    (worktrees/b2-library)
+  - B.5 NeMo Safe Synthesizer → `engines/b5_nemo_safe_synthesizer/`
+                              (opt-in, ADR 0054)
 
 Both must pass the contract tests in
 `packages/sdfb-tests/tests/unit/engines/test_abc_contract.py`.
+
+Design: docs/DESIGN.md §2 Engines
+(ADR 0054).
 """
 
 from sdfb_core.engines.base import (
@@ -83,7 +88,7 @@ __all__ = [
 
 # ---------------------------------------------------------------------------
 # Auto-register the bundled engines. Importing each subpackage fires its
-# `register_engine(...)`, so `get_engine("b1_rag" | "b2_library")` resolves
+# `register_engine(...)`, so `get_engine(<a bundled engine's name>)` resolves
 # wherever `sdfb_core.engines` is imported (pipeline driver, CLI, tests) — not
 # only when a test imports the subpackage directly. Imports live at the BOTTOM
 # (after `register_engine` is defined) to avoid a circular import; the engines'
@@ -91,3 +96,4 @@ __all__ = [
 # ---------------------------------------------------------------------------
 from sdfb_core.engines import b1_rag as _b1_rag  # noqa: E402, F401  # pylint: disable=wrong-import-position
 from sdfb_core.engines import b2_library as _b2_library  # noqa: E402, F401  # pylint: disable=wrong-import-position
+from sdfb_core.engines import b5_nemo_safe_synthesizer as _b5_nemo  # noqa: E402, F401  # pylint: disable=wrong-import-position

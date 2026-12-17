@@ -66,6 +66,15 @@ export type GeneratorKnobId =
   | "embedder_min_free_vram"
   | "embedder_uri"
   | "build_rag_layer"
+  | "adapters_uri"
+  | "text_columns"
+  | "fit_records"
+  | "fit_seconds_cap"
+  | "records_per_example"
+  | "lora_rank"
+  | "row_temperature"
+  | "sequences_per_request"
+  | "record_guide"
   | "env"
   | "uniqueness_mode"
   | "driven_uniqueness_mode"
@@ -216,7 +225,7 @@ export const generatorGuides: Readonly<Record<GeneratorKnobId, GeneratedGuide>> 
     "tip": "Set it in a config file (--config_uri); a cache it shapes is rebuilt under the new value."
   },
   "engine": {
-    "purpose": "Which GenerationEngine runs, by its ENGINE_REGISTRY name: b1_rag (retrieval plus bounded LLM pools) or b2_library (the sdgx wrapper).",
+    "purpose": "Which GenerationEngine runs, by its ENGINE_REGISTRY name: b1_rag (retrieval plus bounded LLM pools), b2_library (the sdgx wrapper) or b5_nemo_safe_synthesizer (a base model fine-tuned once per table writes the rows, opt-in; the nemo section).",
     "up": "b2_library fits a library model once per worker and keeps more joint structure; numerics interpolate through 11 deciles.",
     "down": "b1_rag samples marginals from the whole sorted sample and seeds LLM pools by retrieval.",
     "tip": "Both engines sit behind one interface, so the pipeline, validation and audit are identical; swap with the flag."
@@ -424,7 +433,8 @@ export const generatorGuides: Readonly<Record<GeneratorKnobId, GeneratedGuide>> 
   "prompt_debug": {
     "purpose": "Log each built pool prompt as a milestone: off, redacted (seed exemplars elided) or full.",
     "up": "full logs verbatim prompts at WARNING: reference values reach Dataflow logs. Debug runs only.",
-    "down": "off logs nothing about prompts."
+    "down": "off logs nothing about prompts.",
+    "tip": "With b5_nemo_safe_synthesizer it also logs a few of the records the engine refused (nemo_refused_sample), at most three per kind of reason, table and worker process. redacted writes every letter as a and every digit as 9 and keeps the quotes, commas and line breaks; full is the model's text, which can be the source's."
   },
   "pool_pattern_guidance": {
     "purpose": "Constrain identifier-ish pool completions at decode time with a charset and length regex (vLLM structured output).",
@@ -474,6 +484,52 @@ export const generatorGuides: Readonly<Record<GeneratorKnobId, GeneratedGuide>> 
     "purpose": "Populate synthetic_rag.rag_chunks from this run's reference sample (skipped when the digest is already present for this embedder).",
     "up": "true: chunks and vectors persist, and later runs read them instead of re-embedding; a no-op without rag_chunks_table.",
     "down": "empty: the engine embeds its 1,024 rows in setup on every fresh digest."
+  },
+  "adapters_uri": {
+    "purpose": "Where a table's fitted adapter is kept, a gs:// prefix or a local directory. A launch that finds the adapter of its reference sample and settings there trains nothing.",
+    "up": "Set: adapters outlive a job and its temp bucket, so a repeat launch reads them. They are trained on source rows, so the prefix must be as private as the source.",
+    "down": "Empty: under the launch's temp location on Dataflow, under output/ in a checkout."
+  },
+  "text_columns": {
+    "purpose": "Whether the fine-tuned model writes a free-text column with the rest of its row (model) or b2_library's pool path writes it (pool).",
+    "up": "model: the text agrees with the row it sits in, and no source value is rejected, so read the copy readings before trusting it with private text.",
+    "down": "pool: text as b1_rag and b2_library write it, drawn apart from the row, with their rejection of source values."
+  },
+  "fit_records": {
+    "purpose": "How many source records the fine-tuning shows the model (NeMo's num_input_records_to_sample). Past the size of the reference sample they are repeated passes over it.",
+    "up": "A longer fit, a lower loss and more valid rows on wide tables; after several passes the model starts returning source values.",
+    "down": "A shorter fit; with too few, completions stop parsing."
+  },
+  "fit_seconds_cap": {
+    "purpose": "Wall-clock seconds after which one table's fit stops and keeps the adapter it has.",
+    "up": "Room for a wide table or a slower GPU to see every record of fit_records.",
+    "down": "A bounded stage; a fit cut short is logged (stopped_by=seconds) and may write fewer valid rows."
+  },
+  "records_per_example": {
+    "purpose": "How many records one training example packs, which is also how many one completion writes (NeMo's max_sequences_per_example).",
+    "up": "Fewer and longer sequences, so less of each example is the schema prompt; the memory of a training step grows with the length.",
+    "down": "Shorter sequences that fit a smaller GPU and a smaller served context, at more steps for the same records."
+  },
+  "lora_rank": {
+    "purpose": "The rank of the adapter the fit trains (NeMo's lora_r); the model server is started to accept it.",
+    "up": "More trainable parameters and a larger adapter.",
+    "down": "A smaller, faster adapter that may not hold a wide table."
+  },
+  "row_temperature": {
+    "purpose": "The temperature completions are sampled at. The default is NeMo's.",
+    "up": "More varied rows, and more that fail to parse.",
+    "down": "More valid rows and sharper marginals."
+  },
+  "sequences_per_request": {
+    "purpose": "How many completions one generation request keeps in flight on the model server.",
+    "up": "A fuller server batch and more rows a second, until the server's KV cache is full and requests queue.",
+    "down": "Less memory on the server and a slower launch."
+  },
+  "record_guide": {
+    "purpose": "Whether the model server holds each completion to one record of the table's own shape (schema), every column once and a category of the reference sample where a column has few, or lets the model write as it was taught (off).",
+    "up": "schema (default): every completion is a record with known categories, so a wide table or a fit cut short still lands its rows; one record a request, and a category is the sample's whatever the model would have written.",
+    "down": "off: completions as NeMo samples them, several records each; for an adapter fitted long enough to write the table by itself.",
+    "tip": "On the same five adapters the share of records accepted went from 0.00-0.93 to 0.78-0.997 with schema (2026-12-17). A guided launch starts its model server with structured-outputs-config set for compact records (nemo_guide_server); serving.vllm_server_args can name another."
   },
   "env": {
     "purpose": "The threshold tier (dev, uat, prd) that selects the BLOCKER ratio a run may reach before it fails.",
@@ -561,12 +617,14 @@ export const generatorGuides: Readonly<Record<GeneratorKnobId, GeneratedGuide>> 
   "vllm_dtype": {
     "purpose": "vLLM's --dtype: auto (the checkpoint's), float16 or bfloat16.",
     "up": "bfloat16 needs an L4-class GPU.",
-    "down": "float16 is required on T4 for bf16 checkpoints like Qwen; refused for Gemma (empty output)."
+    "down": "float16 is required on T4 for bf16 checkpoints like Qwen; Gemma writes empty output in it.",
+    "tip": "A dtype the model or the GPU cannot run is replaced by the one they can, and the launch says so (serving_adjusted) - float16 for Gemma runs in bfloat16, bfloat16 on a T4 runs in float16."
   },
   "vllm_max_model_len": {
     "purpose": "vLLM's --max-model-len cap; without it the KV cache is sized for the checkpoint's native context.",
     "up": "Longer prompts fit, and the KV cache takes more VRAM (262k native context killed a T4 at startup).",
-    "down": "Less VRAM for KV; 8,192 already dwarfs the synthesis prompts."
+    "down": "Less VRAM for KV; 8,192 already dwarfs the synthesis prompts.",
+    "tip": "A cap, never a raise - a checkpoint whose own context is shorter (TinyLlama has 2,048 tokens) is served with its own, since vLLM refuses a longer one. It is part of a b5_nemo_safe_synthesizer adapter's key, so another value fits every table again."
   },
   "vllm_server_args": {
     "purpose": "Flags added to the vLLM server's command line, written flag or flag=value without the leading dashes and separated by spaces.",
@@ -593,9 +651,9 @@ export const generatorGuides: Readonly<Record<GeneratorKnobId, GeneratedGuide>> 
   },
   "gpu": {
     "purpose": "The workers' GPU; a null vllm_dtype follows it.",
-    "up": "l4: bfloat16, more VRAM.",
+    "up": "l4: bfloat16, more VRAM. a100: 40 GB, the GPU fine-tuning is written for.",
     "down": "t4: cheaper; float16 only, no Gemma.",
-    "tip": "The Composer DAG picks the worker machine and accelerator from it (l4 or t4); the launcher derives a null vllm_dtype from it (t4 → float16, l4 → bfloat16) and records it. Gemma cannot run on a T4, and models too large for its VRAM fit only an L4."
+    "tip": "The Composer DAG picks the worker machine and accelerator from it (l4, t4 or a100); the launcher derives a null vllm_dtype from it (t4 → float16, l4 and a100 → bfloat16) and records it. Gemma cannot run on a T4, and models too large for its VRAM fit only an L4 or an A100. An A100 attaches to an A2 machine, where the region has one. A model the compatibility registry knows not to run on the profile asked for is launched on the cheapest one it runs on, and the launch says so (serving_adjusted)."
   },
   "sdk_containers": {
     "purpose": "SDK processes per worker.",

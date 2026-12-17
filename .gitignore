@@ -55,6 +55,7 @@ application_default_credentials.json
 !.github/workflows/ci.yml
 !.github/workflows/release_tag_report.yaml
 !.github/workflows/gui.yml
+!.github/workflows/nemo.yml
 docs/superpowers/
 .claude/settings.local.json
 public_cloud/deploy/gcp/journal/*.jsonl

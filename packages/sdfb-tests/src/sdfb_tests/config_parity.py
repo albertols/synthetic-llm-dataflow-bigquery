@@ -34,7 +34,7 @@ now hashes. `observe_pipelines` puts master's sum back while it runs
 moved.
 
 Design: docs/DESIGN.md §3 Serving; §4 Relational generation; §8 Configuration
-(ADR 0043, 0045, 0047).
+(ADR 0043, 0045, 0047, 0055).
 """
 from __future__ import annotations
 
@@ -59,8 +59,11 @@ MODEL_LAUNCH_ATTRS = frozenset({
     "max_parallel_jobs", "prep_workers", "batch_index", "batch_count",
     "generator_defaults_digest"
 })
-EXCLUDED_ATTRS = frozenset({"config_uri", "config_resolution"
-                           }) | MODEL_LAUNCH_ATTRS
+# `serving_resolution` is what the compatibility registry decided (ADR 0055):
+# an object beside the namespace's values, like the resolution itself.
+EXCLUDED_ATTRS = frozenset({
+    "config_uri", "config_resolution", "serving_resolution"
+}) | MODEL_LAUNCH_ATTRS
 
 # A key master's CLI did not have: a Composer-only DAG parameter then.
 ABSENT = "<absent on master>"

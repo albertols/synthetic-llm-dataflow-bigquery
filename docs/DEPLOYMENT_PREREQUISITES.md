@@ -22,6 +22,8 @@ Two layers below: **① the portable core** (needed anywhere) and **② optional
 |---|---|---|---|
 | **LLM weights** | `gs://{bucket}/synthetic/models/{family}/{model}/{version}/` | worker `setup()` warm-pull (`sdfb_beam/gcs.py`) | Self-contained HF-layout dir. Immutable `vN/`. File checklist → [`MODEL_LAYOUT.md`](MODEL_LAYOUT.md). |
 | **Embedder weights** (B.1 RAG) | `gs://{bucket}/synthetic/models/embedders/{model}/{version}/` | B.1 DoFn `setup()` | Optional — empty `--embedder_uri` → dependency-free `HashingEmbedder`. |
+| **Adapters** (`b5_nemo_safe_synthesizer`, [ADR 0054](adr/0054-b5-nemo-safe-synthesizer.md)) | `nemo.adapters_uri`, a `gs://` prefix; empty = `<temp location>/sdfb-adapters/` | written by the fit stage, read by every worker's model server and engine | Optional. One directory per table and fit key; a repeat launch that finds its adapter trains nothing. **Fitted on source rows: as private as the source.** A temp bucket's lifecycle may delete them, and the next launch then fits again. |
+| **NeMo worker image** (`b5_nemo_safe_synthesizer`) | `<registry>/<image>-nemo:<version>` | b5 workers (`SDFB_NEMO_SDK_CONTAINER_IMAGE`, baked into the main image) | Optional: only a deployment that launches the engine builds it, from `docker/nemo/Dockerfile` on top of the main image ([`RUN_PLAYBOOK.md` §0c](RUN_PLAYBOOK.md#0c-workflow-1-for-the-nemo-worker-image-untracked-workflows)). The worker SA needs read on its repository, as for the main image. |
 | **DDL JSON** | `gs://…/…_ddl.json` (`--ddl_uri`) | driver `load_ddl()` | Produced by `scripts/extract_ddl.py`; stage to GCS for the launcher. |
 | **Dataflow staging/temp** | `gs://…-dataflow-staging/{staging,temp}/` | Dataflow service | Can be one bucket with prefixes. |
 | **Flex Template spec** | `gs://…-dataflow-templates/synthetic/sdfb-<ver>-template.json` | Flex launch | Built by CI ([ADR 0008](adr/0008-ci-driven-builds.md), [ADR 0009](adr/0009-single-flex-template-image.md)) or by Cloud Build ([`public_cloud/deploy/gcp/`](../public_cloud/deploy/gcp/README.md)). |
@@ -153,7 +155,7 @@ The same `landing_ddl.json` also documents exactly what the pipeline will write 
 
 ### IAM — Dataflow worker SA
 
-- `bigquery.dataEditor` + `bigquery.jobUser` — landing/dlq/validation writes + reference `SELECT`.
+- `bigquery.dataEditor` + `bigquery.jobUser` — landing/dlq/validation writes + reference `SELECT`. One step issues a statement instead of a load: a table that lands no row under `write_disposition: overwrite` is emptied with `TRUNCATE TABLE` (the load that would have replaced its rows never runs). `dataEditor` on the landing dataset allows it; a narrower custom role that only allows loads may not, and then leaves such a table as an earlier launch filled it and says so with BigQuery's own error (`landing_truncate_failed`, ERROR).
 - `bigquery.readSessionUser` — the Storage Read API (`bigquery.readsessions.create`) for the per-column source-domain fetches ([ADR 0034](adr/0034-generation-throughput-single-barrier-shared-engines.md) D4). Without it the worker logs `source_values_arrow_fallback error=PermissionDenied` + `source_values_storage_api_disabled` once and pages the domain via REST (the 2026-08-29 run: 944k values in 5.5 min inside `DoFn.setup()`).
 - `storage.objectViewer` on the models bucket; `storage.objectAdmin` on staging/temp.
 
