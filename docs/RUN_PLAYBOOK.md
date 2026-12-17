@@ -374,7 +374,7 @@ Acceptance); read them as four points, not as a rate:
 | 2026-12-14, one worker | 5 h 00 min, four of five cut by the cap | did not start (ADR 0055) | fits, serial on one worker |
 | 2026-12-15, one to four workers | none: five adapters found | 8 h 02 min for 31,359 rows | two parent keys of one table, one request each ([ADR 0036](adr/0036-parent-driven-fanout-generation.md) D7), at 0.4 valid rows a second an L4 |
 | 2026-12-16, one worker, then four | 2 h 02 min: two tables fitted again (a new adapter key), both cut by the cap; three found | 33 min for 10,690 rows; two tables landed none | the two fits, serial on the one worker the job had while it fitted (69 % of 2 h 56 min) |
-| 2026-12-17, one to four workers, `record_guide: schema` | none: five adapters found | 21 min for 20,595 rows, every table whole | waiting for L4s and the server's start (16 of 43 min) |
+| 2026-12-17, one to four workers, `record_guide: schema` | none: five adapters found | 21 min for 20,595 rows, every table whole | the launcher, the wait for the first L4 and the server's start (19 of 43 min) |
 
 
 - **The fit is serial per worker and every table waits on all of them**: a

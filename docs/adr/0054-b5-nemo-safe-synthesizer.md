@@ -256,11 +256,11 @@ Two refusals joined D7's list on the same evidence:
 
 ### D15 — the guide is the default, and a guided launch starts its server for compact records
 
-Two launches of the same five-table model on the same five stored adapters, the same code and the same four L4 workers, one with `record_guide: off` and one with `schema` (an operator's project, 2026-12-16 and 17):
+Two launches of the same five-table model, on the same code and up to four L4 workers, one with `record_guide: off` and one with `schema` (an operator's project, 2026-12-16 and 17). The first fitted two of its tables again and found the other three; the second found those same five adapters and fitted nothing:
 
 ![The share of the records drawn that the engine accepted, per table, guide off and schema, on the same adapters](../designs/assets/b5-nemo-guide.png)
 
-*Held to the record's schema, an adapter that wrote nothing landed its table.* The table whose adapter had answered with empty completions landed every row, and so did its child, which had had no parent key; sequences the server wrote per landed row went from 2.72 to 1.17, and generation from 33 to 21 minutes for twice the rows. No fit ran in either launch: the setting is not part of an adapter's key (D13). That is why `schema` is now the default, and `off` the choice for an adapter known to write its table.
+*Held to the record's schema, an adapter that wrote nothing landed its table.* The table whose adapter had answered with empty completions landed every row, and so did its child, which had had no parent key; sequences the server wrote per landed row went from 2.72 to 1.17, and generation from 33 to 21 minutes for twice the rows. Turning the guide on cost no fit: the setting is not part of an adapter's key (D13). That is why `schema` is now the default, and `off` the choice for an adapter known to write its table.
 
 The same launch showed what the guide still lost. On one table 22 % of the sequences ran out of tokens, 2,462 of 2,468 of them after the value of one number column, in whitespace:
 
