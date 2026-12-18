@@ -20,11 +20,14 @@ produced, and serves it.
   ledger   `runs/local_history/<RUN>/` on disk, the source of truth:
              run.json                          what BigQuery does not record
              generation/validation_runs.jsonl  the launch's own rows
+             generation/adapter_fits.jsonl     its telemetry rows (ADR 0056),
+             generation/serving_telemetry.jsonl  when the launch wrote any
              evaluation/<table>/*.jsonl        the evaluator's rows, as written
   history  a second BigQuery emulator that `stack.sh reset` never touches,
-           holding `synthetic_data_quality.{validation_runs, evaluation_*}`
-           for the GUI (`stack.sh gui`). It is a serving copy: `rebuild`
-           recreates it from the ledger, so restarting it loses nothing.
+           holding `synthetic_data_quality.{validation_runs, adapter_fits,
+           serving_telemetry, evaluation_*}` for the GUI (`stack.sh gui`). It
+           is a serving copy: `rebuild` recreates it from the ledger, so
+           restarting it loses nothing.
 
     uv run python scripts/local/history.py list
     uv run python scripts/local/history.py check <RUN>
@@ -52,6 +55,7 @@ import argparse
 import json
 import shutil
 import sys
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -61,6 +65,7 @@ import seed_emulators
 from google.api_core.client_options import ClientOptions
 from google.auth.credentials import AnonymousCredentials
 from google.cloud import bigquery
+from sdfb_core.telemetry import TABLE_COLUMNS, schema_path
 
 REPO = Path(__file__).resolve().parents[2]
 LEDGER = REPO / "runs" / "local_history"
@@ -75,6 +80,9 @@ REGISTRY = "evaluation_data_history"
 EVALUATION_TABLES = (REGISTRY, "evaluation_metrics", "evaluation_profiles",
                      "evaluation_row_flags")
 VALIDATION_RUNS = "validation_runs"
+# What a job records about its adapters and its model server (ADR 0056):
+# written beside `validation_runs`, and lost with it at a reset.
+TELEMETRY_TABLES: tuple[str, ...] = tuple(TABLE_COLUMNS)
 FACTS = "run.json"
 FINAL = "FINAL"
 # A table of the evaluation that the launch did not generate.
@@ -108,6 +116,11 @@ class Entry:
   def generation(self) -> list[dict[str, Any]]:
     """The launch's `validation_runs` rows."""
     return _lines(self.directory / "generation" / f"{VALIDATION_RUNS}.jsonl")
+
+  def telemetry(self, table: str) -> list[dict[str, Any]]:
+    """The launch's rows of one telemetry table; none for a launch that
+        wrote none, or an entry kept before the table existed."""
+    return _lines(self.directory / "generation" / f"{table}.jsonl")
 
   def evaluation(self, table: str) -> list[dict[str, Any]]:
     """One evaluation table's rows, in the order their files were written."""
@@ -154,17 +167,25 @@ def record(run: str,
            validation_runs: list[dict[str, Any]],
            evaluation: Path,
            facts: dict[str, Any],
+           telemetry: Mapping[str, list[dict[str, Any]]] | None = None,
            ledger: Path | None = None) -> Entry:
   """Write a run's ledger entry: its launch's rows, the evaluator's files
-    and the facts only the loop knows. Replaces an entry of the same run."""
+    and the facts only the loop knows. ``telemetry`` holds the launch's rows
+    of the telemetry tables, by table; a table with none gets no file.
+    Replaces an entry of the same run."""
   directory = (ledger or LEDGER) / run
   if directory.exists():
     shutil.rmtree(directory)
   (directory / "generation").mkdir(parents=True)
-  with (directory / "generation" / f"{VALIDATION_RUNS}.jsonl").open(
-      "w", encoding="utf-8") as handle:
-    for row in validation_runs:
-      handle.write(json.dumps(row, sort_keys=True, default=str) + "\n")
+  written = {VALIDATION_RUNS: validation_runs}
+  for table in TELEMETRY_TABLES:
+    if rows := (telemetry or {}).get(table):
+      written[table] = rows
+  for table, rows in written.items():
+    with (directory / "generation" / f"{table}.jsonl").open(
+        "w", encoding="utf-8") as handle:
+      for row in rows:
+        handle.write(json.dumps(row, sort_keys=True, default=str) + "\n")
   for table in EVALUATION_TABLES:
     source = evaluation / table
     if source.is_dir():
@@ -266,6 +287,30 @@ def _present(bq: bigquery.Client, table: str, column: str,
   return {row["v"] for row in job.result()}
 
 
+def _ensure_telemetry_tables(bq: bigquery.Client) -> None:
+  """The telemetry tables, in a history that was started before they
+    existed: `ensure_tables` runs only on an empty one."""
+  for table in TELEMETRY_TABLES:
+    fields = json.loads((REPO / schema_path(table)).read_text(encoding="utf-8"))
+    seed_emulators.ensure_table(
+        bq, QUALITY_DATASET, table, seed_emulators.load_safe_schema(fields),
+        f"Local history copy of {QUALITY_DATASET}.{table}.")
+
+
+def _publish_telemetry(found: Entry, bq: bigquery.Client) -> dict[str, int]:
+  """Load an entry's telemetry rows; a run's rows go in once."""
+  rows_of = {table: found.telemetry(table) for table in TELEMETRY_TABLES}
+  if any(rows_of.values()):
+    _ensure_telemetry_tables(bq)
+  loaded = {}
+  for table, rows in rows_of.items():
+    held = _present(bq, table, "run_id",
+                    sorted({str(row["run_id"]) for row in rows}))
+    loaded[table] = _insert(
+        bq, table, [row for row in rows if str(row["run_id"]) not in held])
+  return loaded
+
+
 def publish(found: Entry, bq: bigquery.Client) -> dict[str, int]:
   """Load one entry into the history. Rows per table; nothing twice.
 
@@ -277,13 +322,15 @@ def publish(found: Entry, bq: bigquery.Client) -> dict[str, int]:
     raise UnlinkedError(f"{found.run} is not published: " + "; ".join(reasons))
   final = found.final()
   assert final is not None
-  loaded = dict.fromkeys((VALIDATION_RUNS, *EVALUATION_TABLES), 0)
+  loaded = dict.fromkeys(
+      (VALIDATION_RUNS, *TELEMETRY_TABLES, *EVALUATION_TABLES), 0)
   generation = found.generation()
   held = _present(bq, VALIDATION_RUNS, "run_id",
                   [str(row["run_id"]) for row in generation])
   loaded[VALIDATION_RUNS] = _insert(
       bq, VALIDATION_RUNS,
       [row for row in generation if str(row["run_id"]) not in held])
+  loaded.update(_publish_telemetry(found, bq))
   evaluation_id = str(final["evaluation_id"])
   if _present(bq, REGISTRY, "evaluation_id", [evaluation_id]):
     return loaded
@@ -298,7 +345,7 @@ def rebuild(bq: bigquery.Client,
             last: int | None = None) -> tuple[int, list[str]]:
   """Recreate the history from the ledger: (entries published, the ones
     left out with why). `last` keeps the newest N entries."""
-  for name in (VALIDATION_RUNS, *EVALUATION_TABLES):
+  for name in (VALIDATION_RUNS, *TELEMETRY_TABLES, *EVALUATION_TABLES):
     bq.delete_table(f"{bq.project}.{QUALITY_DATASET}.{name}", not_found_ok=True)
   ensure_tables(bq)
   kept = entries(ledger)

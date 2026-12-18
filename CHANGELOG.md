@@ -21,6 +21,7 @@ Measured numbers behind these releases live in [`docs/releases/`](docs/releases/
   - **Off the request path.** One process per worker reads the server (a loopback port chooses it), on a daemon thread, every `serving.telemetry_sample_seconds` (new key, 15 by default; `0` reads nothing and starts no thread). A scrape has a 2 s timeout and the GPU query 3 s; a probe that fails three times in a row is switched off; the thread ends after three periods with no request in flight. The end of a bundle copies memory and makes no request. The key is in no cache key and no fit key.
   - **Optional, like `adapter_fits`**: found beside `validation_runs`, checked by the launcher, loaded best effort in one job, reported by the preflight. A project with one of the two tables writes that one. Without `serving_telemetry` no client counts and no server is read.
   - `scripts/local/pool_ladder.py` reads the server's metrics through the same parser, which takes a counter with or without `_total`.
+  - **The local loop keeps both tables.** `scripts/local/loop.py` reads a launch's `adapter_fits` and `serving_telemetry` rows from the emulator before the next reset loses them, the ledger holds them beside the launch's `validation_runs` rows, and the run history serves them (`scripts/local/history.py`; a history started before the tables existed gains them at the first publish).
 
 ### 🔧 Changed
 
