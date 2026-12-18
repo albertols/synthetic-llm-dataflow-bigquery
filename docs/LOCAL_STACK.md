@@ -354,6 +354,26 @@ What happens, in the launch's own log:
 | `vllm_adapters` | the server starts with every fitted adapter of the launch |
 | `nemo_sampled` | per batch: sequences asked, records drawn, valid, refused by reason, rows short |
 
+**What the launch recorded.** The same launch writes one `adapter_fits` row
+for the table and one `serving_telemetry` row per generation bundle
+([ADR 0056](adr/0056-model-side-telemetry.md)); a `telemetry_loaded` line
+names each load.
+
+```bash
+uv run python scripts/local/peek.py head synthetic_data_quality.adapter_fits -n 3
+uv run python scripts/local/peek.py head synthetic_data_quality.serving_telemetry -n 3
+```
+
+After a `loop.py run` (§8) the GUI's FINE-TUNING tab shows them
+(`scripts/local/stack.sh gui`): the adapter and what it sits on, its loss
+curve with the steps a time cap left unrun, every launch that trained or
+reused it, and what the model server did, with its latency quantiles. A
+second launch on the same sample reads `reused` and names the first. On a Mac
+the GPU columns are NULL (there is no `nvidia-smi`), and
+`serving.telemetry_sample_seconds: 0` in the config file takes the sampler
+out. What the first launches showed, and what the sampler costs a generation:
+[the design document](designs/2026-12-17-fine-tuning-telemetry.md).
+
 No model server may be running when a fit starts (`scripts/local/stack.sh`
 shows one): a fit needs the machine's memory to itself, and the launch stops
 with that message.
@@ -649,13 +669,13 @@ flowchart LR
 ```
 
 - **The launch travels with the evaluation.** The loop reads the launch's `validation_runs` rows and hands them to the evaluator in its fixture. The evaluation's registry row then carries the launch's `base_run_id`, each table's own `run_id`, the `generator_version` (which names the branch and commit), the configuration digest and snapshot, and the relationship model; each table's reference panel is verified against the digest the launch recorded.
-- **The ledger is the record.** `runs/local_history/<RUN>/` holds the launch's rows, the evaluator's files as written, and `run.json`: what BigQuery does not record (seconds per step, rows per second, the emulator's peak memory, the flags).
-- **The run history is a serving copy.** A second BigQuery emulator holds `validation_runs` and the four `evaluation_*` tables. `stack.sh reset` and `--fresh` do not touch it, and `stack.sh up` fills it from the ledger when it starts empty: the newest 100 entries, each of which costs the emulator about 12 MiB of memory. The ledger keeps every run and `loop.py history` reads all of them; `stack.sh history rebuild --last N` serves another window to the GUI, more with a larger VM (§10). A rebuild restarts the history's emulator first: the emulator does not give back the memory of a table it dropped, and rebuilt in place a full window does not finish.
+- **The ledger is the record.** `runs/local_history/<RUN>/` holds the launch's rows, the evaluator's files as written, and `run.json`: what BigQuery does not record (seconds per step, rows per second, the emulator's peak memory, the flags). A launch that fits adapters also wrote `adapter_fits` and `serving_telemetry` rows ([ADR 0056](adr/0056-model-side-telemetry.md)); the ledger keeps them beside its `validation_runs` rows, `generation/<table>.jsonl`.
+- **The run history is a serving copy.** A second BigQuery emulator holds `validation_runs`, the two telemetry tables and the four `evaluation_*` tables. A history started before the telemetry tables existed gains them at the first publish that has such rows. `stack.sh reset` and `--fresh` do not touch it, and `stack.sh up` fills it from the ledger when it starts empty: the newest 100 entries, each of which costs the emulator about 12 MiB of memory. The ledger keeps every run and `loop.py history` reads all of them; `stack.sh history rebuild --last N` serves another window to the GUI, more with a larger VM (§10). A rebuild restarts the history's emulator first: the emulator does not give back the memory of a table it dropped, and rebuilt in place a full window does not finish.
 - **An evaluation is published only with the generation it scored.** An entry whose evaluation does not name its launch's runs stays in the ledger and is refused, with the reason (`stack.sh history check <RUN>`). `loop.py eval` on rows that were already landed is such a run unless it is given `--run_id`.
 
 ```bash
 uv run python scripts/local/loop.py history [--table T] [--engine E] [--version BRANCH_OR_COMMIT] [--last N]
-scripts/local/stack.sh gui            # http://127.0.0.1:8787: list, run view, compare
+scripts/local/stack.sh gui            # http://127.0.0.1:8787: list, run view, compare, fine-tuning
 scripts/local/stack.sh history check <RUN>
 ```
 

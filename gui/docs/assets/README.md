@@ -11,8 +11,11 @@ Captured on 2026-10-07 at commit `52c1eb6` (`interim-evaluation-and-gui`);
 for the files the table marks `9babc22`, on 2026-10-13 at that commit
 (`task/gui-adr0038-adjustments`, branched from `interim-evaluation-and-gui` at
 `0c3a4bd`); and for those it marks `8d06292`, on 2026-10-22 at that commit
-(`feat/config-record-model-launch`). Each time Playwright 1.63.0 drove the
-installed Google Chrome 150 (`channel: "chrome"`), dark colour scheme:
+(`feat/config-record-model-launch`); and for the three `finetuning-*` files,
+on 2026-12-18 on the tree of the commit that added the FINE-TUNING tab
+(`feat/fine-tuning-telemetry`; its parent is `8d6a0d6`). Each time Playwright
+1.63.0 drove the installed Google Chrome (`channel: "chrome"`), dark colour
+scheme:
 
 ```bash
 cd gui
@@ -28,7 +31,7 @@ GUI_SHOTS_DIR=/path/to/scratch npx playwright test -g screenshots --workers=2
 - **Viewports.** Project `desktop` is 1440 × 900 at device scale 1; project
   `mobile` is 390 × 844 at device scale 2, so its PNGs are 780 px wide.
 - **The screenshot tests** are the `screenshots of …` tests in
-  `e2e/{intro,evaluation,rag,config,smoke}.spec.ts`. They skip unless
+  `e2e/{intro,evaluation,rag,config,finetuning,smoke}.spec.ts`. They skip unless
   `GUI_SHOTS_DIR` is set; `smoke` and `config` also append `GUI_SHOTS_SUFFIX`
   to their file names.
 - **Crop and compression.** Each capture below was cropped to the box given
@@ -53,6 +56,9 @@ GUI_SHOTS_DIR=/path/to/scratch npx playwright test -g screenshots --workers=2
 | `rag-explorer-1440.png`             | `rag.spec.ts` → `rag-explorer-3d-1440.png`                 | — (element shot)  | `52c1eb6`   | the 3-D vector space after the query "country is Brasil,"                                         |
 | `config-amp-1440.png`               | `config.spec.ts` → `config-amp-1440.png`                   | 0, 0, 1440, 1400  | `52c1eb6`   | the Pipeline amp: meter bridge, SAMPLING and GENERATION channels                                  |
 | `config-scenario-1440.png`          | `config.spec.ts` → `config-scenario-90m-1440.png`          | 0, 0, 1440, 2310  | `52c1eb6`   | the scenario calculator on the 90M-from-1M preset, the fidelity maths and a "Docs differ" note    |
+| `finetuning-adapters-1440.png`      | `finetuning.spec.ts` → `finetuning-adapters-1440.png`      | 0, 0, 1440, 1330  | the tab's   | an engine's adapters: the tiles, the inventory of nine adapters, steps done against steps planned |
+| `finetuning-adapter-1440.png`       | `finetuning.spec.ts` → `finetuning-adapter-1440.png`       | 0, 0, 1440, 1420  | the tab's   | one adapter the time cap cut: the notice, the loss curve with the steps not run, fit, shape, card |
+| `finetuning-job-1440.png`           | `finetuning.spec.ts` → `finetuning-job-1440.png`           | 0, 0, 1440, 1385  | the tab's   | one job of five tables: its phases, what it did about each adapter, the requests by table         |
 
 Why three files were taken again at `9babc22`: that change added one launch
 and its two evaluations to the mock (ADR 0038,
@@ -74,6 +80,16 @@ in frame. The top bar of these four now also carries the "Built with" links
 (the Apache Beam logo and "Dataflow" as text), covered by
 [`ATTRIBUTION.md`](../../ATTRIBUTION.md); the INTRO strip shows the Beam and
 vLLM logos it lists too.
+
+The three `finetuning-*` captures show the mock's five invented launches of
+`b5_nemo_safe_synthesizer`
+([`packages/mock/src/finetuning.ts`](../../packages/mock/src/finetuning.ts)):
+their steps, losses, seconds and token counts follow the mechanisms that file
+states (steps done are the smaller of the plan and what the cap allows), not
+a measurement. The base model's card on the adapter's page is the
+compatibility registry's own entry, with the link to the checkpoint's public
+card. What real launches showed is in
+[the design document](../../../docs/designs/2026-12-17-fine-tuning-telemetry.md).
 
 The numbers in `evaluation-adjusted-keys-1440.png` are the mock's: per table,
 the landed rows, the distinct declared-key tuples and the source's key-repeat

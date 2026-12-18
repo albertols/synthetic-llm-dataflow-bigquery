@@ -38,8 +38,8 @@ test interchangeability via `isinstance(client, ModelClient)`. It is a
 `TextCompletionClient` too (ADR 0054): `complete_text` answers a schema
 prompt with JSON lines of the same rows.
 
-Design: docs/DESIGN.md §2 Engines
-(ADR 0054).
+Design: docs/DESIGN.md §2 Engines; §7 Validation and the dead-letter queue
+(ADR 0054, 0056).
 """
 
 # f-string fields keep single quotes: yapf 0.43 cannot parse PEP 701
@@ -52,9 +52,11 @@ import hashlib
 import json
 import re
 from collections.abc import Mapping, Sequence
-from typing import Any
+from typing import Any, NamedTuple
 
 from sdfb_core.engines.base import Completion
+
+from sdfb_beam.handlers.serving_meter import ServingMeter
 
 # The columns a schema prompt names, as NeMo Safe Synthesizer writes one:
 # `"column":<unk>` for each (ADR 0054).
@@ -62,6 +64,13 @@ _PROMPT_COLUMN = re.compile(r'"([^"]+)":<unk>')
 # Records in one fake completion: more than one, so a caller that expects
 # several rows per completion is exercised.
 FAKE_RECORDS_PER_COMPLETION = 3
+
+
+class _Usage(NamedTuple):
+  """What a completion's `usage` holds."""
+
+  prompt_tokens: int
+  completion_tokens: int
 
 
 class FakeModelClient:
@@ -92,6 +101,9 @@ class FakeModelClient:
     self.adapter_pools: dict[str, list[dict]] = {}
     # The schema each `complete_text` call was given (None: unguided).
     self.schemas_seen: list[Mapping[str, object] | None] = []
+    # ADR 0056: the requests counted for `serving_telemetry` rows, as the
+    # vLLM client counts its own. None until `meter_requests` asks.
+    self._meter: ServingMeter | None = None
 
   @property
   def mode(self) -> str:
@@ -177,7 +189,28 @@ class FakeModelClient:
                        separators=(",", ":")))
       completions.append(
           Completion(text="\n".join(lines), finish_reason="stop"))
+    if self._meter is not None:
+      # A server's `usage`, counted in words: the same call, the same
+      # numbers.
+      asked = len(prompt.split())
+      self._meter.begin()
+      self._meter.end([(0.0, _Usage(asked, len(completion.text.split())))
+                       for completion in completions])
     return completions
+
+  def meter_requests(self, sample_seconds: float) -> None:  # pylint: disable=unused-argument
+    """Count `complete_text` requests from now on (ADR 0056). There is no
+        server to sample, whatever ``sample_seconds`` says."""
+    if self._meter is None:
+      self._meter = ServingMeter()
+
+  def drain_telemetry(self) -> dict[str, Any] | None:
+    """What was counted since the last call, as columns of a
+        `serving_telemetry` row; None when nothing was."""
+    row = self._meter.drain() if self._meter is not None else None
+    if row is not None:
+      row["server"] = {"fake": True}
+    return row
 
   @staticmethod
   def _hash(

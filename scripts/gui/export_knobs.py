@@ -117,6 +117,12 @@ _COMPOSER_HELPERS = REPO / "composer" / "sdfb_batches.py"
 _COMPOSER_OVERLAY = REPO / "composer" / "sdfb_env.yaml"
 _FLEX = REPO / "docker" / "flex_template_metadata.json"
 _THRESHOLDS = REPO / "config" / "thresholds.yml"
+# Where each staged checkpoint's hub repository, pinned revision and licence
+# are recorded: the table the weights are fetched from, once, and the file
+# that names the one checkpoint staged another way.
+_STAGED_BASES = REPO / "scripts" / "weights" / "nemo_bases.py"
+_STAGED_MODELS = REPO / "config" / "models.yml"
+_MODEL_CARDS = "https://huggingface.co/"
 _MEASURED_SCRIPTS = (
     REPO / "scripts" / "doc" / "make_throughput_figures.py",
     REPO / "scripts" / "doc" / "make_ws5_figures.py",
@@ -1334,6 +1340,82 @@ def build() -> dict[str, Any]:
   }
 
 
+def _staged_bases() -> dict[str, Any]:
+  """`scripts/weights/nemo_bases.py`'s table, by registry key. The module is
+  registered while it loads: its dataclass is declared with postponed
+  annotations, which are resolved through `sys.modules`."""
+  name = "gui_export_nemo_bases"
+  spec = importlib.util.spec_from_file_location(name, _STAGED_BASES)
+  module = importlib.util.module_from_spec(spec)
+  sys.modules[name] = module
+  try:
+    spec.loader.exec_module(module)
+  finally:
+    sys.modules.pop(name, None)
+  return {base.key: base for base in module.CANDIDATES}
+
+
+def build_models() -> dict[str, Any]:
+  """The served models and GPU profiles of the compatibility registry (ADR
+  0055), for the GUI's model card: each staged checkpoint with the hub
+  repository, pinned revision and licence its weights were fetched from.
+
+  Nothing is typed here. The serving facts are `registry.yaml`'s; the hub
+  repository, revision and licence are the staging table's
+  (`scripts/weights/nemo_bases.py`), or `config/models.yml`'s for the
+  checkpoint that table does not hold. The link is the checkpoint's own card:
+  a page to read, never a place the pipeline downloads from at run time."""
+  from sdfb_core.compatibility.registry import registry
+
+  loaded = registry()
+  bases = _staged_bases()
+  listed = yaml.safe_load(_STAGED_MODELS.read_text(encoding="utf-8"))["models"]
+  models = []
+  for key, model in loaded.models.items():
+    base = bases.get(key)
+    entry = listed.get(key) or {}
+    hub = base.hf_repo if base is not None else entry.get("hf_repo")
+    models.append({
+        "id": key,
+        "path": model.path,
+        "family": model.family,
+        "context": model.context,
+        "dtype": model.dtype,
+        "weights_gb": model.weights_gb,
+        "load_gib": model.load_gib,
+        "kv_bytes_per_token": model.kv_bytes_per_token,
+        "hub_repo": hub,
+        "revision": base.revision if base is not None else None,
+        "licence": base.licence if base is not None else entry.get("license"),
+        "card_url": f"{_MODEL_CARDS}{hub}" if hub else None,
+        "known": base.known if base is not None else entry.get("description"),
+    })
+  return {
+      "generated_by": "scripts/gui/export_knobs.py",
+      "note": "Generated; do not edit. The compatibility registry "
+              "(sdfb_core/compatibility/registry.yaml, ADR 0055) with each "
+              "checkpoint's hub repository, revision and licence "
+              "(scripts/weights/nemo_bases.py, config/models.yml).",
+      "gpus": [{
+          "id": name,
+          "machine_type": gpu.machine_type,
+          "accelerator": gpu.accelerator,
+          "memory_gib": gpu.memory_gib,
+          "compute_capability": gpu.compute_capability,
+          "dtype": gpu.dtype,
+          "cost_rank": gpu.cost_rank,
+      } for name, gpu in loaded.gpus.items()],
+      "families": [{
+          "name": family.name,
+          "match": family.match,
+          "nemo": family.nemo,
+          "float16": family.float16,
+          "evidence": family.evidence,
+      } for family in loaded.families],
+      "models": models,
+  }
+
+
 def build_all() -> dict[str, dict[str, Any]]:
   """Every file this exporter owns, keyed by name; `exported_from` stamped."""
   docs = {
@@ -1341,6 +1423,7 @@ def build_all() -> dict[str, dict[str, Any]]:
       "knob_guides.json": build_guides(),
       "relationships.json": build_relationships(),
       "dlq_rules.json": build_dlq_rules(),
+      "models.json": build_models(),
   }
   provenance = _exported_from(list(docs.values()))
   for doc in docs.values():

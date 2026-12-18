@@ -753,6 +753,88 @@ today's 21-column row and one `generation_record_degraded` WARNING with the
 [`pipeline.py::_BuildValidationRunDoFn`](../packages/sdfb-beam/src/sdfb_beam/pipeline.py),
 [`cli/run_pipeline.py::prepare_record_base`](../packages/sdfb-beam/src/sdfb_beam/cli/run_pipeline.py).
 
+### 7.2 The adapters a job trained or reused
+
+A launch of an engine that fine-tunes writes one more row per table, to
+`adapter_fits` in the dataset `validation_runs` is in: the adapter's shape
+(method, rank, modules, trained parameters), its fit's report and loss curve,
+and whether this job trained the adapter or found it in the adapter store. A
+reuse is a row too, so the jobs that share an `adapter_key` are the adapter's
+lineage. The row carries `validation_runs`' identity columns and joins to the
+config snapshot on `run_id`.
+
+```mermaid
+flowchart LR
+  classDef beam  fill:#eb6834,color:#fff,stroke:#b44f26
+  classDef store fill:#2a78d6,color:#fff,stroke:#1d5599
+
+  F["🔀 FitAdapter<br/>fits or finds"]:::beam
+  S[("🪣 adapter store<br/>manifest · curve · origin")]:::store
+  G["🔀 generation<br/>waits on the fits"]:::beam
+  B["🔀 BuildAdapterFitRow<br/>behind a shuffle"]:::beam
+  T[("🗄️ adapter_fits<br/>one row per table")]:::store
+  F --> S
+  F --> G
+  F -.-> B
+  S --> B -->|best-effort load| T
+```
+
+The rows are a record of the run and never a part of it. A table that is
+absent or narrower is left alone, with one `telemetry_table_skipped` WARNING
+that carries the `bq mk` line; a row that cannot be built or a load that fails
+is a WARNING too, and the job goes on. The fit's manifest and its key are
+untouched: the curve and the origin are two files beside it that nothing
+serving an adapter reads
+([ADR 0056](adr/0056-model-side-telemetry.md)). Code:
+[`sdfb_core/telemetry.py`](../packages/sdfb-core/src/sdfb_core/telemetry.py),
+[`b5_nemo_safe_synthesizer/telemetry.py`](../packages/sdfb-core/src/sdfb_core/engines/b5_nemo_safe_synthesizer/telemetry.py),
+[`dofns/telemetry.py`](../packages/sdfb-beam/src/sdfb_beam/dofns/telemetry.py),
+[`cli/run_pipeline.py::telemetry_tables`](../packages/sdfb-beam/src/sdfb_beam/cli/run_pipeline.py).
+
+### 7.3 What the model server did for a table
+
+The same launch writes, to `serving_telemetry` beside it, one row per
+generation bundle and process of each table that has an adapter. Three
+readings meet in it, each taken where it is cheapest.
+
+```mermaid
+flowchart LR
+  classDef beam  fill:#eb6834,color:#fff,stroke:#b44f26
+  classDef gpu   fill:#7a3fd1,color:#fff,stroke:#5a2f9d
+  classDef store fill:#2a78d6,color:#fff,stroke:#1d5599
+  classDef cpu   fill:#1baf7a,color:#fff,stroke:#127a55
+
+  E["⚙️ engine<br/>rows drawn, refused"]:::cpu
+  C["⚙️ model client<br/>requests, seconds, tokens"]:::cpu
+  V["🧠 vLLM server<br/>cumulative /metrics"]:::gpu
+  P["⚙️ sampler thread<br/>one process per worker"]:::cpu
+  W["🔀 finish_bundle<br/>reads memory"]:::beam
+  T[("🗄️ serving_telemetry<br/>one row per bundle")]:::store
+  E --> C --> V
+  V -.-> P
+  E --> W
+  C --> W
+  P --> W -->|best-effort load| T
+```
+
+| Reading | Scope | Taken |
+|---|---|---|
+| requests, seconds, tokens of each answer's `usage` | the table | beside each request: two clock reads |
+| rows asked, drawn, valid, refused by reason | the table | at the end of each batch |
+| the server's token counters and latency histograms, KV cache, queue, GPU | the worker | every `serving.telemetry_sample_seconds` on a thread of its own |
+
+Every number is what was gained since the process's previous row, so a reader
+sums rows and takes the maximum of the peaks. The server's series are the
+worker's and never a table's: vLLM labels them by the served base model, not
+by adapter. The end of a bundle makes no request; in a process with nothing
+else in flight it waits at most a quarter of a second for the sampler's
+closing reading, so the row holds what the bundle's last requests did.
+`serving.telemetry_sample_seconds: 0` reads no server and starts no thread.
+Code:
+[`handlers/serving_meter.py`](../packages/sdfb-beam/src/sdfb_beam/handlers/serving_meter.py),
+[`handlers/vllm_client.py::meter_requests`](../packages/sdfb-beam/src/sdfb_beam/handlers/vllm_client.py),
+[`dofns/generate.py::finish_bundle`](../packages/sdfb-beam/src/sdfb_beam/dofns/generate.py).
+
 ## 8. Configuration
 
 Relational structure is configuration, in
@@ -943,6 +1025,7 @@ record; the section is where this document summarizes it.
 | 0051 | [§11 Evaluation (sdfb-evaluation)](#11-evaluation-sdfb-evaluation) | [A generation records how it produced each column, and the evaluation reads it](adr/0051-column-routes-on-record.md) |
 | 0054 | [§2 Engines](#2-engines-and-the-llm-as-a-distribution-estimator) | [NeMo Safe Synthesizer fine-tunes a base model once per table, inside the job, and the job's vLLM server writes the rows (`b5_nemo_safe_synthesizer`)](adr/0054-b5-nemo-safe-synthesizer.md) |
 | 0055 | [§3 Serving](#3-serving-a-vllm-server-owned-by-the-engine) | [One compatibility registry decides what a launch serves with: the model stays, and the dtype, the context and the GPU give way](adr/0055-serving-compatibility-registry.md) |
+| 0056 | [§7 Validation and the dead-letter queue](#7-validation-and-the-dead-letter-queue) | [A job records its adapters and their fits in BigQuery, beside `validation_runs`: a row per table, built from the adapter store and loaded best effort](adr/0056-model-side-telemetry.md) |
 <!-- adr-map:end -->
 
 ## 10. Figure provenance
@@ -1140,4 +1223,8 @@ and it is not part of the Dataflow Solution Guides copy
 services (Looker, Looker Studio, Dataplex) stay out
 ([ADR 0001](adr/0001-no-managed-gcp-services.md)); the rule that allows this
 GUI and keeps them out is [ADR 0042](adr/0042-self-hosted-platform-gui.md).
+Its FINE-TUNING section reads the two telemetry tables of §7.3 the same way,
+with a sub-section per engine that fine-tunes
+([ADR 0056](adr/0056-model-side-telemetry.md) D9; what its numbers mean:
+[the design document](designs/2026-12-17-fine-tuning-telemetry.md) §4 to §6).
 Code: [`gui/apps/web/src/router.tsx`](../gui/apps/web/src/router.tsx).

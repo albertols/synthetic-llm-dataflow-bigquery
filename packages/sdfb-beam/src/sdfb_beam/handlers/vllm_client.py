@@ -59,8 +59,10 @@ REFs:
   - https://docs.vllm.ai/en/latest/serving/openai_compatible_server.html
 
 Design: docs/DESIGN.md §1 Architecture; §2 Engines; §3 Serving;
-§4 Relational generation; §5 Fidelity; §6 Throughput; §8 Configuration
-(ADR 0001, 0011, 0012, 0013, 0014, 0030, 0033, 0034, 0043, 0050, 0054, 0055).
+§4 Relational generation; §5 Fidelity; §6 Throughput;
+§7 Validation and the dead-letter queue; §8 Configuration
+(ADR 0001, 0011, 0012, 0013, 0014, 0030, 0033, 0034, 0043, 0050, 0054, 0055,
+0056).
 """
 
 # Heavy or optional dependencies are imported lazily, where they are used.
@@ -68,6 +70,7 @@ Design: docs/DESIGN.md §1 Architecture; §2 Engines; §3 Serving;
 
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import re
@@ -88,6 +91,11 @@ from sdfb_core.engines.base import (
 from sdfb_core.observability import log_milestone
 
 from sdfb_beam.gcs import localize_gcs_prefix, split_gs_uri
+from sdfb_beam.handlers.serving_meter import (
+    SAMPLER_PORT_OFFSET,
+    ServingMeter,
+    sampler_for,
+)
 
 if TYPE_CHECKING:  # pragma: no cover - typing only, no runtime import
   import subprocess
@@ -118,6 +126,10 @@ _HTTP_OK = 200
 # subprocess handle when its owner tears down while siblings are still bound).
 _SETUP_LOCK = threading.Lock()
 _SERVER_REFS: dict[str, int] = {}
+# Guards a client's one `ServingMeter` (ADR 0056). Not `_SETUP_LOCK`: that
+# one is held for the minutes a server takes to start, and a request of a
+# table whose server is up must not wait behind another table's.
+_METER_LOCK = threading.Lock()
 
 # WS6 F2 (2026-07-27_11_32_51 E2E): a doomed server was re-pulled and
 # re-spawned on EVERY generate_json() call — 52 cycles over 50 minutes with
@@ -385,6 +397,18 @@ def _assert_dtype_supported(
         f"vllm_dtype=auto) {floor} " + _sub_ampere_remedy(model_type))
 
 
+@functools.cache
+def _installed_version(package: str) -> str | None:
+  """The release of ``package`` installed beside this process, or None;
+    read once a process."""
+  from importlib import metadata
+
+  try:
+    return metadata.version(package)
+  except metadata.PackageNotFoundError:
+    return None
+
+
 class _PortMutex:
   """Cross-PROCESS mutex for the spawn window: a bound loopback port.
 
@@ -514,6 +538,14 @@ class VLLMModelClient:
     self.served_context: int | None = None
     self._server_log: str | None = None
     self._tees: list[Any] = []
+    # ADR 0056: this client's requests, counted for the job's
+    # `serving_telemetry` rows. None until `meter_requests` asks for it, on
+    # a worker: a meter holds a lock, and nothing counts for a launch that
+    # records nothing.
+    self._meter: ServingMeter | None = None
+    # Seconds this client's own server took to be ready (None: it bound to
+    # one a sibling started).
+    self._ready_seconds: float | None = None
 
   @property
   def base_url(self) -> str:
@@ -667,7 +699,8 @@ class VLLMModelClient:
     _SPAWN_FAILURES[self.base_url] = 0
     self._client = self._build_openai_client()
     self._bind_server_locked()
-    log_milestone("vllm_ready", seconds=round(time.monotonic() - t0, 1))
+    self._ready_seconds = round(time.monotonic() - t0, 1)
+    log_milestone("vllm_ready", seconds=self._ready_seconds)
     log_milestone(
         "model_client_setup_done", seconds=round(time.monotonic() - t0, 1))
     logger.info("vLLM server ready at %s", self.base_url)
@@ -938,7 +971,8 @@ class VLLMModelClient:
       request["top_p"] = top_p
     if top_k is not None:
       request["extra_body"]["top_k"] = top_k
-    response = self._client.chat.completions.create(**request)
+    response = self._metered_request(
+        lambda: self._client.chat.completions.create(**request))
 
     out: list[dict] = []
     for choice in response.choices:
@@ -1002,8 +1036,14 @@ class VLLMModelClient:
     extra: dict[str, object] = {"repetition_penalty": repetition_penalty}
     if json_schema is not None:
       extra["structured_outputs"] = {"json": dict(json_schema)}
+    # ADR 0056: per request, the seconds it took and its answer's `usage`.
+    # Two clock reads and an append beside a request that takes seconds;
+    # one addition under a lock for the whole batch, after it.
+    meter = self._meter
+    answers: list[tuple[float, Any]] = []
 
     def one(seed: int) -> Completion:
+      sent = time.monotonic()
       try:
         response = client.completions.create(
             model=model,
@@ -1019,16 +1059,25 @@ class VLLMModelClient:
         # One request lost is one seed without a text: the caller draws
         # again. Every request lost is a server that is not there.
         errors.append(error)
+        answers.append((time.monotonic() - sent, None))
         return Completion("", FINISH_ERROR)
+      answers.append((time.monotonic() - sent, getattr(response, "usage",
+                                                       None)))
       choice = response.choices[0]
       return Completion(choice.text or "", choice.finish_reason or "stop")
 
     if not seeds:
       return []
-    with ThreadPoolExecutor(
-        max_workers=max(1, min(max_in_flight, len(seeds))),
-        thread_name_prefix="sdfb-complete") as pool:
-      completions = list(pool.map(one, seeds))
+    if meter is not None:
+      meter.begin()
+    try:
+      with ThreadPoolExecutor(
+          max_workers=max(1, min(max_in_flight, len(seeds))),
+          thread_name_prefix="sdfb-complete") as pool:
+        completions = list(pool.map(one, seeds))
+    finally:
+      if meter is not None:
+        meter.end(answers, failures=len(errors))
     if errors:
       log_milestone(
           "completion_requests_failed",
@@ -1041,6 +1090,74 @@ class VLLMModelClient:
       if len(errors) == len(seeds):
         raise errors[0]
     return completions
+
+  # ------------------------------------------------------------------
+  # Telemetry (ADR 0056)
+  # ------------------------------------------------------------------
+
+  def meter_requests(self, sample_seconds: float) -> None:
+    """Count this client's requests from now on, for the job's
+        `serving_telemetry` rows; idempotent.
+
+        ``sample_seconds`` is `serving.telemetry_sample_seconds`: how often
+        this process's sampler reads the server's `/metrics` and the GPU
+        while requests are in flight, on a thread of its own. 0 reads
+        neither and starts no thread; the requests are still counted. Under
+        ``cross_process`` one process per worker samples: a loopback port
+        beside the server's is the lock.
+        """
+    with _METER_LOCK:
+      if self._meter is not None:
+        return
+      lock = (self.host,
+              self.port + SAMPLER_PORT_OFFSET) if self.cross_process else None
+      self._meter = ServingMeter(
+          sampler_for(
+              f"http://{self.host}:{self.port}/metrics",
+              period_s=sample_seconds,
+              lock=lock))
+
+  def drain_telemetry(self) -> dict[str, Any] | None:
+    """What this client counted, and what its process sampled of the
+        server, since the last call, as columns of a `serving_telemetry`
+        row; None when nothing was, or when nothing is counted. No request
+        is made here; an idle process waits a quarter of a second at most
+        for the sampler's closing reading (`ServingMeter.drain`)."""
+    meter = self._meter
+    row = meter.drain() if meter is not None else None
+    if row is not None:
+      row["server"] = self._server_facts()
+    return row
+
+  def _server_facts(self) -> dict[str, Any]:
+    """What this client knows of its server, for the row's `server`."""
+    kwargs = self._server_kwargs()
+    return {
+        "vllm": _installed_version("vllm"),
+        "dtype": kwargs.get("dtype"),
+        "max_model_len": self.served_context,
+        "gpu_memory_utilization": kwargs.get("gpu-memory-utilization"),
+        "flags": sorted(self.server_flags),
+        "adapters": len(self._adapter_names or ()),
+        "cross_process": self.cross_process,
+        "ready_seconds": self._ready_seconds,
+    }
+
+  def _metered_request(self, send: Any) -> Any:
+    """``send()``, counted when this client's requests are (ADR 0056)."""
+    meter = self._meter
+    if meter is None:
+      return send()
+    meter.begin()
+    sent = time.monotonic()
+    usage = None
+    failed = 1
+    try:
+      response = send()
+      usage, failed = getattr(response, "usage", None), 0
+      return response
+    finally:
+      meter.end([(time.monotonic() - sent, usage)], failures=failed)
 
   # ------------------------------------------------------------------
   # Internals — heavy imports stay inside these (laptop-importable class).

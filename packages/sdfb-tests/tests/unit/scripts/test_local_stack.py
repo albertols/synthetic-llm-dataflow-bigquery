@@ -57,6 +57,7 @@ from sdfb_beam.cli import run_pipeline as launcher
 from sdfb_beam.handlers.vllm_local_client import SERVER_BIN_ENV
 from sdfb_core.config.catalogue import CACHES
 from sdfb_core.config.model import value_of
+from sdfb_core.telemetry import TABLE_COLUMNS, sibling_table
 from sdfb_core.config.resolve import parse_config_text, resolve
 from sdfb_core.config.salt import settings_salt
 from sdfb_core.contracts.relationships import parse_relationship_model
@@ -514,6 +515,8 @@ def test_seed_provisions_every_schema_a_deployment_does():
       ("synthetic_data_quality", "dlq"),
       ("synthetic_data_quality", "validation_runs"),
       ("synthetic_data_quality", "fk_fanout_stats"),
+      ("synthetic_data_quality", "adapter_fits"),
+      ("synthetic_data_quality", "serving_telemetry"),
       ("synthetic_rag", "freetext_pools"),
       ("synthetic_rag", "rag_chunks"),
       ("synthetic_rag", "source_table_stats"),
@@ -589,12 +592,16 @@ def test_local_example_configs_pin_the_environment_not_the_run(name):
   # Every store the file names is a table the seed step creates, and every
   # table the seed step creates in a store dataset is a store the file names.
   # Landing-table schemas kept beside them (a deployment's own target
-  # tables) live in other datasets and are not stores.
+  # tables) live in other datasets and are not stores. A telemetry table has
+  # no key of its own: it is the one beside `validation_runs` (ADR 0056).
   seed = _load("seed_emulators")
   named = {
       config.io.dlq_table, config.io.validation_runs_table,
       config.io.freetext_pools_table, config.io.source_stats_table,
       config.io.fk_fanout_stats_table, config.io.rag_chunks_table
+  } | {
+      sibling_table(config.io.validation_runs_table, table)
+      for table in TABLE_COLUMNS
   }
   store_datasets = {fqn.split(".")[1] for fqn in named}
   provisioned = {

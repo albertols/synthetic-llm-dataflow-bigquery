@@ -392,11 +392,18 @@ def launch_rows(client: Any, run_id: str) -> list[dict[str, Any]]:
     evaluation scores: the loop hands them to the evaluator and keeps them
     in the ledger (`history.py`).
     """
+  return _rows_of_launch(client, "validation_runs", run_id)
+
+
+def _rows_of_launch(client: Any, table: str,
+                    run_id: str) -> list[dict[str, Any]]:
+  """The rows launch `run_id` wrote to `table` of the quality dataset,
+    oldest first, as JSON cells."""
   from google.cloud import bigquery  # pylint: disable=import-outside-toplevel
   project = emulator_shims.DEFAULT_PROJECT
   job = client.query(
       "SELECT * FROM "
-      f"`{project}.{seed_emulators.QUALITY_DATASET}.validation_runs` "
+      f"`{project}.{seed_emulators.QUALITY_DATASET}.{table}` "
       "WHERE run_id = @run OR STARTS_WITH(run_id, CONCAT(@run, '-')) "
       "ORDER BY created_at",
       job_config=bigquery.QueryJobConfig(query_parameters=[
@@ -405,6 +412,22 @@ def launch_rows(client: Any, run_id: str) -> list[dict[str, Any]]:
   return [{
       column: json_cell(value) for column, value in row.items()
   } for row in job.result()]
+
+
+def telemetry_rows(client: Any, run_id: str) -> dict[str, list[dict[str, Any]]]:
+  """The rows launch `run_id` wrote to the telemetry tables (ADR 0056), by
+    table: what it recorded about its adapters and its model server. Like
+    the `validation_runs` rows, the emulator loses them at its next reset,
+    so the loop keeps them in the ledger. A table the emulator does not
+    have, or that does not answer, gives no row: the run is kept without."""
+  from google.api_core import exceptions  # pylint: disable=import-outside-toplevel
+  rows: dict[str, list[dict[str, Any]]] = {}
+  for table in history.TELEMETRY_TABLES:
+    try:
+      rows[table] = _rows_of_launch(client, table, run_id)
+    except exceptions.GoogleAPIError:
+      rows[table] = []
+  return rows
 
 
 def landed_tables(rows: Sequence[Mapping[str, Any]],
@@ -1347,11 +1370,15 @@ def facts_of(header: Mapping[str, Any], args: argparse.Namespace,
   }
 
 
-def keep(run: str, run_dir: Path, rows: Sequence[Mapping[str, Any]],
-         facts: Mapping[str, Any]) -> str:
+def keep(run: str,
+         run_dir: Path,
+         rows: Sequence[Mapping[str, Any]],
+         facts: Mapping[str, Any],
+         telemetry: Mapping[str, list[dict[str, Any]]] | None = None) -> str:
   """Write the run's ledger entry and publish it to the run history; one
     line saying what happened. A run whose evaluation cannot be traced to
-    its generation stays in the ledger, unpublished."""
+    its generation stays in the ledger, unpublished. ``telemetry`` is the
+    launch's rows of the telemetry tables (`telemetry_rows`)."""
   from google.api_core import exceptions  # pylint: disable=import-outside-toplevel
   written = [
       path for path in (run_dir / "evaluation").iterdir() if path.is_dir()
@@ -1360,7 +1387,8 @@ def keep(run: str, run_dir: Path, rows: Sequence[Mapping[str, Any]],
       run,
       validation_runs=[dict(row) for row in rows],
       evaluation=written[0],
-      facts=dict(facts))
+      facts=dict(facts),
+      telemetry=telemetry)
   reasons = history.unlinked(entry)
   if reasons:
     return "history: kept in the ledger, not published: " + "; ".join(reasons)
@@ -1481,7 +1509,8 @@ def run_once(args: argparse.Namespace,
   if not args.no_history:
     print(
         keep(run, run_dir, rows,
-             facts_of(header, args, report, board, rows, sweep)))
+             facts_of(header, args, report, board, rows, sweep),
+             telemetry_rows(client, run_id) if rows else None))
   if note := seed_emulators.tired(client):
     print(note, file=sys.stderr)
   return board

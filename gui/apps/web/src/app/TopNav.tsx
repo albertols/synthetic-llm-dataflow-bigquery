@@ -1,5 +1,5 @@
 import { Link } from "@tanstack/react-router";
-import { Ellipsis, Gauge, Orbit, SlidersHorizontal, Sparkles, type LucideIcon } from "lucide-react";
+import { Ellipsis, Gauge, Layers, Orbit, SlidersHorizontal, Sparkles, type LucideIcon } from "lucide-react";
 
 import { DataSourceBadge } from "@/components/DataSourceBadge";
 import { GITHUB_LINKS, GithubLinks, GithubMark } from "@/components/GithubLinks";
@@ -20,18 +20,29 @@ import { BrandLockup } from "./BrandLockup";
 import { BUILT_WITH, BuiltWith } from "./BuiltWith";
 import { ProductMark } from "./ProductMark";
 
-type TabLink = { to: "/" | "/evaluation" | "/rag" | "/config"; label: string; icon: LucideIcon; exact: boolean };
+type TabLink = {
+  to: "/" | "/evaluation" | "/rag" | "/fine-tuning" | "/config";
+  label: string;
+  /**
+   * What the tab reads below 1024 px, where five full labels do not fit; the link keeps `label` as
+   * its name. The widths in this file were measured with the BigQuery badge, the longer of the two.
+   */
+  short?: string;
+  icon: LucideIcon;
+  exact: boolean;
+};
 
-/** The four tabs, in order. Labels render upper case; the DOM keeps sentence case for screen readers. */
+/** The five tabs, in order. Labels render upper case; the DOM keeps sentence case for screen readers. */
 export const TABS: readonly TabLink[] = [
   { to: "/", label: "Intro", icon: Sparkles, exact: true },
   { to: "/evaluation", label: "Evaluation", icon: Gauge, exact: false },
   { to: "/rag", label: "RAG", icon: Orbit, exact: false },
+  { to: "/fine-tuning", label: "Fine-tuning", short: "Tuning", icon: Layers, exact: false },
   { to: "/config", label: "Config", icon: SlidersHorizontal, exact: false },
 ];
 
 /**
- * Below 1180 px the brand and theme choices, the GitHub links and the "built
+ * Below 1360 px the brand and theme choices, the GitHub links and the "built
  * with" links fold into one menu, so the tabs keep their room and a phone's
  * header stays one row.
  */
@@ -97,7 +108,8 @@ export function TopNav() {
           aria-label="Synthetic Platform — Intro"
         >
           <ProductMark />
-          <span className="text-[15px] font-semibold tracking-tight">Synthetic Platform</span>
+          {/* Five tabs and the product's name do not fit on one row between 768 and 900 px: the mark stays. */}
+          <span className="text-[15px] font-semibold tracking-tight md:max-[899px]:hidden">Synthetic Platform</span>
         </Link>
         <BrandLockup />
 
@@ -106,24 +118,32 @@ export function TopNav() {
           className="order-last -mx-4 w-[calc(100%+2rem)] overflow-x-auto border-t border-border px-2 md:order-none md:mx-0 md:ml-4 md:w-auto md:border-0 md:px-0"
         >
           <ul className="flex w-full min-w-max items-center gap-1 md:w-auto md:gap-0.5">
-            {TABS.map(({ to, label, icon: Icon, exact }) => (
+            {TABS.map(({ to, label, short, icon: Icon, exact }) => (
               <li key={to} className="flex-1 md:flex-none">
                 <Link
                   to={to}
+                  aria-label={short ? label : undefined}
                   activeOptions={{ exact, includeSearch: false }}
                   activeProps={{ "aria-current": "page", "data-active": "true" }}
                   className={cn(
-                    "group relative flex h-11 items-center justify-center gap-2 rounded-md px-3 font-mono text-xs font-semibold tracking-[0.12em] text-text-2 uppercase transition-colors md:h-9",
+                    "group relative flex h-11 items-center justify-center gap-2 rounded-md px-2 font-mono text-xs font-semibold tracking-[0.12em] text-text-2 uppercase transition-colors sm:px-3 md:h-9",
                     "hover:bg-surface-3 hover:text-text-1",
                     "data-[active=true]:text-text-1",
                     "after:absolute after:inset-x-3 after:-bottom-px after:h-0.5 after:rounded-full after:bg-accent after:opacity-0 data-[active=true]:after:opacity-100 md:after:-bottom-[11px]",
                   )}
                 >
                   <Icon
-                    className="hidden size-4 text-text-3 group-data-[active=true]:text-accent-text sm:block"
+                    className="hidden size-4 text-text-3 group-data-[active=true]:text-accent-text min-[1080px]:block"
                     aria-hidden="true"
                   />
-                  {label}
+                  {short ? (
+                    <>
+                      <span className="lg:hidden">{short}</span>
+                      <span className="hidden lg:inline">{label}</span>
+                    </>
+                  ) : (
+                    label
+                  )}
                 </Link>
               </li>
             ))}
@@ -131,13 +151,16 @@ export function TopNav() {
         </nav>
 
         <div className="ml-auto flex items-center gap-1">
-          <BuiltWith className="mr-1 hidden border-r border-border pr-2 min-[1180px]:flex" />
+          <BuiltWith
+            className="mr-1 hidden border-r border-border pr-2 min-[1360px]:flex"
+            words={source.mode !== "bigquery"}
+          />
           <DataSourceBadge source={source} />
-          <div className="hidden items-center gap-1 min-[1180px]:flex">
+          <div className="hidden items-center gap-1 min-[1360px]:flex">
             <AppearanceMenu />
             <GithubLinks />
           </div>
-          <div className="min-[1180px]:hidden">
+          <div className="min-[1360px]:hidden">
             <CompactMenu />
           </div>
         </div>

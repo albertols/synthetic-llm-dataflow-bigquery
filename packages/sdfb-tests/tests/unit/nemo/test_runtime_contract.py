@@ -33,6 +33,7 @@ from sdfb_core.engines.b5_nemo_safe_synthesizer import (
     frame,
 )
 from sdfb_core.engines.b5_nemo_safe_synthesizer.artifact import RUNTIME
+from sdfb_core.engines.b5_nemo_safe_synthesizer.telemetry import PROGRESS_NAME
 
 _RUNTIME_ROOT = Path(__file__).resolve().parents[5] / "packages" / "sdfb-nemo"
 _PACKAGE = _RUNTIME_ROOT / "src" / "sdfb_nemo"
@@ -70,6 +71,11 @@ def test_both_sides_know_the_same_model_families():
 
 def test_both_sides_name_the_manifest_alike():
   assert _constants(_PACKAGE / "fit.py")["MANIFEST_NAME"] == MANIFEST_NAME
+
+
+def test_both_sides_name_the_curve_file_alike():
+  # The fit writes it, the generator reads it; neither imports the other.
+  assert _constants(_PACKAGE / "fit.py")["PROGRESS_NAME"] == PROGRESS_NAME
 
 
 def test_the_exit_statuses_are_the_runtimes():

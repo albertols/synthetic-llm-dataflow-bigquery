@@ -1,0 +1,254 @@
+{
+  "generated_by": "scripts/gui/export_knobs.py",
+  "note": "Generated; do not edit. The compatibility registry (sdfb_core/compatibility/registry.yaml, ADR 0055) with each checkpoint's hub repository, revision and licence (scripts/weights/nemo_bases.py, config/models.yml).",
+  "gpus": [
+    {
+      "id": "l4",
+      "machine_type": "g2-standard-8",
+      "accelerator": "nvidia-l4",
+      "memory_gib": 22.5,
+      "compute_capability": "8.9",
+      "dtype": "bfloat16",
+      "cost_rank": 2
+    },
+    {
+      "id": "t4",
+      "machine_type": "n1-standard-8",
+      "accelerator": "nvidia-tesla-t4",
+      "memory_gib": 15.0,
+      "compute_capability": "7.5",
+      "dtype": "float16",
+      "cost_rank": 1
+    },
+    {
+      "id": "a100",
+      "machine_type": "a2-highgpu-1g",
+      "accelerator": "nvidia-tesla-a100",
+      "memory_gib": 40.0,
+      "compute_capability": "8.0",
+      "dtype": "bfloat16",
+      "cost_rank": 3
+    }
+  ],
+  "families": [
+    {
+      "name": "gemma",
+      "match": "gemma",
+      "nemo": false,
+      "float16": "unsafe",
+      "evidence": "float16 Gemma writes empty output (HF gemma-3-4b-it discussion 33, vLLM issue 40290), and its attention heads exceed a T4's shared memory (vLLM issues 38918, 38887): it runs in bfloat16 only, so not on a T4."
+    },
+    {
+      "name": "tinyllama",
+      "match": "tinyllama",
+      "nemo": true,
+      "float16": "assumed",
+      "evidence": "a Llama-architecture checkpoint; float16 not served here."
+    },
+    {
+      "name": "qwen",
+      "match": "qwen",
+      "nemo": true,
+      "float16": "safe",
+      "evidence": "Qwen3 4B served in float16 on a T4 (E2E 2026-07-14 onwards)."
+    },
+    {
+      "name": "llama32",
+      "match": "llama32",
+      "nemo": true,
+      "float16": "assumed",
+      "evidence": "float16 not served here."
+    },
+    {
+      "name": "smollm2",
+      "match": "smollm2",
+      "nemo": true,
+      "float16": "assumed",
+      "evidence": "float16 not served here."
+    },
+    {
+      "name": "smollm3",
+      "match": "smollm3",
+      "nemo": true,
+      "float16": "assumed",
+      "evidence": "float16 not served here."
+    },
+    {
+      "name": "mistral",
+      "match": "mistral",
+      "nemo": true,
+      "float16": "assumed",
+      "evidence": "float16 not served here."
+    },
+    {
+      "name": "nemotron",
+      "match": "nemotron",
+      "nemo": true,
+      "float16": "assumed",
+      "evidence": "float16 not served here."
+    },
+    {
+      "name": "granite",
+      "match": "granite",
+      "nemo": true,
+      "float16": "assumed",
+      "evidence": "float16 not served here."
+    }
+  ],
+  "models": [
+    {
+      "id": "gemma4_e4b",
+      "path": "gemma4/e4b-it",
+      "family": "gemma",
+      "context": 131072,
+      "dtype": "bfloat16",
+      "weights_gb": 15.99,
+      "load_gib": 9.0,
+      "kv_bytes_per_token": 86016,
+      "hub_repo": "google/gemma-4-E4B-it",
+      "revision": null,
+      "licence": "apache-2.0",
+      "card_url": "https://huggingface.co/google/gemma-4-E4B-it",
+      "known": "Gemma 4 E4B Instruct (4.5B effective params, 128K context). Dev / cost-floor."
+    },
+    {
+      "id": "qwen3_4b_instruct_2507",
+      "path": "qwen3/4b-instruct-2507",
+      "family": "qwen",
+      "context": 262144,
+      "dtype": "bfloat16",
+      "weights_gb": 8.04,
+      "load_gib": null,
+      "kv_bytes_per_token": 147456,
+      "hub_repo": "Qwen/Qwen3-4B-Instruct-2507",
+      "revision": "cdbee75f17c01a7cc42f958dc650907174af0554",
+      "licence": "apache-2.0",
+      "card_url": "https://huggingface.co/Qwen/Qwen3-4B-Instruct-2507",
+      "known": "the registry's path (config/models.yml): a bucket that already holds it for b1_rag serves b5 as it is"
+    },
+    {
+      "id": "qwen2_5_7b_instruct",
+      "path": "qwen2.5/7b-instruct",
+      "family": "qwen",
+      "context": 32768,
+      "dtype": "bfloat16",
+      "weights_gb": 15.23,
+      "load_gib": null,
+      "kv_bytes_per_token": 57344,
+      "hub_repo": "Qwen/Qwen2.5-7B-Instruct",
+      "revision": "a09a35458c702b33eeacc393d103063234e8bc28",
+      "licence": "apache-2.0",
+      "card_url": "https://huggingface.co/Qwen/Qwen2.5-7B-Instruct",
+      "known": "the registry's path (config/models.yml): a bucket that already holds it for b1_rag serves b5 as it is"
+    },
+    {
+      "id": "qwen2_5_1_5b_instruct",
+      "path": "qwen2.5/1.5b-instruct",
+      "family": "qwen",
+      "context": 32768,
+      "dtype": "bfloat16",
+      "weights_gb": 3.09,
+      "load_gib": null,
+      "kv_bytes_per_token": 28672,
+      "hub_repo": "Qwen/Qwen2.5-1.5B-Instruct",
+      "revision": "989aa7980e4cf806f80c7fef2b1adb7bc71aa306",
+      "licence": "apache-2.0",
+      "card_url": "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct",
+      "known": "a NeMo family, not run by this repository"
+    },
+    {
+      "id": "smollm3_3b",
+      "path": "smollm3/3b",
+      "family": "smollm3",
+      "context": 65536,
+      "dtype": "bfloat16",
+      "weights_gb": 6.15,
+      "load_gib": null,
+      "kv_bytes_per_token": 73728,
+      "hub_repo": "HuggingFaceTB/SmolLM3-3B",
+      "revision": "a07cc9a04f16550a088caea529712d1d335b0ac1",
+      "licence": "apache-2.0",
+      "card_url": "https://huggingface.co/HuggingFaceTB/SmolLM3-3B",
+      "known": "NeMo's own default base; the local campaign's wide tables (Metal)"
+    },
+    {
+      "id": "smollm2_1_7b_instruct",
+      "path": "smollm2/1.7b-instruct",
+      "family": "smollm2",
+      "context": 8192,
+      "dtype": "bfloat16",
+      "weights_gb": 3.42,
+      "load_gib": null,
+      "kv_bytes_per_token": 196608,
+      "hub_repo": "HuggingFaceTB/SmolLM2-1.7B-Instruct",
+      "revision": "31b70e2e869a7173562077fd711b654946d38674",
+      "licence": "apache-2.0",
+      "card_url": "https://huggingface.co/HuggingFaceTB/SmolLM2-1.7B-Instruct",
+      "known": "a NeMo family, not run by this repository"
+    },
+    {
+      "id": "tinyllama_1_1b_chat",
+      "path": "tinyllama/1.1b-chat",
+      "family": "tinyllama",
+      "context": 2048,
+      "dtype": "bfloat16",
+      "weights_gb": 2.2,
+      "load_gib": null,
+      "kv_bytes_per_token": 22528,
+      "hub_repo": "TinyLlama/TinyLlama-1.1B-Chat-v1.0",
+      "revision": "fe8a4ea1ffedaf415f4da2f062534de366a451e6",
+      "licence": "apache-2.0",
+      "card_url": "https://huggingface.co/TinyLlama/TinyLlama-1.1B-Chat-v1.0",
+      "known": "the local campaign's every table (Metal); a launch needs serving.vllm_max_model_len '2048'"
+    },
+    {
+      "id": "granite_3_3_2b_instruct",
+      "path": "granite/3.3-2b-instruct",
+      "family": "granite",
+      "context": 131072,
+      "dtype": "bfloat16",
+      "weights_gb": 5.07,
+      "load_gib": null,
+      "kv_bytes_per_token": 81920,
+      "hub_repo": "ibm-granite/granite-3.3-2b-instruct",
+      "revision": "707f574c62054322f6b5b04b6d075f0a8f05e0f0",
+      "licence": "apache-2.0",
+      "card_url": "https://huggingface.co/ibm-granite/granite-3.3-2b-instruct",
+      "known": "a NeMo family, not run by this repository"
+    },
+    {
+      "id": "llama32_3b_instruct",
+      "path": "llama32/3b-instruct",
+      "family": "llama32",
+      "context": 131072,
+      "dtype": "bfloat16",
+      "weights_gb": 6.43,
+      "load_gib": null,
+      "kv_bytes_per_token": 114688,
+      "hub_repo": "meta-llama/Llama-3.2-3B-Instruct",
+      "revision": "0cb88a4f764b7a12671c53f0838cd831a0843b95",
+      "licence": "llama3.2 (Meta's community licence: needs a legal review)",
+      "card_url": "https://huggingface.co/meta-llama/Llama-3.2-3B-Instruct",
+      "known": "not run by this repository; NeMo 0.2.1's Llama32 metadata names <|im_start|> (id 151644), which Meta's tokenizer does not have: one table before a model"
+    },
+    {
+      "id": "mistral_7b_instruct_v0_3",
+      "path": "mistral/7b-instruct-v0.3",
+      "family": "mistral",
+      "context": 32768,
+      "dtype": "bfloat16",
+      "weights_gb": 14.5,
+      "load_gib": null,
+      "kv_bytes_per_token": 131072,
+      "hub_repo": "mistralai/Mistral-7B-Instruct-v0.3",
+      "revision": "c170c708c41dac9275d15a8fff4eca08d52bab71",
+      "licence": "apache-2.0",
+      "card_url": "https://huggingface.co/mistralai/Mistral-7B-Instruct-v0.3",
+      "known": "a NeMo family, not run by this repository"
+    }
+  ],
+  "exported_from": {
+    "commit": "24fddd7e910f1b04d68fee82e5ceb964a81cc507",
+    "dirty": []
+  }
+}

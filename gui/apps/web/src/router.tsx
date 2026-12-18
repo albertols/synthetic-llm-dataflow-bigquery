@@ -9,6 +9,11 @@
  *   /evaluation/$evaluationId  EVALUATION run view  (search: runSearchSchema)
  *   /evaluation/compare        EVALUATION compare   (search: ids + filters)
  *   /rag                       RAG                  (search: table, digest, embedder)
+ *   /fine-tuning               FINE-TUNING engines
+ *   /fine-tuning/$engine       FINE-TUNING adapters and jobs (search: filters, view, pick)
+ *   /fine-tuning/$engine/adapters/$adapterKey   one adapter
+ *   /fine-tuning/$engine/compare                compare    (search: keys)
+ *   /fine-tuning/jobs/$jobId   FINE-TUNING job      (search: latency)
  *   /config                    CONFIG               (search: knob, scenario)
  *   /kit                       design system reference (foundation)
  */
@@ -20,6 +25,7 @@ import { RouteErrorFallback } from "./app/ErrorBoundary";
 import { NotFound } from "./app/NotFound";
 import * as config from "./features/config/route";
 import * as evaluation from "./features/evaluation/route";
+import * as finetuning from "./features/finetuning/route";
 import * as intro from "./features/intro/route";
 import * as rag from "./features/rag/route";
 
@@ -70,6 +76,46 @@ const ragRoute = createRoute({
   staticData: { title: "RAG" },
 });
 
+const fineTuningRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "fine-tuning",
+  validateSearch: finetuning.enginesSearchSchema,
+  component: finetuning.enginesComponent,
+  staticData: { title: "Fine-tuning" },
+});
+
+const fineTuningJobRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "fine-tuning/jobs/$jobId",
+  validateSearch: finetuning.jobSearchSchema,
+  component: finetuning.jobComponent,
+  staticData: { title: "Fine-tuning job" },
+});
+
+const fineTuningEngineRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "fine-tuning/$engine",
+  validateSearch: finetuning.adaptersSearchSchema,
+  component: finetuning.adaptersComponent,
+  staticData: { title: "Adapters" },
+});
+
+const fineTuningCompareRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "fine-tuning/$engine/compare",
+  validateSearch: finetuning.compareSearchSchema,
+  component: finetuning.compareComponent,
+  staticData: { title: "Compare adapters" },
+});
+
+const fineTuningAdapterRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "fine-tuning/$engine/adapters/$adapterKey",
+  validateSearch: finetuning.adapterSearchSchema,
+  component: finetuning.adapterComponent,
+  staticData: { title: "Adapter" },
+});
+
 const configRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "config",
@@ -91,6 +137,11 @@ export const routeTree = rootRoute.addChildren([
   evaluationCompareRoute,
   evaluationRunRoute,
   ragRoute,
+  fineTuningRoute,
+  fineTuningJobRoute,
+  fineTuningEngineRoute,
+  fineTuningCompareRoute,
+  fineTuningAdapterRoute,
   configRoute,
   kitRoute,
 ]);

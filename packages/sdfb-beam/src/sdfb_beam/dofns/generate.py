@@ -30,8 +30,8 @@ REF: .claude/skills/engine-contract.md
 REF: .claude/skills/beam-dofn.md
 
 Design: docs/DESIGN.md §2 Engines; §4 Relational generation; §5 Fidelity;
-§6 Throughput
-(ADR 0023, 0030, 0034, 0036, 0037, 0046, 0054).
+§6 Throughput; §7 Validation and the dead-letter queue
+(ADR 0023, 0030, 0034, 0036, 0037, 0046, 0054, 0056).
 """
 
 # Heavy or optional dependencies are imported lazily, where they are used.
@@ -48,6 +48,7 @@ from contextlib import nullcontext
 
 import apache_beam as beam
 from apache_beam.metrics import Metrics
+from apache_beam.transforms.window import GlobalWindows
 from sdfb_core.config.model import DEFAULT_CONFIG
 from sdfb_core.engines import (
     GenerationConfig,
@@ -62,6 +63,7 @@ from sdfb_core.observability import (
     milestone_scope,
 )
 from sdfb_core.seeding import derive_batch_seed, derive_seeded_batch_seed
+from sdfb_core.telemetry import TelemetryIdentity
 
 # Where B.1's embedder weights land after the GCS warm-pull. Offline loaders
 # (`transformers`) read from a local directory only — they cannot open a
@@ -71,6 +73,7 @@ from sdfb_core.seeding import derive_batch_seed, derive_seeded_batch_seed
 # for every engine-building DoFn — see dofns/localize.py).
 from sdfb_beam.dofns.localize import (
     localize_embedder,)
+from sdfb_beam.dofns.telemetry import SERVING_TAG, serving_row, worker_columns
 from sdfb_beam.io.fk_pools import per_column_view
 
 # Per-process ledger of failed setup() attempts, keyed "engine:run_id".
@@ -175,6 +178,14 @@ def _serves_a_shared_engine(key: tuple, client) -> bool:
     return entry is not None and entry.client is client
 
 
+def _shared_client(key: tuple):
+  """The client the process's shared engine for ``key`` was built with, or
+    None when there is none."""
+  with _ENGINE_REGISTRY_LOCK:
+    entry = _ENGINE_REGISTRY.get(key)
+    return entry.client if entry is not None else None
+
+
 _DLQ_KEY_SAMPLE = 10
 
 
@@ -234,11 +245,22 @@ class GenerateRecordsDoFn(beam.DoFn):
       seed: int | None = None,
       expect_fk_side: bool = False,
       chunk_rows: int = 1000,
+      telemetry: TelemetryIdentity | None = None,
   ) -> None:
+    """Configure the stage; the engine is built on a worker.
+
+        ``telemetry`` (ADR 0056) is this table's run as its
+        `serving_telemetry` rows name it: with it, the model client counts
+        its requests and every bundle ends with one row on the
+        ``telemetry`` output, which the pipeline must then declare. None,
+        the default, counts nothing and emits nothing.
+        """
     super().__init__()
     self.engine_name = engine_name
     self.model_client = model_client
     self.ctx = ctx
+    self._telemetry = telemetry
+    self._worker_columns: dict | None = None
     self.similarity = similarity
     self.base_seed = seed
     # ADR 0030 single-job relational mode: a child table's FK pools
@@ -284,6 +306,71 @@ class GenerateRecordsDoFn(beam.DoFn):
 
   def start_bundle(self):
     self._bundle_seq += 1
+
+  def finish_bundle(self):
+    """The bundle's `serving_telemetry` row, when the job records one (ADR
+        0056): what the client counted and its process sampled, and what
+        the engine drew, since the row before. No request is made and no
+        file read; a process with no other request in flight waits a
+        quarter of a second at most for the sampler's closing reading
+        (`serving_meter.Sampler.settle`). A row that cannot be built costs
+        one WARNING and never the bundle."""
+    if self._telemetry is None:
+      return
+    row = None
+    try:
+      row = self._serving_row()
+    except Exception as error:  # pylint: disable=broad-exception-caught  # a record of the run, never a part of it
+      with self._scope():
+        log_milestone(
+            "telemetry_error",
+            level=logging.WARNING,
+            what="serving_row",
+            error=type(error).__name__,
+        )
+    if row is not None:
+      yield beam.pvalue.TaggedOutput(
+          SERVING_TAG, GlobalWindows.windowed_value_at_end_of_window(row))
+
+  def _serving_row(self) -> dict | None:
+    """What this bundle's requests were, as a row; None when it made none.
+        The requests are the shared engine's client's: this DoFn's own
+        client is idle when a sibling built the engine."""
+    assert self._telemetry is not None
+    client = _shared_client(self._engine_key_held) or self.model_client
+    drain = getattr(client, "drain_telemetry", None)
+    counted = drain() if drain is not None else None
+    sample = getattr(self._engine, "drain_sampling", None)
+    sampling = sample() if sample is not None else None
+    if counted is None and sampling is None:
+      return None
+    if self._worker_columns is None:  # finish_bundle() without setup() (tests)
+      self._worker_columns = worker_columns(self._telemetry)
+    return serving_row(
+        self._telemetry,
+        self._worker_columns,
+        attempt=self._attempt(),
+        counted=counted,
+        sampling=sampling)
+
+  def _meter_requests(self) -> None:
+    """Have this DoFn's client count its requests, before the engine it may
+        build asks its first (ADR 0056). Never fatal."""
+    if self._telemetry is None:
+      return
+    try:
+      if self._worker_columns is None:
+        self._worker_columns = worker_columns(self._telemetry)
+      meter = getattr(self.model_client, "meter_requests", None)
+      if meter is not None:
+        meter(self.ctx.generator_config.serving.telemetry_sample_seconds)
+    except Exception as error:  # pylint: disable=broad-exception-caught  # a record of the run, never a part of it
+      log_milestone(
+          "telemetry_error",
+          level=logging.WARNING,
+          what="serving_meter",
+          error=type(error).__name__,
+      )
 
   def _attempt(self) -> str:
     """``<instance token>.<bundle>``: two DoFn instances never share the
@@ -430,6 +517,7 @@ class GenerateRecordsDoFn(beam.DoFn):
       self.ctx = ctx
     engine_class = get_engine(self.engine_name)
     key = self._engine_key(ctx)
+    self._meter_requests()
 
     def _build():
       engine = engine_class()

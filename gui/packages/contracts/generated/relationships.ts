@@ -551,7 +551,7 @@ export const relationships: RelationshipsFile = {
     }
   ],
   "exported_from": {
-    "commit": "bb8898120bec79efca068a9191a61ebc15ead039",
+    "commit": "24fddd7e910f1b04d68fee82e5ceb964a81cc507",
     "dirty": []
   }
 };

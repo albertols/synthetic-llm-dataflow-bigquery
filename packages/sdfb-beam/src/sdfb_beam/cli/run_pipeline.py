@@ -38,7 +38,8 @@ Design: docs/DESIGN.md §2 Engines; §3 Serving; §4 Relational generation;
 §5 Fidelity; §6 Throughput; §7 Validation and the dead-letter queue;
 §8 Configuration; §11 Evaluation (sdfb-evaluation)
 (ADR 0019, 0022, 0023, 0024, 0027, 0028, 0029, 0030, 0031, 0032, 0034, 0035,
-0036, 0037, 0038, 0039, 0043, 0044, 0045, 0046, 0047, 0050, 0051, 0054, 0055).
+0036, 0037, 0038, 0039, 0043, 0044, 0045, 0046, 0047, 0050, 0051, 0054, 0055,
+0056).
 """
 
 # Heavy or optional dependencies are imported lazily, where they are used.
@@ -166,6 +167,11 @@ from sdfb_core.record import (
     relationships_block,
 )
 from sdfb_core.stats import profile_source_table, stats_rows
+from sdfb_core.telemetry import ADAPTER_FITS_TABLE, SERVING_TELEMETRY_TABLE
+from sdfb_core.telemetry import bq_mk_command as telemetry_mk_command
+from sdfb_core.telemetry import bq_update_command as telemetry_update_command
+from sdfb_core.telemetry import missing_columns as missing_telemetry_columns
+from sdfb_core.telemetry import sibling_table
 from sdfb_core.stats.source_stats import (
     PROFILER_VERSION,
     stats_profiler_version,
@@ -189,6 +195,7 @@ from sdfb_beam.cli.preflight import (
     preflight,
 )
 from sdfb_beam.ddl import extract_table_schema
+from sdfb_beam.dofns.telemetry import Telemetry
 from sdfb_beam.dofns.uniqueness import MODE_STREAMING, UNIQUENESS_MODES
 from sdfb_beam.io.bq_sources import load_reference_rows
 from sdfb_beam.io.config import read_config_text
@@ -988,6 +995,46 @@ def record_supported(table_fqn: str, resolution: ConfigResolution) -> bool:
                                       "validation_runs lacks the columns")
     return False
   return True
+
+
+# The telemetry tables a launch may write, in the order it checks them.
+TELEMETRY_TABLES: tuple[str,
+                        ...] = (ADAPTER_FITS_TABLE, SERVING_TELEMETRY_TABLE)
+
+
+def telemetry_tables(validation_runs_table: str) -> Telemetry:
+  """The telemetry tables this launch writes (ADR 0056): each one that is
+    live beside ``validation_runs_table`` with every column its rows hold.
+
+    The tables are named after the one the launch already has a flag for,
+    so no template and no DAG gains a parameter. One that is absent, that
+    lacks a column or whose schema cannot be read is left alone, with one
+    WARNING carrying the command that makes it writable: the job then runs
+    with the graph it had before the table existed. Never raises."""
+  names: dict[str, str] = {}
+  for table in TELEMETRY_TABLES:
+    fqn = sibling_table(validation_runs_table or "", table).replace(":", ".", 1)
+    if not fqn:
+      continue
+    try:
+      missing = missing_telemetry_columns(read_table_columns(fqn), table)
+    except Exception as exc:  # pylint: disable=broad-exception-caught  # telemetry is optional: no failure here may stop a launch
+      logger.warning(
+          "telemetry_table_skipped table=%s reason=%s (%s: %s) — the job "
+          "writes no row to it. Create it once with:\n  %s", fqn, "unreadable",
+          type(exc).__name__, exc, telemetry_mk_command(fqn, table))
+      continue
+    if missing:
+      logger.warning(
+          "telemetry_table_skipped table=%s reason=missing_columns "
+          "missing=%s — the job writes no row to it. Add the columns once "
+          "with:\n  %s", fqn, ",".join(missing),
+          telemetry_update_command(fqn, table))
+      continue
+    names[table] = fqn
+  return Telemetry(
+      adapter_fits=names.get(ADAPTER_FITS_TABLE, ""),
+      serving_telemetry=names.get(SERVING_TELEMETRY_TABLE, ""))
 
 
 def status_reason_supported(table_fqn: str) -> bool:
@@ -4676,6 +4723,11 @@ def _run_one_table(
                                 batch=getattr(args, "_record_batch", None),
                                 plans=launch_plans([spec])))
 
+  # Named only by a launch that has telemetry to write (ADR 0056).
+  telemetry = _telemetry_for([spec], args)
+  telemetry_kwargs: dict[str, Any] = ({
+      "telemetry": telemetry
+  } if telemetry is not None else {})
   with beam.Pipeline(options=options) as p:
     result = build_pipeline(
         p,
@@ -4688,6 +4740,7 @@ def _run_one_table(
         freetext_pools_store=spec.freetext_pools_store,
         source_value_store=spec.source_value_store,
         adapter_fit=spec.adapter_fit,
+        **telemetry_kwargs,
     )
     logger.info(
         "Pipeline launched: run_id=%s reference_digest=%s",
@@ -4695,6 +4748,16 @@ def _run_one_table(
         result["reference_digest"],
     )
   return 0
+
+
+def _telemetry_for(specs: Sequence[TableSpec],
+                   args: argparse.Namespace) -> Telemetry | None:
+  """The telemetry tables of a launch that has something to record: today
+    one that fits adapters (ADR 0056). Any other launch asks BigQuery
+    nothing and keeps its graph."""
+  if not any(spec.adapter_fit is not None for spec in specs):
+    return None
+  return telemetry_tables(args.validation_runs_table)
 
 
 def _relational_table_args(
@@ -5070,8 +5133,15 @@ def _run_relational_job(
       "skipped": skipped,
       "record": record
   } if skipped else {})
+  # Named only by a launch that has telemetry to write (ADR 0056): any
+  # other launch calls the builder as it always did.
+  telemetry = _telemetry_for(specs, args)
+  telemetry_kwargs: dict[str, Any] = ({
+      "telemetry": telemetry
+  } if telemetry is not None else {})
   with beam.Pipeline(options=options) as p:
-    results = build_relational_pipeline(p, specs, **skipped_kwargs)
+    results = build_relational_pipeline(p, specs, **skipped_kwargs,
+                                        **telemetry_kwargs)
     logger.info(
         "Relational pipeline launched: %d tables, run_id=%s",
         len(results),

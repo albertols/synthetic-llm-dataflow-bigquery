@@ -72,15 +72,20 @@ Dashed arrows are dynamic imports._
 
 ### Routes (code-based; `src/router.tsx`)
 
-| Path                        | Module                                          | Search params (owned by the tab)                     |
-| :-------------------------- | :---------------------------------------------- | :--------------------------------------------------- |
-| `/`                         | `features/intro/route.tsx`                      | —                                                    |
-| `/evaluation`               | `features/evaluation/route.tsx` `listComponent` | `listSearchSchema` (filters)                         |
-| `/evaluation/$evaluationId` | `runComponent`                                  | `runSearchSchema`                                    |
-| `/evaluation/compare`       | `compareComponent`                              | `compareSearchSchema` (`ids` + filters)              |
-| `/rag`                      | `features/rag/route.tsx`                        | `table`, `digest`, `embedder`, `space`, `strategy` … |
-| `/config`                   | `features/config/route.tsx`                     | `section`, `channel`, `knob`, `scenario` …           |
-| `/kit`                      | `app/kit/KitPage.tsx`                           | — (design-system reference)                          |
+| Path                                        | Module                                             | Search params (owned by the tab)                     |
+| :------------------------------------------ | :------------------------------------------------- | :--------------------------------------------------- |
+| `/`                                         | `features/intro/route.tsx`                         | —                                                    |
+| `/evaluation`                               | `features/evaluation/route.tsx` `listComponent`    | `listSearchSchema` (filters)                         |
+| `/evaluation/$evaluationId`                 | `runComponent`                                     | `runSearchSchema`                                    |
+| `/evaluation/compare`                       | `compareComponent`                                 | `compareSearchSchema` (`ids` + filters)              |
+| `/rag`                                      | `features/rag/route.tsx`                           | `table`, `digest`, `embedder`, `space`, `strategy` … |
+| `/fine-tuning`                              | `features/finetuning/route.tsx` `enginesComponent` | — (goes to the engine when there is one)             |
+| `/fine-tuning/$engine`                      | `adaptersComponent`                                | `adaptersSearchSchema` (filters, `view`, `pick`)     |
+| `/fine-tuning/$engine/adapters/$adapterKey` | `adapterComponent`                                 | —                                                    |
+| `/fine-tuning/$engine/compare`              | `compareComponent`                                 | `compareSearchSchema` (`keys`)                       |
+| `/fine-tuning/jobs/$jobId`                  | `jobComponent`                                     | `jobSearchSchema` (`latency`)                        |
+| `/config`                                   | `features/config/route.tsx`                        | `section`, `channel`, `knob`, `scenario` …           |
+| `/kit`                                      | `app/kit/KitPage.tsx`                              | — (design-system reference)                          |
 
 **Route-module contract.** A tab's `route.tsx` exports its search
 validator(s) and lazy component(s) (`lazyRouteComponent(() => import("./Page"), "Page")`).
@@ -160,6 +165,7 @@ each file owns its namespaces (`conceptNamespaces` in
 | `intro.ts`      | `intro:`                     | INTRO                                     |
 | `evaluation.ts` | `eval:`                      | EVALUATION                                |
 | `rag.ts`        | `rag:`                       | RAG                                       |
+| `finetuning.ts` | `ft:`                        | FINE-TUNING                               |
 | `config.ts`     | `knob:`, `config:`, `stats:` | CONFIG                                    |
 | `catalogue.ts`  | `metric:` (reserved)         | G0b — generated from the metric catalogue |
 
@@ -209,21 +215,22 @@ route; each heavy library arrives the first time a view needs it. Dashed
 arrows are dynamic imports._
 
 Measured with `npm run build && npm run size` (size-limit, gzip) on
-2026-10-14, on the tree of the commit that added brand packs (its parent is
-`38c3f88`). **This table is the only place the sizes are typed**; re-run the
+2026-12-18, on the tree of the commit that added the FINE-TUNING tab (its
+parent is `8d6a0d6`). **This table is the only place the sizes are typed**; re-run the
 command to refresh them.
 
 | Budget                                                                                       |  Limit |  Measured |
 | :------------------------------------------------------------------------------------------- | -----: | --------: |
-| App shell: `index.html`'s closure (entry chunk, the shared chunks it imports, global CSS)    | 200 kB | 190.28 kB |
-| Tab INTRO: the closure of its lazy page chunks (`src/features/intro/`), minus the shell      | 350 kB | 114.92 kB |
-| Tab EVALUATION (same rule)                                                                   | 350 kB | 146.07 kB |
-| Tab RAG (same rule)                                                                          | 350 kB |  80.42 kB |
-| Tab CONFIG (same rule)                                                                       | 350 kB | 110.66 kB |
-| Lazy ECharts: `EChartCanvas`'s closure beyond the shell                                      | 300 kB | 270.79 kB |
-| Lazy KaTeX: `KatexRender`'s closure (JS + CSS)                                               |  90 kB |  80.56 kB |
-| Lazy deck.gl React binding: the `DeckCanvas` chunk                                           |  80 kB |  44.27 kB |
-| Lazy deck.gl core + layers: the shared chunks holding `@deck.gl/core` / `layers` / `luma.gl` | 200 kB | 169.35 kB |
+| App shell: `index.html`'s closure (entry chunk, the shared chunks it imports, global CSS)    | 200 kB | 192.61 kB |
+| Tab INTRO: the closure of its lazy page chunks (`src/features/intro/`), minus the shell      | 350 kB | 123.55 kB |
+| Tab EVALUATION (same rule)                                                                   | 350 kB | 191.04 kB |
+| Tab RAG (same rule)                                                                          | 350 kB |  87.78 kB |
+| Tab CONFIG (same rule)                                                                       | 350 kB | 126.06 kB |
+| Tab FINE-TUNING (same rule)                                                                  | 350 kB |  53.76 kB |
+| Lazy ECharts: `EChartCanvas`'s closure beyond the shell                                      | 300 kB |    270 kB |
+| Lazy KaTeX: `KatexRender`'s closure (JS + CSS)                                               |  90 kB |  80.13 kB |
+| Lazy deck.gl React binding: the `DeckCanvas` chunk                                           |  80 kB |  44.19 kB |
+| Lazy deck.gl core + layers: the shared chunks holding `@deck.gl/core` / `layers` / `luma.gl` | 200 kB | 168.84 kB |
 
 Relative to its limit, the shell is the fullest budget, and every visitor
 downloads it: a new eager import in `main.tsx`, `router.tsx`, a route module
@@ -305,6 +312,7 @@ writes `NEEDS_FOUNDATION: …` in its report instead of editing the file.
 | G2 EVALUATION        | `gui/apps/web/src/features/evaluation/**`, `gui/packages/contracts/src/concepts/evaluation.ts`, `gui/e2e/evaluation.spec.ts`, `gui/apps/server/src/routes/evaluation.extra.ts` |
 | G3 RAG               | `gui/apps/web/src/features/rag/**`, `gui/packages/contracts/src/concepts/rag.ts`, `gui/e2e/rag.spec.ts`, `gui/apps/server/src/routes/rag.extra.ts`                             |
 | G4 CONFIG            | `gui/apps/web/src/features/config/**`, `gui/packages/contracts/src/concepts/config.ts`, `gui/e2e/config.spec.ts`, `gui/apps/server/src/routes/config.extra.ts`                 |
+| G5 FINE-TUNING       | `gui/apps/web/src/features/finetuning/**`, `gui/packages/contracts/src/concepts/finetuning.ts`, `gui/e2e/finetuning.spec.ts`, `gui/apps/server/src/routes/finetuning.extra.ts` |
 
 <!-- owned-paths:start -->
 
@@ -360,6 +368,12 @@ writes `NEEDS_FOUNDATION: …` in its report instead of editing the file.
       "gui/packages/contracts/src/concepts/config.ts",
       "gui/e2e/config.spec.ts",
       "gui/apps/server/src/routes/config.extra.ts"
+    ],
+    "finetuning": [
+      "gui/apps/web/src/features/finetuning/**",
+      "gui/packages/contracts/src/concepts/finetuning.ts",
+      "gui/e2e/finetuning.spec.ts",
+      "gui/apps/server/src/routes/finetuning.extra.ts"
     ]
   }
 }
@@ -446,26 +460,30 @@ BigQuery mode._
 
 ### Routes (all GET; types in `packages/contracts/src/api.ts`; hooks in `@/lib/api`)
 
-| Route                                                                         | Response (`@contracts/api` type)                                                                                                                                                                                                                                                           | Hook                              |
-| :---------------------------------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :-------------------------------- |
-| `/api/health`                                                                 | `Health` — mode, project, datasets, `max_bytes_billed`, catalogue version, contracts digest                                                                                                                                                                                                | `useHealth()`                     |
-| `/api/facets`                                                                 | `Facets` — counts, latest evaluation, every filter's options, source tables, RAG sets, pool sets (each with the `table_fqn` its digest was sampled from)                                                                                                                                   | `useFacets()`                     |
-| `/api/evaluations?…EvaluationFilter`                                          | `Page<EvaluationSummary>` (latest registry row per evaluation, no JSON snapshots); `total` is right past the last page too                                                                                                                                                                 | `useEvaluations(filter)`          |
-| `/api/evaluations/:id[?profiles=all]`                                         | `EvaluationDetail` — `evaluation` (latest event), `events` (RUNNING→FINAL), `metrics`, `flags`; `profiles` **empty by default** (`?profiles=all` embeds them)                                                                                                                              | `useEvaluation(id, { profiles })` |
-| `/api/evaluations/:id/profiles?table&column&kind&side`                        | `ProfileRow[]` — how a detail page loads profiles: per drawer, table, column or kind                                                                                                                                                                                                       | `useProfiles(id, query)`          |
-| `/api/evaluations/:id/adjustments`                                            | `EvaluationAdjustments` — each generated table joined to its `validation_runs` row, with the generator's verdict on its declared key (ADR 0038)                                                                                                                                            | `useEvaluationAdjustments(id)`    |
-| `/api/evaluations/:id/record`                                                 | `GenerationRecord` — the launch's `validation_runs` rows, the parsed config snapshot, launcher/worker versions and config digests (ADR 0044); `declared_tables`, `batches` and `generation_plan` (the engine's route per column, ADR 0051), unioned over every batch job's rows (ADR 0045) | —                                 |
-| `/api/sweeps`                                                                 | `{ sweeps: Sweep[] }` — runs that differ only in their seed (engine, generator version, tables, rows requested, `generation_params` without the seed), one run per seed, two seeds or more; read from the registry alone                                                                   | `useSweeps()`                     |
-| `/api/compare?ids=a,b`                                                        | `Comparison` — aligned `metrics[].cells[i]` (null = absent), `params` diffs, `comparability.not_comparable` (catalogue, evaluator and encoding-plan differences)                                                                                                                           | `useCompare(ids)`                 |
-| `/api/trend?metric_id&table&column&column_2&edge&…filters&limit`              | `TrendPoint[]` — the **newest** `limit` points (default 500), ordered oldest first, with the generation parameters to colour by                                                                                                                                                            | `useTrend(query)`                 |
-| `/api/runs?run_ids&base_run_id&landing_table&engine&status&env&from&to&limit` | `ValidationRun[]` (+ `dlq_by_rule_map`); `base_run_id` matches a launch's `<base>-NN-<table>` rows and a whole-model launch's `<base>-bNN-MM-<table>`, positions of two digits or more (a one-table launch's row is `<base>`)                                                              | `useRuns(filter)`                 |
-| `/api/dlq?run_ids=…`                                                          | `DlqSummary[]` grouped by rule, with one example, `blocker_declared` / `blocker_counted` (the fk.orphan gap); rule → step map: `@contracts/generated/dlqRules`                                                                                                                             | `useDlq(runIds)`                  |
-| `/api/source-stats?table&tier&digest&snapshot`                                | `SourceStats` — snapshots keyed by (digest, tier, profiler_version, run_id), the selected keys (newest per tier by default), rows with `stats_parsed`                                                                                                                                      | `useSourceStats(query)`           |
-| `/api/rag/chunks?digest&kind&embedder[/version]&limit&source_fqn&column`      | binary envelope (`@contracts/vectors`): `ChunkMeta[]` + Float32 `n × dim`, ≤ 3,000 chunks (`RAG_CHUNKS_MAX`); headers `x-vector-dim`, `x-vector-count`                                                                                                                                     | `useRagChunks(query)`             |
-| `/api/rag/pools?digest&model_uri&column`                                      | `FreetextPool[]` (+ `distinct`)                                                                                                                                                                                                                                                            | `usePools(query)`                 |
-| `/api/relationships`                                                          | `RelationshipsResponse` — the committed sample models (`generated/relationships.json`) and, in mock mode, the mock's `thelook_demo`, `adjusted_keys_demo` and `isolated_forest_demo`                                                                                                       | `useRelationships()`              |
-| `/api/knobs`                                                                  | `KnobsFile` (also importable statically: `@contracts/generated/knobs`)                                                                                                                                                                                                                     | `useKnobs()`                      |
-| `/api/catalogue`                                                              | `{ version, levels, families, metrics: CatalogueMetric[] }` (also `@contracts/generated/catalogue`)                                                                                                                                                                                        | `useCatalogue()`                  |
+| Route                                                                                             | Response (`@contracts/api` type)                                                                                                                                                                                                                                                           | Hook                              |
+| :------------------------------------------------------------------------------------------------ | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :-------------------------------- |
+| `/api/health`                                                                                     | `Health` — mode, project, datasets, `max_bytes_billed`, catalogue version, contracts digest                                                                                                                                                                                                | `useHealth()`                     |
+| `/api/facets`                                                                                     | `Facets` — counts, latest evaluation, every filter's options, source tables, RAG sets, pool sets (each with the `table_fqn` its digest was sampled from)                                                                                                                                   | `useFacets()`                     |
+| `/api/evaluations?…EvaluationFilter`                                                              | `Page<EvaluationSummary>` (latest registry row per evaluation, no JSON snapshots); `total` is right past the last page too                                                                                                                                                                 | `useEvaluations(filter)`          |
+| `/api/evaluations/:id[?profiles=all]`                                                             | `EvaluationDetail` — `evaluation` (latest event), `events` (RUNNING→FINAL), `metrics`, `flags`; `profiles` **empty by default** (`?profiles=all` embeds them)                                                                                                                              | `useEvaluation(id, { profiles })` |
+| `/api/evaluations/:id/profiles?table&column&kind&side`                                            | `ProfileRow[]` — how a detail page loads profiles: per drawer, table, column or kind                                                                                                                                                                                                       | `useProfiles(id, query)`          |
+| `/api/evaluations/:id/adjustments`                                                                | `EvaluationAdjustments` — each generated table joined to its `validation_runs` row, with the generator's verdict on its declared key (ADR 0038)                                                                                                                                            | `useEvaluationAdjustments(id)`    |
+| `/api/evaluations/:id/record`                                                                     | `GenerationRecord` — the launch's `validation_runs` rows, the parsed config snapshot, launcher/worker versions and config digests (ADR 0044); `declared_tables`, `batches` and `generation_plan` (the engine's route per column, ADR 0051), unioned over every batch job's rows (ADR 0045) | —                                 |
+| `/api/sweeps`                                                                                     | `{ sweeps: Sweep[] }` — runs that differ only in their seed (engine, generator version, tables, rows requested, `generation_params` without the seed), one run per seed, two seeds or more; read from the registry alone                                                                   | `useSweeps()`                     |
+| `/api/compare?ids=a,b`                                                                            | `Comparison` — aligned `metrics[].cells[i]` (null = absent), `params` diffs, `comparability.not_comparable` (catalogue, evaluator and encoding-plan differences)                                                                                                                           | `useCompare(ids)`                 |
+| `/api/trend?metric_id&table&column&column_2&edge&…filters&limit`                                  | `TrendPoint[]` — the **newest** `limit` points (default 500), ordered oldest first, with the generation parameters to colour by                                                                                                                                                            | `useTrend(query)`                 |
+| `/api/runs?run_ids&base_run_id&landing_table&engine&status&env&from&to&limit`                     | `ValidationRun[]` (+ `dlq_by_rule_map`); `base_run_id` matches a launch's `<base>-NN-<table>` rows and a whole-model launch's `<base>-bNN-MM-<table>`, positions of two digits or more (a one-table launch's row is `<base>`)                                                              | `useRuns(filter)`                 |
+| `/api/dlq?run_ids=…`                                                                              | `DlqSummary[]` grouped by rule, with one example, `blocker_declared` / `blocker_counted` (the fk.orphan gap); rule → step map: `@contracts/generated/dlqRules`                                                                                                                             | `useDlq(runIds)`                  |
+| `/api/source-stats?table&tier&digest&snapshot`                                                    | `SourceStats` — snapshots keyed by (digest, tier, profiler_version, run_id), the selected keys (newest per tier by default), rows with `stats_parsed`                                                                                                                                      | `useSourceStats(query)`           |
+| `/api/rag/chunks?digest&kind&embedder[/version]&limit&source_fqn&column`                          | binary envelope (`@contracts/vectors`): `ChunkMeta[]` + Float32 `n × dim`, ≤ 3,000 chunks (`RAG_CHUNKS_MAX`); headers `x-vector-dim`, `x-vector-count`                                                                                                                                     | `useRagChunks(query)`             |
+| `/api/rag/pools?digest&model_uri&column`                                                          | `FreetextPool[]` (+ `distinct`)                                                                                                                                                                                                                                                            | `usePools(query)`                 |
+| `/api/relationships`                                                                              | `RelationshipsResponse` — the committed sample models (`generated/relationships.json`) and, in mock mode, the mock's `thelook_demo`, `adjusted_keys_demo` and `isolated_forest_demo`                                                                                                       | `useRelationships()`              |
+| `/api/fine-tuning/engines`                                                                        | `FineTuningEngines` — each engine `adapter_fits` knows: adapters, rows, outcomes (ADR 0056)                                                                                                                                                                                                | `useFineTuningEngines()`          |
+| `/api/fine-tuning/fits?engine&landing_table&model_uri&generator_version&outcome&stopped_by&limit` | `AdapterFitSummary[]` — `adapter_fits` rows newest first, without their curve and trainer arguments, JSON columns parsed                                                                                                                                                                   | `useAdapterFits(filter)`          |
+| `/api/fine-tuning/adapters?keys=a,b`                                                              | `AdapterDetail[]` — 1 to 12 adapters in full: every row of each (its lineage, curves included), what it wrote per run, and those runs' `validation_runs` rows; a key with no row is left out                                                                                               | `useAdapters(keys)`               |
+| `/api/fine-tuning/jobs/:id`                                                                       | `FineTuningJob` — a job by its Dataflow id, or by its launch's base run id: its fits, its `serving_telemetry` rows added up (per table, per worker, histograms, timelines), its runs; 404 when neither table holds a row of it                                                             | `useFineTuningJob(id)`            |
+| `/api/knobs`                                                                                      | `KnobsFile` (also importable statically: `@contracts/generated/knobs`)                                                                                                                                                                                                                     | `useKnobs()`                      |
+| `/api/catalogue`                                                                                  | `{ version, levels, families, metrics: CatalogueMetric[] }` (also `@contracts/generated/catalogue`)                                                                                                                                                                                        | `useCatalogue()`                  |
 
 Lists in query strings are comma-separated; `from` / `to` are ISO timestamps
 with an offset (`…Z`, `…+02:00`) or dates. Every hook's `data` is an
@@ -497,9 +515,19 @@ compile), and a route reaches BigQuery only through the provider.
 | `runs.list`, `dlq.summary`                                                                        | `validation_runs`; `dlq` grouped by run, rule, type, step, stage       | `/api/runs`, `/api/dlq`                       |
 | `sourceStats.tables`, `sourceStats.byTable`                                                       | `source_table_stats`: the profiled tables, then one table's snapshots  | `/api/source-stats`                           |
 | `rag.chunks`, `rag.pools`                                                                         | `rag_chunks` (≤ 3,000 vectors), `freetext_pools`                       | `/api/rag/chunks`, `/api/rag/pools`           |
+| `fits.engines`, `fits.list`                                                                       | `adapter_fits`: per engine, and rows without their curves, filtered    | `/api/fine-tuning/engines`, `/fits`           |
+| `fits.forKeys`, `serving.forAdapters`                                                             | every row of some adapters; their `serving_telemetry` rows, slim       | `/api/fine-tuning/adapters`                   |
+| `fits.forJob`, `serving.forJob`                                                                   | one job's rows of the two tables (by job id, launch run id or run id)  | `/api/fine-tuning/jobs/:id`                   |
 
 `/api/health`, `/api/knobs`, `/api/catalogue` and `/api/relationships` run no
 query: they answer from the configuration and the generated contracts.
+
+**Optional tables.** `adapter_fits` and `serving_telemetry` are optional in a
+deployment (ADR 0056). A query of one that the project has not created answers
+as an empty table, and the response names the table in `x-contract-warnings`
+(`BigQueryProvider.runOptional`); the FINE-TUNING pages show that as a note
+with where its schema file is. Every other failure of those queries is the
+query's own.
 `providers/bigquery.contract.test.ts` ("the named-query registry") holds every
 entry to one read-only statement whose `@params` are exactly its declared
 types, and checks that `assertReadOnly` rejects anything that writes.

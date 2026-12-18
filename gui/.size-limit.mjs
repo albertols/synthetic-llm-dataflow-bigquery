@@ -109,7 +109,7 @@ const deckBinding = manifest["src/components/DeckCanvas.tsx"].file;
 
 export default [
   { name: "app shell (index.html closure, JS + CSS)", path: paths(shell), limit: "200 kB", gzip: true },
-  ...["intro", "evaluation", "rag", "config"].map((tab) => ({
+  ...["intro", "evaluation", "rag", "finetuning", "config"].map((tab) => ({
     name: `tab: ${tab.toUpperCase()} (page closure beyond the shell)`,
     path: paths(beyondShell(closure(tabPages(tab)))),
     limit: "350 kB",

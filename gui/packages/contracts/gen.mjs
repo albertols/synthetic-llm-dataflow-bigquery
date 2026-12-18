@@ -12,6 +12,7 @@
 //   generated/knob_guides.json      (scripts/gui/export_knobs.py: each generator knob's guide, from the setting catalogue)
 //   generated/relationships.json    (scripts/gui/export_knobs.py: committed sample relationship models)
 //   generated/dlq_rules.json        (scripts/gui/export_knobs.py: DLQ rule → error_type/step/severity)
+//   generated/models.json           (scripts/gui/export_knobs.py: the compatibility registry's models and GPU profiles)
 //   generated/golden/*.json         (scripts/gui/export_golden_fixtures.py)
 // Outputs:
 //   generated/schemas.ts    zod per BigQuery table + field metadata + vocabularies parsed from descriptions
@@ -20,6 +21,7 @@
 //   generated/knobGuides.ts knob_guides.json, typed (GeneratorKnobId union)
 //   generated/relationships.ts  relationships.json, typed (RelationshipModelId union)
 //   generated/dlqRules.ts   dlq_rules.json, typed (DlqRuleId union) + dlqRuleById
+//   generated/models.ts     models.json, typed (ServedModelId and GpuProfileId unions)
 //   generated/manifest.json sha256 of every input, so a hand edit of knobs.json or a golden file is drift too
 import { createHash } from "node:crypto";
 import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync, existsSync } from "node:fs";
@@ -471,6 +473,24 @@ export const dlqRuleById: ReadonlyMap<string, DlqRule> = new Map(dlqRules.rules.
 `;
 }
 
+function renderModels(doc) {
+  requireExport(doc, "models.json", ["gpus", "families", "models"]);
+  for (const model of doc.models)
+    for (const key of ["id", "path", "family", "context", "dtype", "weights_gb", "hub_repo", "card_url", "licence"])
+      if (!(key in model)) throw new Error(`models.json: model ${model.id ?? "?"} lacks "${key}"`);
+  return `${HEADER}/** scripts/gui/export_knobs.py → generated/models.json, typed: the served models and GPU profiles (ADR 0055). */
+import type { ModelsFile } from "../src/models";
+
+export type ServedModelId =
+${doc.models.map((m) => `  | ${tsString(m.id)}`).join("\n")};
+
+export type GpuProfileId =
+${doc.gpus.map((g) => `  | ${tsString(g.id)}`).join("\n")};
+
+export const models: ModelsFile = ${JSON.stringify(doc, null, 2)};
+`;
+}
+
 function goldenFiles(outDir) {
   const dir = join(outDir, "golden");
   if (!existsSync(dir)) return [];
@@ -493,6 +513,7 @@ export function generate({ repo, inputsDir }) {
   const knobGuidesText = readFileSync(join(inputsDir, "knob_guides.json"), "utf8");
   const relationshipsText = readFileSync(join(inputsDir, "relationships.json"), "utf8");
   const dlqRulesText = readFileSync(join(inputsDir, "dlq_rules.json"), "utf8");
+  const modelsText = readFileSync(join(inputsDir, "models.json"), "utf8");
 
   const inputs = {};
   for (const t of tables) inputs[t.source] = sha256(readFileSync(join(repo, t.source), "utf8"));
@@ -502,6 +523,7 @@ export function generate({ repo, inputsDir }) {
   inputs["gui/packages/contracts/generated/knob_guides.json"] = sha256(knobGuidesText);
   inputs["gui/packages/contracts/generated/relationships.json"] = sha256(relationshipsText);
   inputs["gui/packages/contracts/generated/dlq_rules.json"] = sha256(dlqRulesText);
+  inputs["gui/packages/contracts/generated/models.json"] = sha256(modelsText);
   for (const file of goldenFiles(inputsDir)) {
     const text = readFileSync(join(inputsDir, "golden", file), "utf8");
     const doc = JSON.parse(text);
@@ -517,6 +539,7 @@ export function generate({ repo, inputsDir }) {
   files.set("knobGuides.ts", renderKnobGuides(JSON.parse(knobGuidesText)));
   files.set("relationships.ts", renderRelationships(JSON.parse(relationshipsText)));
   files.set("dlqRules.ts", renderDlqRules(JSON.parse(dlqRulesText)));
+  files.set("models.ts", renderModels(JSON.parse(modelsText)));
   files.set(
     "manifest.json",
     JSON.stringify(
@@ -524,7 +547,15 @@ export function generate({ repo, inputsDir }) {
         generator: "gui/packages/contracts/gen.mjs",
         note: "sha256 of every input; contracts:check fails when an input changed without a re-sync.",
         inputs,
-        outputs: ["schemas.ts", "catalogue.ts", "knobs.ts", "knobGuides.ts", "relationships.ts", "dlqRules.ts"],
+        outputs: [
+          "schemas.ts",
+          "catalogue.ts",
+          "knobs.ts",
+          "knobGuides.ts",
+          "relationships.ts",
+          "dlqRules.ts",
+          "models.ts",
+        ],
       },
       null,
       2,
@@ -574,7 +605,7 @@ export function main(argv = process.argv.slice(2)) {
     console.error(
       `contracts:check: ${drift.length} generated file(s) out of date: ${drift.join(", ")}.\n` +
         `A fresh copy is in ${tmp} (diff it against ${opts.out}).\n` +
-        "Run `npm run contracts:sync` (and the Python exporters when knobs.json, knob_guides.json, relationships.json, dlq_rules.json or golden/ changed).",
+        "Run `npm run contracts:sync` (and the Python exporters when knobs.json, knob_guides.json, relationships.json, dlq_rules.json, models.json or golden/ changed).",
     );
     return 1;
   }

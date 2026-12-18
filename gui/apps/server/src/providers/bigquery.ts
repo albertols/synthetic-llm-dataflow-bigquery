@@ -14,19 +14,31 @@
  * parameters, TTL) and never persisted. The runner's ADC stays in this process.
  */
 import {
+  adapterFitsRowSchema,
+  adapterFitSummaryRowSchema,
+  buildAdapterDetails,
   buildGenerationRecord,
+  buildJob,
   chunkMetaSchema,
   evaluationDataHistoryRowSchema,
   evaluationMetricsRowSchema,
   evaluationProfilesRowSchema,
   evaluationRowFlagsRowSchema,
   evaluationSummarySchema,
+  fineTuningEngineSchema,
   freetextPoolsRowSchema,
+  jobRunIds,
+  parseFitSummary,
   ragChunksRowSchema,
+  SERVING_ROWS_LIMIT,
+  servingSlimRowSchema,
+  servingTelemetryRowSchema,
   sourceTableStatsRowSchema,
   type EvaluationFilterParsed as Filters,
   trendPointSchema,
   validationRunsRowSchema,
+  type AdapterDetail,
+  type AdapterFitSummary,
   type ChunkMeta,
   type Comparison,
   type DlqSummary,
@@ -36,6 +48,9 @@ import {
   type EvaluationRecord,
   type EvaluationSummary,
   type Facets,
+  type FineTuningEngine,
+  type FineTuningJob,
+  type FitsFilterParsed,
   type FreetextPool,
   type GenerationRecord,
   type MetricRow,
@@ -93,6 +108,23 @@ import {
   type RagChunksFilter,
   type SourceStatsFilter,
 } from "./types";
+
+type TelemetryTable = "adapter_fits" | "serving_telemetry";
+/** `adapter_fits` rows one adapter page or job page reads: an adapter's jobs, or a job's tables. */
+const FITS_FOR_KEYS_LIMIT = 5000;
+/** `validation_runs` rows read with them. */
+const RUNS_OF_LIMIT = 1000;
+
+/** BigQuery's "Not found: Table p:d.t", or the emulator's "Table not found: `p.d.t`", for this table. */
+export function isMissingTable(error: unknown, table: string): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /not found: table|table not found/i.test(message) && message.includes(table);
+}
+
+/** What a response says of a telemetry table the project has not created (`x-contract-warnings`). */
+export function missingTableWarning(qualityDataset: string, table: string): string {
+  return `table not found: ${qualityDataset}.${table} (optional, ADR 0056; create it from config/bq_schema/synthetic_data_quality/${table}.schema.json)`;
+}
 
 /** The rows of `evaluations.sweepCandidates`: the registry's columns a sweep is keyed on and reads. */
 const sweepCandidateSchema = evaluationDataHistoryRowSchema.pick({
@@ -561,6 +593,94 @@ export class BigQueryProvider implements DataProvider {
       ctx,
     );
     return rows.map((r) => ({ ...r, distinct: r.values.length }));
+  }
+
+  /**
+   * A named query of one of the two telemetry tables (ADR 0056). Both are optional in a deployment:
+   * a project that has not created one answers as an empty table, and the response carries a
+   * warning that names it. Any other failure is the query's own.
+   */
+  private async runOptional<T>(
+    name: QueryName,
+    table: TelemetryTable,
+    params: Params,
+    schema: z.ZodType<T[]>,
+    ctx: QueryContext,
+  ): Promise<T[]> {
+    try {
+      return await this.run(name, params, schema, ctx);
+    } catch (error) {
+      if (!isMissingTable(error, table)) throw error;
+      const warning = missingTableWarning(this.datasets.quality, table);
+      if (!ctx.warnings.includes(warning)) ctx.warnings.push(warning);
+      return [];
+    }
+  }
+
+  fineTuningEngines(ctx = newContext()): Promise<FineTuningEngine[]> {
+    return this.runOptional("fits.engines", "adapter_fits", {}, z.array(fineTuningEngineSchema), ctx);
+  }
+
+  async adapterFits(q: FitsFilterParsed, ctx = newContext()): Promise<AdapterFitSummary[]> {
+    const rows = await this.runOptional(
+      "fits.list",
+      "adapter_fits",
+      { ...q },
+      z.array(adapterFitSummaryRowSchema),
+      ctx,
+    );
+    return rows.map(parseFitSummary);
+  }
+
+  async adapters(keys: string[], ctx = newContext()): Promise<AdapterDetail[]> {
+    const fits = await this.runOptional(
+      "fits.forKeys",
+      "adapter_fits",
+      { keys, limit: FITS_FOR_KEYS_LIMIT },
+      z.array(adapterFitsRowSchema),
+      ctx,
+    );
+    if (!fits.length) return [];
+    const serving = await this.runOptional(
+      "serving.forAdapters",
+      "serving_telemetry",
+      { keys, limit: SERVING_ROWS_LIMIT },
+      z.array(servingSlimRowSchema),
+      ctx,
+    );
+    const runs = await this.runsOf([...new Set(fits.map((fit) => fit.run_id))], ctx);
+    return buildAdapterDetails(keys, fits, serving, runs);
+  }
+
+  async fineTuningJob(id: string, ctx = newContext()): Promise<FineTuningJob | null> {
+    const fits = await this.runOptional(
+      "fits.forJob",
+      "adapter_fits",
+      { id, limit: FITS_FOR_KEYS_LIMIT },
+      z.array(adapterFitSummaryRowSchema),
+      ctx,
+    );
+    const serving = await this.runOptional(
+      "serving.forJob",
+      "serving_telemetry",
+      { id, limit: SERVING_ROWS_LIMIT },
+      z.array(servingTelemetryRowSchema),
+      ctx,
+    );
+    if (!fits.length && !serving.length) return null;
+    const runs = await this.runsOf(jobRunIds(fits, serving), ctx);
+    return buildJob(id, fits, serving, runs, SERVING_ROWS_LIMIT);
+  }
+
+  /** The `validation_runs` rows of some runs (`runs.list` by id): what a table landed, and its launch's snapshot. */
+  private runsOf(runIds: string[], ctx: QueryContext): Promise<ValidationRunsRow[]> {
+    if (!runIds.length) return Promise.resolve([]);
+    return this.run(
+      "runs.list",
+      { run_ids: runIds.slice(0, RUNS_OF_LIMIT), limit: RUNS_OF_LIMIT },
+      z.array(validationRunsRowSchema),
+      ctx,
+    );
   }
 
   async facets(ctx = newContext()): Promise<Facets> {

@@ -15,8 +15,8 @@
 (ADR 0043).
 
 Design: docs/DESIGN.md §2 Engines; §4 Relational generation; §5 Fidelity;
-§8 Configuration
-(ADR 0043, 0045, 0048, 0050, 0054).
+§7 Validation and the dead-letter queue; §8 Configuration
+(ADR 0043, 0045, 0048, 0050, 0054, 0056).
 """
 from __future__ import annotations
 
@@ -218,6 +218,9 @@ _NEMO_KEYS_LINES = 8 + 9 + 9 + 7 + 11 + 6 + 6 + 7 + 11
 # ADR 0054 also names its engine in generation.engine's purpose and the a100
 # profile in serving.gpu's ↑ line: one more comment line each.
 _B5_ENGINE_AND_A100_LINES = 2
+# ADR 0056's serving.telemetry_sample_seconds: blank, three lines of purpose,
+# three of ↑/↓, the value.
+_TELEMETRY_SAMPLE_SECONDS_KEY_LINES = 8
 _LINE_BUDGET = (
     _BASE_BUDGET + _SERVING_LAUNCH_KEYS_LINES + _VLLM_DTYPE_NULL_LINE +
     _DEFAULTS_DIGEST_KEY_LINES + _MAX_PARALLEL_JOBS_PURPOSE_LINE +
@@ -225,7 +228,8 @@ _LINE_BUDGET = (
     _ROW_STRUCTURE_LLM_KEY_LINES + _MIN_VALUE_COUNT_KEY_LINES +
     _POOL_MAX_SEQUENCES_KEY_LINES + _VLLM_SERVER_ARGS_KEY_LINES +
     _CODE_MAX_MEAN_LEN_KEY_LINES + _NEMO_SECTION_FRAME_LINES +
-    _NEMO_KEYS_LINES + _B5_ENGINE_AND_A100_LINES)
+    _NEMO_KEYS_LINES + _B5_ENGINE_AND_A100_LINES +
+    _TELEMETRY_SAMPLE_SECONDS_KEY_LINES)
 
 
 def test_reference_is_compact():
