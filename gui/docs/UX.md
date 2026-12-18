@@ -375,6 +375,69 @@ layered._
   header's Tables in scope scrolls inside its frame above twelve tables, as
   does the Parameters tab's list of declared tables.
 
+## Fine-tuning (ADR 0056)
+
+**Claim: every number of the section is a sum of rows, a maximum of peaks or
+a ratio of two sums; a quantile is shown with the bucket it was read in; and
+a fit the time cap ended never reads as a finished one.**
+
+```mermaid
+flowchart LR
+  classDef cpu   fill:#1baf7a,color:#fff,stroke:#127a55
+  classDef store fill:#2a78d6,color:#fff,stroke:#1d5599
+  classDef data  fill:#6b7280,color:#fff,stroke:#4b5563
+
+  R[("🗄️ serving_telemetry<br/>a row a bundle")]:::store
+  S["⚙️ sum the gains"]:::cpu
+  M["⚙️ maximum of the peaks"]:::cpu
+  B["⚙️ add the buckets"]:::cpu
+  T["⚪ totals, then<br/>rates and shares"]:::data
+  P["⚪ peaks"]:::data
+  Q["⚪ a quantile<br/>with its bucket"]:::data
+  R --> S --> T
+  R --> M --> P
+  R --> B --> Q
+```
+
+_A row holds what its process gained since its previous row, so nothing here
+averages rows: a share is computed after the sums, and a quantile after the
+buckets are added ([why](../../docs/designs/2026-12-17-fine-tuning-telemetry.md#4-a-serving-row-is-a-difference))._
+
+- **A fit the cap ended reads as cut, everywhere.** The inventory says "Time
+  cap" beside the share of steps it ran; the adapter's page opens with a
+  notice naming the steps run and planned; and its loss curve runs to the
+  planned steps, with the part not run shaded and labelled. "Ran to its end"
+  is the other reading, never the absence of one.
+- **An outcome is a word with an icon** (trained, reused, failed, no model),
+  never a colour alone.
+- **A table's numbers and a worker's are kept apart.** Requests, tokens and
+  refused records are a table's. Latency quantiles, the KV cache, the queue
+  and the GPU are the model server's, so a worker's: the job page says so
+  where it shows them, and an adapter's page shows the client's own request
+  seconds instead.
+- **A quantile comes with its bucket.** Under each p50, p95 and p99 are the
+  two bounds of the server's histogram it was read between. In the two
+  buckets with one bound it is that bound and a sign, never an invented
+  value: `≥` past the last finite bound, `≤` in the lowest bucket (a queue
+  whose requests all waited under a millisecond would otherwise read as half
+  its first bound). The mean beside them is exact.
+- **NULL is "not recorded", never zero.** A launch with the sampler off, a
+  Mac (no GPU columns), an adapter fitted before the curve was kept: the
+  panel says what is missing and why, and draws nothing in its place.
+- **A fit's memory is a share of a card only when it ran on that card.** The
+  trainer reports GB and a GPU profile's memory is in GiB, so the card's is
+  converted; a fit on a development machine (the row's `device` says so) is
+  shown with its memory and no share.
+- **An adapter is "older than the table" only when nothing names who fitted
+  it.** A row whose origin names the fitting launch says so, even when that
+  launch's own row is not in the table.
+- **A table that does not exist is an empty section that names it**, with
+  where its schema file is. Any other failure is an error like any other.
+- **Compare is not a verdict.** Adapters are laid side by side with the
+  settings that differ between the launches that trained them called out
+  first; a difference between two fits on different base models or samples
+  is shown, not judged.
+
 ## Data on screen
 
 - **Source text.** RAG chunk text (`chunk_text`) and pool values are the
@@ -384,6 +447,10 @@ layered._
   browser, and flagged rows name the matched source record by a keyed hash
   only (`h:` and eight hex digits): the evaluator never writes a raw source
   key. Nothing on screen is written back or exported by the GUI.
+- **Fine-tuning rows hold counts and shapes**, never a column name or a
+  value of the table (ADR 0056 D6): an adapter's page can be shown to anyone
+  who may see the run. The base model's card is a link to the checkpoint's
+  own page, opened by the reader's browser; the GUI's server fetches nothing.
 - **Values newer than the contract.** A status, level, kind or side the
   contract does not list yet arrives as plain text (the response lists it in
   `warnings`): render it neutral (`StatusPill` falls back to a neutral pill
@@ -402,7 +469,7 @@ layered._
 ## Theme
 
 Two choices, stored per browser, in the top bar's palette menu (the "More"
-menu below 1180 px): the **brand** (the build's packs, `gui/BRANDING.md`
+menu below 1360 px): the **brand** (the build's packs, `gui/BRANDING.md`
 § Brands and modes) and the **mode**, dark by default, light (kept for
 accessibility) or the system's. Colours live only in `src/styles/tokens.css`
 and the packs' overrides; components use the Tailwind token utilities

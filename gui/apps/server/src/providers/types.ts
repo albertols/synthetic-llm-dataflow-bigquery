@@ -4,6 +4,8 @@
  * runs. Inputs are the parsed (zod) query shapes from the contracts package.
  */
 import type {
+  AdapterDetail,
+  AdapterFitSummary,
   ChunkMeta,
   Comparison,
   DlqSummary,
@@ -12,6 +14,9 @@ import type {
   EvaluationFilterParsed,
   EvaluationSummary,
   Facets,
+  FineTuningEngine,
+  FineTuningJob,
+  FitsFilterParsed,
   FreetextPool,
   GenerationRecord,
   Page,
@@ -112,6 +117,17 @@ export interface DataProvider {
   facets(ctx?: QueryContext): Promise<Facets>;
   /** Relationship models beyond the committed examples: the mock's own; none live (never read from GCS). */
   relationshipModels(): Promise<RelationshipModel[]>;
+  /**
+   * ADR 0056: the engines `adapter_fits` knows. Like the three below, it reads the optional telemetry
+   * tables: a project that has not created one answers as an empty table, with a warning that names it.
+   */
+  fineTuningEngines(ctx?: QueryContext): Promise<FineTuningEngine[]>;
+  /** `adapter_fits` rows without their curves, newest first. */
+  adapterFits(q: FitsFilterParsed, ctx?: QueryContext): Promise<AdapterFitSummary[]>;
+  /** Each of `keys` that has a row, in full: its lineage, what it wrote, the runs it was part of. */
+  adapters(keys: string[], ctx?: QueryContext): Promise<AdapterDetail[]>;
+  /** One job's fits, serving rows added up, and runs; null when neither telemetry table holds a row of it. */
+  fineTuningJob(id: string, ctx?: QueryContext): Promise<FineTuningJob | null>;
 }
 
 /** A named query failed its row contract: the live table no longer matches the generated zod. */

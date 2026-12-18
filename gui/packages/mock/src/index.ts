@@ -7,7 +7,9 @@
  * (adjusted.ts, ADR 0038) — one whole-model launch of 120 unrelated tables
  * in 12 batch jobs, with its evaluation (forest.ts, ADR 0045) — and the sweeps
  * launches: seed sweeps, engines side by side and the ADR 0051 route
- * disagreement (sweeps.ts).
+ * disagreement (sweeps.ts). Beside them, and apart from that dataset, five
+ * launches of an engine that fine-tunes, with their `adapter_fits`,
+ * `serving_telemetry` and `validation_runs` rows (finetuning.ts, ADR 0056).
  */
 export {
   ADJUSTED_EVALUATIONS,
@@ -16,6 +18,14 @@ export {
   LAUNCH as ADJUSTED_LAUNCH,
 } from "./adjusted";
 export { catalogueVersionOf, createMockDataset, getMockDataset, SAMPLE_ROWS, type MockDataset } from "./dataset";
+export {
+  createFineTuningMock,
+  FT_ENGINE,
+  FT_LAUNCHES,
+  getFineTuningMock,
+  mockAdapterKey,
+  type FineTuningMock,
+} from "./finetuning";
 export {
   FOREST_BATCHES,
   FOREST_BATCH_SIZE,

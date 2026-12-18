@@ -3,7 +3,7 @@
  *
  * Concept sources live in `src/concepts/<owner>.ts`, one file per owner
  * (`core.ts` for the foundation, `intro.ts`, `evaluation.ts`, `rag.ts`,
- * `config.ts` for the tabs). Each file exports `concepts: readonly Concept[]`.
+ * `finetuning.ts`, `config.ts` for the tabs). Each file exports `concepts: readonly Concept[]`.
  * The web app merges every file with `import.meta.glob`
  * (`apps/web/src/lib/concepts.ts`), and `concepts.test.ts` there validates the
  * merged registry against `conceptSchema` (concept.schema.ts): unique ids,
@@ -46,6 +46,7 @@ export const conceptNamespaces: Readonly<Record<string, readonly string[]>> = {
   "intro.ts": ["intro"],
   "evaluation.ts": ["eval"],
   "rag.ts": ["rag"],
+  "finetuning.ts": ["ft"],
   "config.ts": ["knob", "config", "stats"],
   "catalogue.ts": ["metric"],
 };

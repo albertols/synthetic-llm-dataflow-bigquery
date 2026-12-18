@@ -4,6 +4,8 @@
  * - intervals: dkwEpsilon, ksCritical, wilson, newcombe, rateRatio, aucInterval, noiseFloor …
  * - distances / entropy: tvd, jsdBits, psi, cohensW, hellinger, entropyBits, normalizedEntropy
  * - distributions: ecdf, quantiles, histogram, ksBracket, w1FromBins, pitW1, quantilesFromBins
+ * - histogram (a Prometheus-style cumulative histogram, read back): bucketQuantile, quantileBucket, quantileIsFloor,
+ *   bucketBars, histogramMean
  * - correlation: pearson, spearman, cramersV, nmi, contingencyTvd
  * - linalg: cosine, pca3, knnPreservation
  * - exact ports (goldens): hashingEmbed (HashingEmbedder), serializeGreat (GReaT),
@@ -22,6 +24,7 @@ export * from "./distributions";
 export * from "./entropy";
 export * from "./great";
 export * from "./hashing";
+export * from "./histogram";
 export * from "./intervals";
 export * from "./linalg";
 export * from "./retrieval";

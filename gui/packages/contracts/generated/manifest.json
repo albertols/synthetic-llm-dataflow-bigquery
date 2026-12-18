@@ -16,10 +16,11 @@
     "config/bq_schema/synthetic_rag/source_table_stats.schema.json": "644c73ad6cbf0ceac4a1b5659d37b03ab92c7ba951e8eee0574a3004edc48e74",
     "packages/sdfb-evaluation/src/sdfb_evaluation/schemas/views.sql": "a66589e18f037ecdd397b91b3500dfb893fc2ba37befc1d5a9cf18b0281ef29c",
     "packages/sdfb-evaluation/src/sdfb_evaluation/catalogue/metrics.yaml": "c51f25cd6a02cb12c49b74e75486100fb1b7147f3bbfd92cf1043c409516b0fc",
-    "gui/packages/contracts/generated/knobs.json": "fa2ce03207f182d3f8903c261c21253b4e13b86519455246808a402b7f32a7b2",
-    "gui/packages/contracts/generated/knob_guides.json": "979830a2f51a0eef671d76999cecf4c55d19402de5cea174f62b07241255beb0",
-    "gui/packages/contracts/generated/relationships.json": "3b628564526aa9ba0732f187dd05d312b12bd6784552237e7bd05fc64bf4753d",
-    "gui/packages/contracts/generated/dlq_rules.json": "27253c79650b7779398a57c92c421cbf0072075f4c6df91893436bb584d8e00c",
+    "gui/packages/contracts/generated/knobs.json": "61709664437eedcbbb4f2c16d38f2076c5b8063eabdabc13f1528cfd7f207ebc",
+    "gui/packages/contracts/generated/knob_guides.json": "f5a3a68e9df929271517cc598ea7876627fa29e5e32399d40742378b9f9d6115",
+    "gui/packages/contracts/generated/relationships.json": "f727c5308d792cc491ef265d3ebb61c431ff1b097b53fe1b23427ec9da644dc0",
+    "gui/packages/contracts/generated/dlq_rules.json": "75176405e7d105c697e51fca5edc92871bbd91730a83a69371f9142932cd7b1b",
+    "gui/packages/contracts/generated/models.json": "9864d90a8e4321558922caf9338d1593521b140786c0c7bfbde6a7d891abd6c1",
     "gui/packages/contracts/generated/golden/compare.json": "8cb397653527cf8e69e9ab107c9c5f0989912b82f67f9126a7cf635bd519904d",
     "gui/packages/contracts/generated/golden/great_serialize.json": "f8f80eab3936eb4eaa0aebdb009673820bc09706f2d59d2126dc111a7e26fded",
     "gui/packages/contracts/generated/golden/hashing_embedder.json": "a1b5dc3b342bb457ba6c99338e1c002fb8bdfa4d78a280549f95c27a2d8376e8",
@@ -33,6 +34,7 @@
     "knobs.ts",
     "knobGuides.ts",
     "relationships.ts",
-    "dlqRules.ts"
+    "dlqRules.ts",
+    "models.ts"
   ]
 }

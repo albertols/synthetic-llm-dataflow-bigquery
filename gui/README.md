@@ -20,7 +20,7 @@ provenance is in [`docs/assets/README.md`](docs/assets/README.md)._
 - [Quickstart: mock mode](#quickstart-mock-mode)
 - [Quickstart: live mode (BigQuery)](#quickstart-live-mode-bigquery)
 - [Environment variables](#environment-variables)
-- [The four tabs](#the-four-tabs)
+- [The five tabs](#the-five-tabs)
 - [Brand packs](#brand-packs)
 - [Developer loop](#developer-loop)
 - [Future Cloud Run deployment](#future-cloud-run-deployment)
@@ -39,7 +39,7 @@ flowchart LR
     EXP["⚙️ scripts/gui exporters<br/>knobs · goldens"]:::cpu
   end
   CON[("📄 packages/contracts<br/>generated zod + JSON")]:::store
-  WEB["⚙️ browser<br/>React SPA · 4 tabs"]:::cpu
+  WEB["⚙️ browser<br/>React SPA · 5 tabs"]:::cpu
   BFF["🛡️ BFF on 127.0.0.1<br/>named queries only"]:::cpu
   MOCK["⚪ seeded mock<br/>in memory"]:::data
   BQ[("🗄️ synthetic_data_quality.*<br/>synthetic_rag.*")]:::store
@@ -244,7 +244,7 @@ When several worktrees share one machine, give each its own `GUI_E2E_PORT`,
 `GUI_WEB_PORT` and `GUI_SERVER_PORT`
 ([table](docs/ARCHITECTURE.md#ports--each-worktree-sets-its-own)).
 
-## The four tabs
+## The five tabs
 
 **INTRO** (`/`) — the pipeline as a nine-step tour, "how it works" cards, the
 package map, the relationship shapes and a glossary, each step linking to the
@@ -286,6 +286,25 @@ and the free-text pools, computed in the browser by exact ports of the
 pipeline's code.
 
 ![RAG: the vector space coloured by cluster, a query embedded in the browser and its eight nearest rows](docs/assets/rag-explorer-1440.png)
+
+**FINE-TUNING** (`/fine-tuning`) — what a job of an engine that fine-tunes
+recorded ([ADR 0056](../docs/adr/0056-model-side-telemetry.md)), with one
+sub-section per engine (`b5_nemo_safe_synthesizer` today). An engine's
+inventory lists every adapter it trained or found in its store and the jobs
+that used them, with filters by table, base model, generator version, outcome
+and what ended the fit. An adapter's page reads its fit top-down: what ended
+it, its loss curve (the steps a time cap left unrun are shaded), its shape,
+the base model it sits on (from the compatibility registry, with the link to
+the checkpoint's own card), and its lineage, every job that trained or served
+it. Compare lays 2 to 12 adapters side by side, with the settings that differ
+between the launches that trained them. A job's page shows what its model
+server did: each table's requests, tokens and refused records, and the
+server's own latency quantiles (time to first token, time between tokens,
+queue), KV cache and GPU over time. Every number has an (i) that says how it
+is computed and where it misleads. Both tables are optional in a deployment:
+a project without one sees an empty section that says which table is missing.
+
+![FINE-TUNING: one adapter whose fit the time cap ended, with the notice, the loss curve and the steps not run, the fit's facts, the adapter's shape and the base model's card](docs/assets/finetuning-adapter-1440.png)
 
 **CONFIG** (`/config`) — the Pipeline amp (every knob with its value from the
 code and a link to the line), the scenario calculator, the source-stats

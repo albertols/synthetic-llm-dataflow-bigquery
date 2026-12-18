@@ -63,8 +63,10 @@ export function buildEChartsTheme(): Record<string, unknown> {
     timeAxis: { ...axisCommon, splitLine: { show: false } },
     grid: { left: 8, right: 16, top: 28, bottom: 8, containLabel: true },
     line: { lineStyle: { width: 2 }, symbol: "circle", symbolSize: 8, showSymbol: false, smooth: false },
-    bar: { barMaxWidth: 24, itemStyle: { borderRadius: [4, 4, 0, 0] } },
-    scatter: { symbolSize: 8, itemStyle: { borderColor: surface, borderWidth: 2 } },
+    // A value written beside a mark wears the text token. A label with no colour of its own is
+    // painted dark with a light outline by the renderer, whatever the theme.
+    bar: { barMaxWidth: 24, itemStyle: { borderRadius: [4, 4, 0, 0] }, label: { color: text2 } },
+    scatter: { symbolSize: 8, itemStyle: { borderColor: surface, borderWidth: 2 }, label: { color: text2 } },
     boxplot: { itemStyle: { borderWidth: 1.5 } },
     heatmap: { itemStyle: { borderColor: surface, borderWidth: 2 } },
     radar: {
