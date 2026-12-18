@@ -24,7 +24,9 @@ different things:
     Sampler        one per process and server. Read on a thread of its own,
                    never the request path: the server's `/metrics` and the
                    GPU's `nvidia-smi`, once a period while requests are in
-                   flight. One process per machine samples (a loopback port
+                   flight, and the server once more when the process's last
+                   request is answered, so the row that follows holds what
+                   it did. One process per machine samples (a loopback port
                    is the lock): the server's counters are the machine's,
                    and N processes scraping would report N copies.
 
@@ -112,6 +114,10 @@ _GPU_TIMEOUT_S = 3.0
 _PROBE_FAILURES = 3
 # The sampler ends after this many periods with no request in flight.
 _IDLE_PERIODS = 3
+# The least time between two readings of the server: a process whose last
+# request is answered asks for one at once, and a process of one thread is
+# in that state after every batch.
+_WAKE_GAP_S = 1.0
 _GPU_QUERY = ("--query-gpu=utilization.gpu,memory.used,memory.total",
               "--format=csv,noheader,nounits")
 
@@ -359,6 +365,7 @@ class Sampler:
     self._gpu_total: float | None = None
     self._thread: threading.Thread | None = None
     self._stop = threading.Event()
+    self._wake = threading.Event()
     # When this process may next ask to be its machine's sampler: another
     # process holds the lock, and asking on every request would be a
     # thread a request.
@@ -378,9 +385,15 @@ class Sampler:
       thread.start()
 
   def leave(self) -> None:
-    """The batch `enter` announced is over."""
+    """The batch `enter` announced is over. When it was the process's last
+        one in flight, the sampler is asked for a reading now: the server
+        has just finished what this process asked, and the row a bundle ends
+        with is read from memory a moment later."""
     with self._lock:
       self._in_flight = max(0, self._in_flight - 1)
+      idle = self._in_flight == 0
+    if idle:
+      self._wake.set()
 
   # -- the sampler's thread ---------------------------------------------
 
@@ -396,13 +409,23 @@ class Sampler:
       # another process sampled meanwhile is in its rows.
       self._previous = None
       idle = 0
-      while idle < _IDLE_PERIODS:
-        self.sample()
-        if self._stop.wait(self.period_s):
-          break
-        with self._lock:
-          busy = self._in_flight > 0
-        idle = 0 if busy else idle + 1
+      due = time.monotonic()  # when the next periodic reading is
+      read_at = -math.inf
+      while idle < _IDLE_PERIODS and not self._stop.is_set():
+        now = time.monotonic()
+        periodic = now >= due
+        if periodic or now - read_at >= _WAKE_GAP_S:
+          # Asked for between two periods, a reading is of the server
+          # alone: the GPU is read once a period, whatever the batches do.
+          self.sample(with_gpu=periodic)
+          read_at = now
+        if periodic:
+          due = now + self.period_s
+          with self._lock:
+            busy = self._in_flight > 0
+          idle = 0 if busy else idle + 1
+        self._wake.wait(max(0.0, due - time.monotonic()))
+        self._wake.clear()
     except Exception:  # pylint: disable=broad-exception-caught  # a sampler that dies takes nothing with it
       pass
     finally:
@@ -412,13 +435,15 @@ class Sampler:
         self._thread = None
 
   def stop(self) -> None:
-    """End the sampler's thread at its next wake (tests)."""
+    """End the sampler's thread now (tests)."""
     self._stop.set()
+    self._wake.set()
 
-  def sample(self) -> None:
-    """Read the server and the GPU once and add what they gained."""
+  def sample(self, with_gpu: bool = True) -> None:
+    """Read the server, and the GPU unless ``with_gpu`` is False, and add
+        what they gained."""
     text, scrape_failed = self._scrape()
-    gpu, gpu_failed = self._gpu()
+    gpu, gpu_failed = self._gpu() if with_gpu else (None, False)
     now = self._clock()
     scrape = None
     if text is not None:

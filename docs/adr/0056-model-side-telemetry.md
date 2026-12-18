@@ -89,7 +89,7 @@ _The dotted edge is the one that matters: the row is built off the fit's output,
   |---|---|---|---|
   | requests, seconds, and the tokens each answer's own `usage` reports | the table's model client ([`ServingMeter`](../../packages/sdfb-beam/src/sdfb_beam/handlers/serving_meter.py)) | beside each request | two clock reads a request, one addition under a lock a batch |
   | rows asked for, drawn, valid, refused by reason | the engine (`drain_sampling`) | at the end of each batch | one addition under a lock |
-  | the server's token counters and latency histograms at [`/metrics`](https://docs.vllm.ai/en/stable/usage/metrics/), its KV cache and queue, the GPU from `nvidia-smi` | one `Sampler` per process, in one process per worker | a thread of its own | one HTTP GET and one short process every `serving.telemetry_sample_seconds` (15 by default) |
+  | the server's token counters and latency histograms at [`/metrics`](https://docs.vllm.ai/en/stable/usage/metrics/), its KV cache and queue, the GPU from `nvidia-smi` | one `Sampler` per process, in one process per worker | a thread of its own | one HTTP GET and one short process every `serving.telemetry_sample_seconds` (15 by default); one more GET when the process's last request in flight is answered, at most one a second |
 
   ```mermaid
   flowchart LR
@@ -124,9 +124,9 @@ _The dotted edge is the one that matters: the row is built off the fit's output,
   | per table | the client's counts and the engine's tally: the adapter's name is what a request names as its model |
   | per worker, never per table | everything read from the server: vLLM labels its series by the served base model (`model_name`), not by adapter. The rows of the one sampling process carry them (`sampler` is true) |
   | where a latency is measured | time to first token, time between tokens, queue, prefill and decode are the server's own histograms; `request_seconds_*` is the client's clock, queue included |
-  | what is in no row | what the server did after a worker's last reading, or between one process letting go of the sampler's port (three periods with no request) and another taking it; `samples` says how many readings a row rests on. Requests of the pool-building stage's own client: its bundles end with no row |
+  | what is in no row | what the server did for a worker's other processes after its sampling process read it last, or between that process letting go of the sampler's port (three periods with no request) and another taking it; `samples` says how many readings a row rests on. Requests of the pool-building stage's own client: its bundles end with no row |
 
-  Nothing on the request path waits: `finish_bundle` copies memory and makes no request, the scrape and the GPU query have timeouts (2 s and 3 s) and are switched off after three failures in a row, and the sampler's thread ends after three periods with no request in flight. `serving.telemetry_sample_seconds: 0` reads no server and starts no thread; the requests are still counted. The key is in no cache key and no fit key. A launch whose project has no `serving_telemetry` table makes no meter at all.
+  The sampler reads the server once more when its process's last request in flight is answered, so the row a bundle ends with holds what the bundle did: on the first local launch (2026-12-18, 305 requests in 34 seconds, readings 15 seconds apart) the histograms held 256 of them before that reading existed. Nothing on the request path waits: `finish_bundle` copies memory and makes no request, the scrape and the GPU query have timeouts (2 s and 3 s) and are switched off after three failures in a row, and the sampler's thread ends after three periods with no request in flight. `serving.telemetry_sample_seconds: 0` reads no server and starts no thread; the requests are still counted. The key is in no cache key and no fit key. A launch whose project has no `serving_telemetry` table makes no meter at all.
 
 - **D9 — The GUI gets a section, not a new way to read.** FINE-TUNING, with a sub-section per engine that fine-tunes, reads these tables and `validation_runs` through named queries. ADR 0042 stands as written.
 
@@ -164,6 +164,8 @@ _The dotted edge is the one that matters: the row is built off the fit's output,
 | a bundle ends with one row on its own output, holding the shared engine's requests; a row that cannot be read costs a WARNING | `tests/unit/dofns/test_generate_telemetry.py` |
 | a job writes each table's rows in one load; a project with one of the two tables writes that one | `tests/unit/nemo/test_pipeline_adapters.py` |
 | the sampling period moves no fit key | `tests/unit/engines/test_b5_nemo.py` |
+
+Run on the local stack (2026-12-18, TinyLlama 1.1B on Metal, `payments.transactions`, 300 rows): a first launch fitted the adapter and wrote one `adapter_fits` row (`trained`, rsLoRA of rank 32, 9,011,200 of 1,109,059,584 parameters, stopped by the time cap at step 30 of 313) and one `serving_telemetry` row whose counts are the launch's own `nemo_sampled` line (305 completions, 301 valid, 4 refused for two reasons) with 41,758 completion tokens from the answers' `usage`.
 
 Open until measured on the local loop: that a generation with the sampler at 15 seconds writes rows as fast as one with it off, within the spread between seeds. Open until a launch on Dataflow: that the row of a first launch reads `trained` with its job id, and the next launch's `reused`; that an L4 worker's `nvidia-smi` and the server's `/metrics` answer inside their timeouts; and that the launch's `batch_msec` is what the launch before it had.
 
