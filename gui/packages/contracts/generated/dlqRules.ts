@@ -34,7 +34,7 @@ export const dlqRules: DlqRulesFile = {
       "error_type": "engine",
       "pipeline_step": "GenerateRecordsDoFn",
       "stage": "pre_write",
-      "emitted_by": "packages/sdfb-beam/src/sdfb_beam/dofns/generate.py:727",
+      "emitted_by": "packages/sdfb-beam/src/sdfb_beam/dofns/generate.py:812",
       "declared": true,
       "severity": "BLOCKER",
       "dimension": "reliability",
@@ -73,7 +73,7 @@ export const dlqRules: DlqRulesFile = {
       "error_type": "referential_integrity",
       "pipeline_step": "GenerateRecordsDoFn",
       "stage": "pre_generate",
-      "emitted_by": "packages/sdfb-beam/src/sdfb_beam/dofns/generate.py:540",
+      "emitted_by": "packages/sdfb-beam/src/sdfb_beam/dofns/generate.py:625",
       "declared": false,
       "severity": null,
       "dimension": null,
@@ -290,7 +290,7 @@ export const dlqRules: DlqRulesFile = {
     }
   ],
   "exported_from": {
-    "commit": "bb8898120bec79efca068a9191a61ebc15ead039",
+    "commit": "7e7bf1b179a044227e7e59efb9b0c4fef30a31b1",
     "dirty": []
   }
 };
