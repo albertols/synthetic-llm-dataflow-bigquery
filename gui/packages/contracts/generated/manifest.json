@@ -6,6 +6,7 @@
     "packages/sdfb-evaluation/src/sdfb_evaluation/schemas/evaluation_metrics.schema.json": "d447c144f2dafc85b7cc9bdd321d1008bcb9388bc5f989749ebe73f0321aadac",
     "packages/sdfb-evaluation/src/sdfb_evaluation/schemas/evaluation_profiles.schema.json": "74dddf3533e705e4c48d78a7913b3e650cc753661df2451e303c498a425ffe9f",
     "packages/sdfb-evaluation/src/sdfb_evaluation/schemas/evaluation_row_flags.schema.json": "b0856371bcf15ef4d9b313e020ca71f84dd30421907b66812b220a75a598bc8d",
+    "config/bq_schema/synthetic_data_quality/adapter_fits.schema.json": "4f13ca6950eaf986388da7e54e31274712271929e9d53ae363c17f538bf5fe2e",
     "config/bq_schema/synthetic_data_quality/dlq.schema.json": "bd91c9c7c54bb5671767d7ee8ceab4f7f2e7cae7c40518899bdc5d91f8f11f72",
     "config/bq_schema/synthetic_data_quality/fk_fanout_stats.schema.json": "2ed81bb3e0d1625d07e64e28afddddfcb60652b0eebd5d4316c18625b0ea01f7",
     "config/bq_schema/synthetic_data_quality/validation_runs.schema.json": "07212d7091a171d218312d724094d61a17a51f2c0ca2f6c9fbd2c6c947938346",

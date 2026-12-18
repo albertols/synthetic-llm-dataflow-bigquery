@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import gc
 import json
+import math
 import sys
 import time
 from typing import Any
@@ -129,17 +130,26 @@ class FitWatch(TrainerCallback):
     self.started = 0.0
     self.last_beat = 0.0
     self.losses: list[float] = []
+    # One point per loss the trainer logs, for the file a fit leaves beside
+    # its adapter (`curve_points`); the manifest keeps the first and last.
+    self.curve: list[dict[str, Any]] = []
+    # The trainer's own arguments and the model's parameter counts, as the
+    # fit ran with them.
+    self.training: dict[str, Any] = {}
+    self.parameters: dict[str, int] = {}
     self.optimizer_steps = 0
     self.max_steps = 0
     self.stopped_by = STOPPED_BY_RECORDS
     self.peak_memory_gb: float | None = None
 
   def on_train_begin(self, args, state, control, model=None, **kwargs):
-    del args, control, kwargs
+    del control, kwargs
     if self.started:
       return  # NeMo's trainer announces the start to each callback twice
     self.started = self.last_beat = time.monotonic()
     self.max_steps = int(state.max_steps)
+    self.training = training_arguments(args)
+    self.parameters = parameter_counts(model)
     if self.device.kind == CUDA:
       torch.cuda.reset_peak_memory_stats()
     cast = 0
@@ -152,9 +162,23 @@ class FitWatch(TrainerCallback):
         float32_parameters=cast)
 
   def on_log(self, args, state, control, logs=None, **kwargs):
-    del args, state, control, kwargs
+    del args, control, kwargs
     if logs and "loss" in logs:
-      self.losses.append(float(logs["loss"]))
+      loss = float(logs["loss"])
+      self.losses.append(loss)
+      self.curve.append({
+          "step":
+              int(getattr(state, "global_step", 0) or 0),
+          "seconds":
+              round(time.monotonic() -
+                    self.started, 1) if self.started else 0.0,
+          "loss":
+              loss,
+          "learning_rate":
+              logs.get("learning_rate"),
+          "memory_gb":
+              self.peak_memory_gb,
+      })
 
   def on_substep_end(self, args, state, control, **kwargs):
     del args, control, kwargs
@@ -201,6 +225,75 @@ class FitWatch(TrainerCallback):
     else:
       return
     self.peak_memory_gb = round(max(self.peak_memory_gb or 0.0, used), 2)
+
+
+# The trainer arguments a reader needs to turn steps into examples and
+# tokens, and to see what the learning rate was doing when a cap cut the fit.
+_TRAINING_ARGUMENTS = (
+    "per_device_train_batch_size",
+    "gradient_accumulation_steps",
+    "learning_rate",
+    "lr_scheduler_type",
+    "warmup_ratio",
+    "warmup_steps",
+    "weight_decay",
+    "num_train_epochs",
+    "max_steps",
+    "logging_steps",
+    "optim",
+)
+
+# A thinned curve keeps its first point and its last.
+_CURVE_ENDS = 2
+
+
+def _plain(value: Any) -> Any:
+  """``value`` as JSON holds it: a number or a string, a non-finite number
+    as null (a file with `NaN` in it is not JSON), anything else by name."""
+  if value is None or isinstance(value, (bool, int, str)):
+    return value
+  if isinstance(value, float):
+    return value if math.isfinite(value) else None
+  return str(getattr(value, "value", value))
+
+
+def training_arguments(args: Any) -> dict[str, Any]:
+  """The trainer's arguments named in `_TRAINING_ARGUMENTS`, as it holds
+    them; one it does not have is left out."""
+  return {
+      name: _plain(getattr(args, name))
+      for name in _TRAINING_ARGUMENTS
+      if hasattr(args, name)
+  }
+
+
+def parameter_counts(model: Any) -> dict[str, int]:
+  """How many parameters ``model`` has and how many of them are trained;
+    empty when it cannot be asked."""
+  try:
+    total = trainable = 0
+    for parameter in model.parameters():
+      count = int(parameter.numel())
+      total += count
+      if parameter.requires_grad:
+        trainable += count
+  except Exception:  # pylint: disable=broad-exception-caught  # a note about the fit, never a reason to lose it
+    return {}
+  return {"total": total, "trainable": trainable}
+
+
+def curve_points(curve: list[dict[str, Any]],
+                 limit: int) -> list[dict[str, Any]]:
+  """At most ``limit`` points of ``curve``, evenly spaced, the first and the
+    last always among them, every value as JSON holds it."""
+  if limit < _CURVE_ENDS or len(curve) <= limit:
+    kept = curve
+  else:
+    last = len(curve) - 1
+    kept = [curve[round(i * last / (limit - 1))] for i in range(limit)]
+  return [{
+      name: _plain(value) for name, value in point.items()
+  } for point in kept]
 
 
 def fit_backend(device: Device, seed: int) -> type[HuggingFaceBackend]:
@@ -258,10 +351,13 @@ __all__ = [
     "STOPPED_BY_SECONDS",
     "FitWatch",
     "check_overrides",
+    "curve_points",
     "fit_backend",
     "is_out_of_memory",
     "keep_trainable_in_float32",
+    "parameter_counts",
     "python_version",
     "release_memory",
     "say",
+    "training_arguments",
 ]

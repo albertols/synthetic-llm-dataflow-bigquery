@@ -61,7 +61,7 @@ def test_a_fit_leaves_an_adapter_and_a_manifest_generation_can_replay(
   out = Path(job["out_dir"])
   assert sorted(p.name for p in out.iterdir()) == [
       "adapter_config.json", "adapter_model.safetensors", "dataset_schema.json",
-      "metadata_v2.json", "sdfb_manifest.json"
+      "metadata_v2.json", "sdfb_fit_progress.json", "sdfb_manifest.json"
   ]
   manifest = json.loads((out / "sdfb_manifest.json").read_text("utf-8"))
   jsonschema.validate(manifest, SCHEMA)
@@ -82,6 +82,18 @@ def test_a_fit_leaves_an_adapter_and_a_manifest_generation_can_replay(
   assert fit["stopped_by"] == "records"
   adapter = json.loads((out / "adapter_config.json").read_text("utf-8"))
   assert adapter["r"] == 8 and adapter["use_rslora"] is True
+  # The curve the manifest keeps the two ends of, under the adapter's key.
+  progress = json.loads((out / "sdfb_fit_progress.json").read_text("utf-8"))
+  assert progress["progress_version"] == 1 and progress["key"] == job["key"]
+  points = progress["points"]
+  assert 1 <= len(points) <= 300 and progress["logged"] >= len(points)
+  assert points[0]["loss"] == fit["loss_first"]
+  assert points[-1]["loss"] == fit["loss_last"]
+  assert [p["step"] for p in points] == sorted(p["step"] for p in points)
+  assert all(p["seconds"] >= 0 for p in points)
+  assert progress["training"]["gradient_accumulation_steps"] >= 1
+  counts = progress["parameters"]
+  assert 0 < counts["trainable"] < counts["total"]
   names = [event["event"] for event in _events(done.stdout)]
   # The process says it is up before it imports anything heavy.
   assert names[:2] == ["nemo_fit_start", "nemo_fit_plan"]
@@ -320,6 +332,45 @@ def test_an_errors_event_carries_frames_and_only_this_packages_words():
   assert theirs["error"] == "JSONDecodeError"
   assert theirs["message"] == ""
   assert "decoder.py" in theirs["frames"]
+
+
+def test_a_long_curve_is_thinned_and_keeps_its_two_ends():
+  from sdfb_nemo.backend import curve_points
+
+  curve = [{"step": step, "loss": 1.0 / (step + 1)} for step in range(1000)]
+  thinned = curve_points(curve, 300)
+  assert len(thinned) == 300
+  assert thinned[0]["step"] == 0 and thinned[-1]["step"] == 999
+  assert [p["step"] for p in thinned] == sorted({p["step"] for p in thinned})
+  assert curve_points(curve[:5], 300) == curve[:5]
+
+
+def test_a_loss_that_is_not_a_number_is_written_as_null(tmp_path):
+  from sdfb_nemo.backend import FitWatch
+  from sdfb_nemo.device import choose
+  from sdfb_nemo.fit import write_progress
+
+  watch = FitWatch(choose("cpu"), seconds_cap=10, heartbeat_seconds=30)
+  watch.curve = [{"step": 1, "loss": float("nan"), "learning_rate": 1e-4}]
+  assert write_progress(tmp_path, "0123456789abcdef", watch) is True
+  # `json.loads` would read a bare NaN; a strict reader would not.
+  text = (tmp_path / "sdfb_fit_progress.json").read_text("utf-8")
+  assert "NaN" not in text
+  assert json.loads(text)["points"] == [{
+      "step": 1,
+      "loss": None,
+      "learning_rate": 1e-4
+  }]
+
+
+def test_a_curve_that_cannot_be_written_does_not_end_the_fit(tmp_path):
+  from sdfb_nemo.backend import FitWatch
+  from sdfb_nemo.device import choose
+  from sdfb_nemo.fit import write_progress
+
+  watch = FitWatch(choose("cpu"), seconds_cap=10, heartbeat_seconds=30)
+  assert write_progress(tmp_path / "no" / "such" / "directory", "k",
+                        watch) is False
 
 
 def test_a_fit_asked_to_stop_writes_where_it_was_and_still_ends(tmp_path):

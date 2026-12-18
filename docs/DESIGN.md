@@ -753,6 +753,44 @@ today's 21-column row and one `generation_record_degraded` WARNING with the
 [`pipeline.py::_BuildValidationRunDoFn`](../packages/sdfb-beam/src/sdfb_beam/pipeline.py),
 [`cli/run_pipeline.py::prepare_record_base`](../packages/sdfb-beam/src/sdfb_beam/cli/run_pipeline.py).
 
+### 7.2 The adapters a job trained or reused
+
+A launch of an engine that fine-tunes writes one more row per table, to
+`adapter_fits` in the dataset `validation_runs` is in: the adapter's shape
+(method, rank, modules, trained parameters), its fit's report and loss curve,
+and whether this job trained the adapter or found it in the adapter store. A
+reuse is a row too, so the jobs that share an `adapter_key` are the adapter's
+lineage. The row carries `validation_runs`' identity columns and joins to the
+config snapshot on `run_id`.
+
+```mermaid
+flowchart LR
+  classDef beam  fill:#eb6834,color:#fff,stroke:#b44f26
+  classDef store fill:#2a78d6,color:#fff,stroke:#1d5599
+
+  F["🔀 FitAdapter<br/>fits or finds"]:::beam
+  S[("🪣 adapter store<br/>manifest · curve · origin")]:::store
+  G["🔀 generation<br/>waits on the fits"]:::beam
+  B["🔀 BuildAdapterFitRow<br/>behind a shuffle"]:::beam
+  T[("🗄️ adapter_fits<br/>one row per table")]:::store
+  F --> S
+  F --> G
+  F -.-> B
+  S --> B -->|best-effort load| T
+```
+
+The rows are a record of the run and never a part of it. A table that is
+absent or narrower is left alone, with one `telemetry_table_skipped` WARNING
+that carries the `bq mk` line; a row that cannot be built or a load that fails
+is a WARNING too, and the job goes on. The fit's manifest and its key are
+untouched: the curve and the origin are two files beside it that nothing
+serving an adapter reads
+([ADR 0056](adr/0056-model-side-telemetry.md)). Code:
+[`sdfb_core/telemetry.py`](../packages/sdfb-core/src/sdfb_core/telemetry.py),
+[`b5_nemo_safe_synthesizer/telemetry.py`](../packages/sdfb-core/src/sdfb_core/engines/b5_nemo_safe_synthesizer/telemetry.py),
+[`dofns/telemetry.py`](../packages/sdfb-beam/src/sdfb_beam/dofns/telemetry.py),
+[`cli/run_pipeline.py::telemetry_tables`](../packages/sdfb-beam/src/sdfb_beam/cli/run_pipeline.py).
+
 ## 8. Configuration
 
 Relational structure is configuration, in
@@ -943,6 +981,7 @@ record; the section is where this document summarizes it.
 | 0051 | [§11 Evaluation (sdfb-evaluation)](#11-evaluation-sdfb-evaluation) | [A generation records how it produced each column, and the evaluation reads it](adr/0051-column-routes-on-record.md) |
 | 0054 | [§2 Engines](#2-engines-and-the-llm-as-a-distribution-estimator) | [NeMo Safe Synthesizer fine-tunes a base model once per table, inside the job, and the job's vLLM server writes the rows (`b5_nemo_safe_synthesizer`)](adr/0054-b5-nemo-safe-synthesizer.md) |
 | 0055 | [§3 Serving](#3-serving-a-vllm-server-owned-by-the-engine) | [One compatibility registry decides what a launch serves with: the model stays, and the dtype, the context and the GPU give way](adr/0055-serving-compatibility-registry.md) |
+| 0056 | [§7 Validation and the dead-letter queue](#7-validation-and-the-dead-letter-queue) | [A job records its adapters and their fits in BigQuery, beside `validation_runs`: a row per table, built from the adapter store and loaded best effort](adr/0056-model-side-telemetry.md) |
 <!-- adr-map:end -->
 
 ## 10. Figure provenance

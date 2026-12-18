@@ -322,6 +322,121 @@ export const evaluationRowFlagsRowSchema = z.object({
 });
 export type EvaluationRowFlagsRow = z.infer<typeof evaluationRowFlagsRowSchema>;
 
+/** `synthetic_data_quality.adapter_fits` — config/bq_schema/synthetic_data_quality/adapter_fits.schema.json */
+export const adapterFitsRowSchema = z.object({
+  /** Pipeline run id of the table; joins to validation_runs.run_id. */
+  run_id: z.string(),
+  /** Row write time (UTC); DAY partition key. */
+  created_at: z.iso.datetime({ offset: true }),
+  /** ADR 0056 — the launch's base run id, shared by every table of the launch (validation_runs.launch_run_id). */
+  launch_run_id: z.string().nullable(),
+  /** ADR 0056 — the Dataflow job id, read by a worker from the GCE metadata server; NULL on any other runner. */
+  job_id: z.string().nullable(),
+  /** ADR 0056 — the Dataflow job name the launcher resolved; NULL on any other runner. */
+  job_name: z.string().nullable(),
+  /** ADR 0056 — the worker's generator version, <base>-<branch>-<sha7>[-dirty] (sdfb_core.version). */
+  generator_version: z.string().nullable(),
+  /** ADR 0056 — validation_runs.config_digest of the launch: same digest, same generator config. */
+  config_digest: z.string().nullable(),
+  /** ADR 0056 — the engine that fine-tunes (b5_nemo_safe_synthesizer today); the GUI's FINE-TUNING section has one sub-section per value. */
+  engine: z.string().nullable(),
+  /** Destination table the adapter writes rows for. */
+  landing_table: z.string().nullable(),
+  /** ADR 0056 — the base model as the launch names it: what the adapter was trained on and is served with. */
+  model_uri: z.string().nullable(),
+  /** ADR 0056 — serving.gpu of the launch, the compatibility registry's profile name (ADR 0055); it decides the fit's precision. */
+  gpu_profile: z.string().nullable(),
+  /** trained | reused | failed | no_model — what this job did about the table's adapter: fitted it, found it in the adapter store, could not fit it (or found a failed fit's manifest), or had no column for a model to write. */
+  outcome: z.string().nullable(),
+  /** ADR 0056 — the Dataflow job that fitted the adapter, from the file the fit stage leaves beside it; NULL for an adapter fitted before that file existed, or outside Dataflow. */
+  trained_by_job_id: z.string().nullable(),
+  /** ADR 0056 — the launch_run_id of the launch that fitted the adapter; NULL for an adapter fitted before the fit stage recorded it. */
+  trained_by_launch_run_id: z.string().nullable(),
+  /** ADR 0056 — the generator version of the worker that fitted the adapter; NULL when unknown. */
+  trained_generator_version: z.string().nullable(),
+  /** ADR 0056 — when the fit stage published the adapter; NULL when unknown. */
+  trained_at: z.iso.datetime({ offset: true }).nullable(),
+  /** The adapter's key, the hash of its fit spec (ADR 0054): one key, one adapter, in every job that trains or reuses it. */
+  adapter_key: z.string().nullable(),
+  /** The name the model server lists the adapter under. */
+  adapter_name: z.string().nullable(),
+  /** The adapter's directory in the adapter store. */
+  adapter_location: z.string().nullable(),
+  /** ADR 0056 — how the base model is adapted, from the adapter's own config: lora, rslora, dora, or another PEFT type in lower case. */
+  adapter_method: z.string().nullable(),
+  /** The adapter's rank r. */
+  adapter_rank: z.int().nullable(),
+  /** The adapter's alpha. */
+  adapter_alpha: z.number().nullable(),
+  /** The adapter's dropout. */
+  adapter_dropout: z.number().nullable(),
+  /** JSON list of the module names the adapter is attached to. */
+  adapter_target_modules: z.string().nullable(),
+  /** How many tensors the adapter's weights file holds, from its header. */
+  adapter_tensors: z.int().nullable(),
+  /** Parameters the fit trained: the sum of the adapter's tensor shapes, from its weights file's header. */
+  trainable_parameters: z.int().nullable(),
+  /** ADR 0056 — every parameter of the model as the fit held it, trained or not; NULL for an adapter fitted before the fit recorded it. */
+  model_parameters: z.int().nullable(),
+  /** Size of the adapter's weights file. */
+  adapter_bytes: z.int().nullable(),
+  /** fitted | failed — the fit's own verdict, from its manifest; NULL when the store holds no manifest. */
+  fit_status: z.string().nullable(),
+  /** Why a failed fit failed, in the fit's own words: never a source value. */
+  fit_reason: z.string().nullable(),
+  /** Wall seconds of the fit. */
+  fit_seconds: z.number().nullable(),
+  /** nemo.fit_seconds_cap the fit ran under. */
+  fit_seconds_cap: z.int().nullable(),
+  /** Optimizer steps the fit made. */
+  optimizer_steps: z.int().nullable(),
+  /** Optimizer steps the fit set out to make; 0 in a manifest written before the fit reported it. */
+  planned_steps: z.int().nullable(),
+  /** records | seconds — the fit saw what it was asked to, or its time cap cut it. */
+  stopped_by: z.string().nullable(),
+  /** Training examples the fit assembled. */
+  fit_examples: z.int().nullable(),
+  /** Records the fit sampled into its examples. */
+  fit_records: z.int().nullable(),
+  /** Reference rows the fit was given. */
+  fit_rows: z.int().nullable(),
+  /** Records one training example holds. */
+  records_per_example: z.int().nullable(),
+  /** Training loss of the first logged step. */
+  loss_first: z.number().nullable(),
+  /** Training loss of the last logged step. */
+  loss_last: z.number().nullable(),
+  /** ADR 0056 — lowest training loss on the recorded curve; NULL without a curve. */
+  loss_min: z.number().nullable(),
+  /** Mean length of a training record in tokens. */
+  tokens_per_record_mean: z.number().nullable(),
+  /** Longest training record in tokens. */
+  tokens_per_record_max: z.int().nullable(),
+  /** Peak accelerator memory the fit's process allocated. */
+  peak_memory_gb: z.number().nullable(),
+  /** The device the fit ran on, as the fit names it. */
+  device: z.string().nullable(),
+  /** The precision the fit ran at (bf16, fp16, fp32). */
+  precision: z.string().nullable(),
+  /** The context the fit trained inside and generation is served with. */
+  context_tokens: z.int().nullable(),
+  /** The token budget of one completion, as generation replays it. */
+  max_tokens: z.int().nullable(),
+  /** How many columns the model writes (a count; the names stay in the manifest). */
+  model_columns: z.int().nullable(),
+  /** ADR 0056 — JSON list of at most 300 points of the fit's loss curve, each {step, seconds, loss, learning_rate, memory_gb}; NULL for an adapter fitted before the fit kept it. */
+  progress: z.string().nullable(),
+  /** ADR 0056 — JSON object of the trainer's arguments as the fit ran with them (batch size, gradient accumulation, learning rate and its schedule, epochs). */
+  training: z.string().nullable(),
+  /** JSON map of the versions the fit ran on (runtime, python, the fine-tuning library, torch, transformers, peft). */
+  versions: z.string().nullable(),
+  /** ADR 0056 — JSON object of what only this engine reports; NULL when it has nothing to add. */
+  extras: z.string().nullable(),
+  /** ADR 0056 — why this row holds less than the store could tell (an exception's type); NULL when it holds everything. */
+  telemetry_error: z.string().nullable(),
+});
+export type AdapterFitsRow = z.infer<typeof adapterFitsRowSchema>;
+
 /** `synthetic_data_quality.dlq` — config/bq_schema/synthetic_data_quality/dlq.schema.json */
 export const dlqRowSchema = z.object({
   /** Row write time (UTC); DAY partition key. */
@@ -1302,6 +1417,287 @@ export const bqTables = {
       }
     ]
   },
+  "adapter_fits": {
+    "dataset": "synthetic_data_quality",
+    "source": "config/bq_schema/synthetic_data_quality/adapter_fits.schema.json",
+    "fields": [
+      {
+        "name": "run_id",
+        "type": "STRING",
+        "mode": "REQUIRED"
+      },
+      {
+        "name": "created_at",
+        "type": "TIMESTAMP",
+        "mode": "REQUIRED"
+      },
+      {
+        "name": "launch_run_id",
+        "type": "STRING",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "job_id",
+        "type": "STRING",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "job_name",
+        "type": "STRING",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "generator_version",
+        "type": "STRING",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "config_digest",
+        "type": "STRING",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "engine",
+        "type": "STRING",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "landing_table",
+        "type": "STRING",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "model_uri",
+        "type": "STRING",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "gpu_profile",
+        "type": "STRING",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "outcome",
+        "type": "STRING",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "trained_by_job_id",
+        "type": "STRING",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "trained_by_launch_run_id",
+        "type": "STRING",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "trained_generator_version",
+        "type": "STRING",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "trained_at",
+        "type": "TIMESTAMP",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "adapter_key",
+        "type": "STRING",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "adapter_name",
+        "type": "STRING",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "adapter_location",
+        "type": "STRING",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "adapter_method",
+        "type": "STRING",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "adapter_rank",
+        "type": "INT64",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "adapter_alpha",
+        "type": "FLOAT64",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "adapter_dropout",
+        "type": "FLOAT64",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "adapter_target_modules",
+        "type": "STRING",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "adapter_tensors",
+        "type": "INT64",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "trainable_parameters",
+        "type": "INT64",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "model_parameters",
+        "type": "INT64",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "adapter_bytes",
+        "type": "INT64",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "fit_status",
+        "type": "STRING",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "fit_reason",
+        "type": "STRING",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "fit_seconds",
+        "type": "FLOAT64",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "fit_seconds_cap",
+        "type": "INT64",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "optimizer_steps",
+        "type": "INT64",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "planned_steps",
+        "type": "INT64",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "stopped_by",
+        "type": "STRING",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "fit_examples",
+        "type": "INT64",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "fit_records",
+        "type": "INT64",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "fit_rows",
+        "type": "INT64",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "records_per_example",
+        "type": "INT64",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "loss_first",
+        "type": "FLOAT64",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "loss_last",
+        "type": "FLOAT64",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "loss_min",
+        "type": "FLOAT64",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "tokens_per_record_mean",
+        "type": "FLOAT64",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "tokens_per_record_max",
+        "type": "INT64",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "peak_memory_gb",
+        "type": "FLOAT64",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "device",
+        "type": "STRING",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "precision",
+        "type": "STRING",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "context_tokens",
+        "type": "INT64",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "max_tokens",
+        "type": "INT64",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "model_columns",
+        "type": "INT64",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "progress",
+        "type": "STRING",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "training",
+        "type": "STRING",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "versions",
+        "type": "STRING",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "extras",
+        "type": "STRING",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "telemetry_error",
+        "type": "STRING",
+        "mode": "NULLABLE"
+      }
+    ]
+  },
   "dlq": {
     "dataset": "synthetic_data_quality",
     "source": "config/bq_schema/synthetic_data_quality/dlq.schema.json",
@@ -1777,6 +2173,7 @@ export const rowSchemas = {
   evaluation_metrics: evaluationMetricsRowSchema,
   evaluation_profiles: evaluationProfilesRowSchema,
   evaluation_row_flags: evaluationRowFlagsRowSchema,
+  adapter_fits: adapterFitsRowSchema,
   dlq: dlqRowSchema,
   fk_fanout_stats: fkFanoutStatsRowSchema,
   validation_runs: validationRunsRowSchema,

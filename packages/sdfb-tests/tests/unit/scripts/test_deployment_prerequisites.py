@@ -1013,6 +1013,55 @@ def _run4(monkeypatch, columns):
   return {r.step: r for r in ctx.results}
 
 
+_FITS_FQN = "p.synthetic_data_quality.adapter_fits"
+
+
+def _run4e(monkeypatch, tables):
+  _patch_bq(monkeypatch, _FakeBQ(tables=tables))
+  ctx = _mod.Ctx(args=_mod.parse_args(_BASE_ARGV))
+  _mod.step4_bq_tables(ctx)
+  return {r.step: r for r in ctx.results}["4e"]
+
+
+def _fits_columns():
+  from sdfb_core.telemetry import ADAPTER_FIT_COLUMNS
+
+  return list(ADAPTER_FIT_COLUMNS)
+
+
+def test_4e_a_missing_adapter_fits_is_a_skip_with_the_command(monkeypatch):
+  row = _run4e(monkeypatch, {})
+  # Optional by design: a launch without it runs as before it existed.
+  assert row.status == _mod.SKIP
+  assert "bq mk --table --schema" in row.resource
+  assert "adapter_fits.schema.json" in row.resource
+  assert "p:synthetic_data_quality.adapter_fits" in row.resource
+
+
+def test_4e_is_ok_with_every_column(monkeypatch):
+  row = _run4e(
+      monkeypatch, {
+          _FITS_FQN:
+              SimpleNamespace(
+                  schema=[SimpleNamespace(name=c) for c in _fits_columns()])
+      })
+  assert row.status == _mod.OK
+
+
+def test_4e_a_narrower_adapter_fits_is_an_action(monkeypatch):
+  row = _run4e(
+      monkeypatch, {
+          _FITS_FQN:
+              SimpleNamespace(schema=[
+                  SimpleNamespace(name=c) for c in _fits_columns()[:-2]
+              ])
+      })
+  # There but narrower: the launcher then writes it nothing, silently.
+  assert row.status == _mod.ACTION
+  assert "extras" in row.resource and "telemetry_error" in row.resource
+  assert "bq update --schema" in row.action
+
+
 def test_4d_flags_a_validation_runs_without_the_record_columns(monkeypatch):
   """ADR 0044: the generator degrades without the columns (21-column row,
     one WARNING), so a drifted table is an ACTION naming the one command."""

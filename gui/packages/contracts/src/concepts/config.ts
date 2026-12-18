@@ -87,6 +87,10 @@ export const ADRS: Readonly<Record<string, { file: string; title: string }>> = {
     file: "0055-serving-compatibility-registry.md",
     title: "One compatibility registry decides what a launch serves with",
   },
+  "0056": {
+    file: "0056-model-side-telemetry.md",
+    title: "A job records its adapters and their fits in BigQuery, beside validation_runs",
+  },
 };
 
 export const adrLink = (number: string): ConceptLink | null => {
@@ -566,7 +570,7 @@ const configConcepts: Concept[] = [
       P.pydantic,
       P.pandera,
       P.beamDlq,
-      code("sdfb_beam/pipeline.py", "packages/sdfb-beam/src/sdfb_beam/pipeline.py", 536),
+      code("sdfb_beam/pipeline.py", "packages/sdfb-beam/src/sdfb_beam/pipeline.py", 595),
     ],
   },
   {
