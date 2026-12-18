@@ -348,8 +348,7 @@ def test_the_sampler_runs_while_requests_are_in_flight_and_then_ends():
   sampler.stop()
 
 
-def test_a_process_whose_last_request_is_answered_is_read_at_once(monkeypatch):
-  monkeypatch.setattr(meter_mod, "_WAKE_GAP_S", 0.05)
+def test_the_end_of_a_bundle_waits_for_one_closing_reading():
   server = _Server()
   asked_gpu = []
 
@@ -359,42 +358,96 @@ def test_a_process_whose_last_request_is_answered_is_read_at_once(monkeypatch):
 
   # A period no test waits for: every reading but the first is asked for.
   sampler = Sampler(server, period_s=600.0, gpu=gpu)
+  meter = ServingMeter(sampler)
 
-  sampler.enter()
+  meter.begin()
   assert _until(lambda: server.step == 1)
-  time.sleep(0.1)
-  sampler.enter()
-  sampler.leave()
-  # A request is still in flight: nothing is asked for.
-  time.sleep(0.1)
-  assert server.step == 1
-  sampler.leave()
+  meter.end([(0.5, _usage(10, 5))])
+  row = meter.drain()
 
-  # The last one is answered: the server is read now, not at the next
-  # period, so the row a bundle ends with holds what it did.
-  assert _until(lambda: server.step == 2)
-  row = sampler.drain()
-  assert row is not None and row["server_generation_tokens"] == 50.0
-  # The GPU is read once a period, whatever the batches do.
+  # The server was read again before the row was: what the bundle's last
+  # requests did is in its own row, not in the one after.
+  assert server.step == 2
+  assert row is not None and row["samples"] == 2
+  assert row["server_generation_tokens"] == 50.0
+  # The GPU is read once a period, however many bundles end in it.
   assert len(asked_gpu) == 1
   sampler.stop()
   assert _until(lambda: sampler._thread is None)
 
 
-def test_readings_asked_for_are_at_least_a_second_apart():
+def test_a_busy_process_is_not_held_at_the_end_of_a_bundle():
   server = _Server()
   sampler = Sampler(server, period_s=600.0, gpu=lambda: None)
+  ending, other = ServingMeter(sampler), ServingMeter(sampler)
+
+  ending.begin()
+  other.begin()
+  assert _until(lambda: server.step == 1)
+  ending.end([(0.5, None)])
+  started = time.monotonic()
+  row = ending.drain()
+
+  # Another thread's requests are in flight: the periodic readings go on,
+  # and this bundle's end asks for none and waits for none.
+  assert time.monotonic() - started < 0.1
+  assert server.step == 1
+  assert row is not None and row["requests"] == 1
+  other.end([(0.5, None)])
+  sampler.stop()
+  assert _until(lambda: sampler._thread is None)
+
+
+def test_a_server_that_does_not_answer_holds_a_bundles_end_a_moment_only():
+  release = threading.Event()
+  calls = []
+
+  def fetch():
+    calls.append(1)
+    if len(calls) > 1:
+      release.wait(10)  # the closing reading hangs
+    return _exposition(len(calls))
+
+  sampler = Sampler(fetch, period_s=600.0, gpu=lambda: None)
+  meter = ServingMeter(sampler)
+
+  meter.begin()
+  assert _until(lambda: len(calls) == 1)
+  meter.end([(0.5, None)])
+  started = time.monotonic()
+  row = meter.drain()
+  waited = time.monotonic() - started
+
+  # A quarter of a second, not the scrape's own timeout; the row is the
+  # client's counts and the one reading there was.
+  assert meter_mod.SETTLE_S <= waited < meter_mod.SETTLE_S + 0.5
+  assert row is not None and row["requests"] == 1 and row["samples"] == 1
+  release.set()
+  sampler.stop()
+  assert _until(lambda: sampler._thread is None)
+
+
+def test_a_bundle_that_asked_nothing_asks_for_no_reading():
+  server = _Server()
+  sampler = Sampler(server, period_s=600.0, gpu=lambda: None)
+  meter = ServingMeter(sampler)
 
   sampler.enter()
   assert _until(lambda: server.step == 1)
-  # A process of one thread is idle after every batch: its batches ending
-  # in quick succession ask for one reading, not one each.
-  for _ in range(20):
-    sampler.leave()
-    sampler.enter()
-  time.sleep(0.2)
+  sampler.leave()
+  meter.drain()
 
   assert server.step == 1
+  # Nor does a process that is not its machine's sampler, or whose server
+  # is no longer read: there is nothing to wait for.
+  idle = Sampler(server, period_s=600.0, gpu=lambda: None)
+  started = time.monotonic()
+  idle.settle()
+  assert time.monotonic() - started < 0.1
+  sampler._scrape.off = True
+  started = time.monotonic()
+  sampler.settle()
+  assert time.monotonic() - started < 0.1
   sampler.stop()
   assert _until(lambda: sampler._thread is None)
 
@@ -492,14 +545,14 @@ def test_a_meter_with_nothing_to_say_gives_no_row():
 
 
 def test_the_clients_of_a_process_share_its_servers_readings():
-  sampler = _sampler()
+  sampler = _sampler(period_s=600.0)
   orders = ServingMeter(sampler)
   users = ServingMeter(sampler)
 
-  sampler.sample()
-  sampler.sample()
   for meter in (orders, users):
     meter.begin()
+  assert _until(lambda: sampler._sampled.samples >= 1)
+  for meter in (orders, users):
     meter.end([(0.5, _usage(10, 5))])
   first = orders.drain()
   second = users.drain()
@@ -508,9 +561,12 @@ def test_the_clients_of_a_process_share_its_servers_readings():
   # first reports them, and summing the rows counts them once.
   assert first is not None and first["sampler"] is True
   assert first["server_generation_tokens"] == 50.0
-  assert second is not None and second["sampler"] is False
-  assert "server_generation_tokens" not in second
+  assert second is not None and second["sampler"] is True
+  # What the second client's closing reading added, and no more.
+  assert second["server_generation_tokens"] == 50.0
   assert first["completion_tokens"] == second["completion_tokens"] == 5
+  sampler.stop()
+  assert _until(lambda: sampler._thread is None)
 
 
 def test_a_meter_tells_its_sampler_when_requests_are_in_flight():

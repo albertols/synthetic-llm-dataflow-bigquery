@@ -1120,8 +1120,9 @@ class VLLMModelClient:
   def drain_telemetry(self) -> dict[str, Any] | None:
     """What this client counted, and what its process sampled of the
         server, since the last call, as columns of a `serving_telemetry`
-        row; None when nothing was, or when nothing is counted. Memory
-        only: no request and no read of the server happens here."""
+        row; None when nothing was, or when nothing is counted. No request
+        is made here; an idle process waits a quarter of a second at most
+        for the sampler's closing reading (`ServingMeter.drain`)."""
     meter = self._meter
     row = meter.drain() if meter is not None else None
     if row is not None:

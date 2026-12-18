@@ -24,11 +24,12 @@ different things:
     Sampler        one per process and server. Read on a thread of its own,
                    never the request path: the server's `/metrics` and the
                    GPU's `nvidia-smi`, once a period while requests are in
-                   flight, and the server once more when the process's last
-                   request is answered, so the row that follows holds what
-                   it did. One process per machine samples (a loopback port
-                   is the lock): the server's counters are the machine's,
-                   and N processes scraping would report N copies.
+                   flight, and the server once more at the end of a bundle
+                   whose process has nothing else in flight (`settle`), so
+                   the bundle's row holds what the bundle did. One process
+                   per machine samples (a loopback port is the lock): the
+                   server's counters are the machine's, and N processes
+                   scraping would report N copies.
 
 vLLM's counters and histograms are cumulative since the server started, so
 a window is the difference of two scrapes and nothing is kept per request.
@@ -37,7 +38,9 @@ every number in a row is a gain, so a reader sums rows and takes the
 maximum of the peaks.
 
 Nothing here raises into a caller. A probe has a timeout, a probe that keeps
-failing is switched off, and a sample that fails is counted.
+failing is switched off, and a sample that fails is counted. The one wait a
+caller can meet is `settle`'s: a quarter of a second at most, at the end of
+a bundle, and only in a process with no request in flight.
 
 Design: docs/DESIGN.md §3 Serving; §6 Throughput;
 §7 Validation and the dead-letter queue
@@ -114,10 +117,10 @@ _GPU_TIMEOUT_S = 3.0
 _PROBE_FAILURES = 3
 # The sampler ends after this many periods with no request in flight.
 _IDLE_PERIODS = 3
-# The least time between two readings of the server: a process whose last
-# request is answered asks for one at once, and a process of one thread is
-# in that state after every batch.
-_WAKE_GAP_S = 1.0
+# The longest a bundle's end waits for the server's closing reading. A local
+# scrape answers in milliseconds; a server that does not is read at the next
+# period instead, and its gain is in the row after.
+SETTLE_S = 0.25
 _GPU_QUERY = ("--query-gpu=utilization.gpu,memory.used,memory.total",
               "--format=csv,noheader,nounits")
 
@@ -366,6 +369,9 @@ class Sampler:
     self._thread: threading.Thread | None = None
     self._stop = threading.Event()
     self._wake = threading.Event()
+    # A closing reading was asked for (`settle`), and has been taken.
+    self._asked = False
+    self._settled = threading.Event()
     # When this process may next ask to be its machine's sampler: another
     # process holds the lock, and asking on every request would be a
     # thread a request.
@@ -385,15 +391,29 @@ class Sampler:
       thread.start()
 
   def leave(self) -> None:
-    """The batch `enter` announced is over. When it was the process's last
-        one in flight, the sampler is asked for a reading now: the server
-        has just finished what this process asked, and the row a bundle ends
-        with is read from memory a moment later."""
+    """The batch `enter` announced is over."""
     with self._lock:
       self._in_flight = max(0, self._in_flight - 1)
-      idle = self._in_flight == 0
-    if idle:
-      self._wake.set()
+
+  def settle(self, timeout: float = SETTLE_S) -> None:
+    """Have the server read once more, now, and wait for that reading at
+        most ``timeout`` seconds: the end of a bundle, so that its row holds
+        what the bundle's last requests did and not only what the last
+        periodic reading saw.
+
+        Returns at once when the process still has requests in flight (its
+        periodic readings go on, and a busy process is not held), when this
+        process is not its machine's sampler, or when the server's probe is
+        switched off. The reading itself is taken on the sampler's thread:
+        a server that does not answer costs this caller ``timeout``, not
+        the scrape's own."""
+    with self._lock:
+      if self._in_flight > 0 or self._thread is None or self._scrape.off:
+        return
+      self._asked = True
+      self._settled.clear()
+    self._wake.set()
+    self._settled.wait(timeout)
 
   # -- the sampler's thread ---------------------------------------------
 
@@ -410,17 +430,18 @@ class Sampler:
       self._previous = None
       idle = 0
       due = time.monotonic()  # when the next periodic reading is
-      read_at = -math.inf
       while idle < _IDLE_PERIODS and not self._stop.is_set():
-        now = time.monotonic()
-        periodic = now >= due
-        if periodic or now - read_at >= _WAKE_GAP_S:
-          # Asked for between two periods, a reading is of the server
-          # alone: the GPU is read once a period, whatever the batches do.
+        with self._lock:
+          asked, self._asked = self._asked, False
+        periodic = time.monotonic() >= due
+        if periodic or asked:
+          # A closing reading is of the server alone: the GPU is read once
+          # a period, however many bundles end in it.
           self.sample(with_gpu=periodic)
-          read_at = now
+        if asked:
+          self._settled.set()
         if periodic:
-          due = now + self.period_s
+          due = time.monotonic() + self.period_s
           with self._lock:
             busy = self._in_flight > 0
           idle = 0 if busy else idle + 1
@@ -433,6 +454,8 @@ class Sampler:
         self._port.release()
       with self._lock:
         self._thread = None
+      # Nobody waits on a thread that is gone.
+      self._settled.set()
 
   def stop(self) -> None:
     """End the sampler's thread now (tests)."""
@@ -667,9 +690,16 @@ class ServingMeter:
 
   def drain(self) -> dict[str, Any] | None:
     """What was counted, and sampled, since the last drain, as columns of a
-        `serving_telemetry` row; None when nothing was. Memory only."""
+        `serving_telemetry` row; None when nothing was.
+
+        Memory only, but for one bounded wait: when this client sent
+        requests and its process has none in flight, the sampler's closing
+        reading of the server is waited for (`Sampler.settle`, a quarter of
+        a second at most), so the row holds what those requests did."""
     with self._lock:
       counted, self._counted = self._counted, _Counted()
+    if counted.requests and self._sampler is not None:
+      self._sampler.settle()
     sampled = self._sampler.drain() if self._sampler is not None else None
     if not counted.requests and sampled is None:
       return None
@@ -696,6 +726,7 @@ __all__ = [
     "GAUGES",
     "HISTOGRAMS",
     "SAMPLER_PORT_OFFSET",
+    "SETTLE_S",
     "TIMELINE_COLUMNS",
     "TIMELINE_POINTS",
     "Sampler",

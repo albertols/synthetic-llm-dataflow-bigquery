@@ -808,7 +808,7 @@ flowchart LR
   C["⚙️ model client<br/>requests, seconds, tokens"]:::cpu
   V["🧠 vLLM server<br/>cumulative /metrics"]:::gpu
   P["⚙️ sampler thread<br/>one process per worker"]:::cpu
-  W["🔀 finish_bundle<br/>reads memory only"]:::beam
+  W["🔀 finish_bundle<br/>reads memory"]:::beam
   T[("🗄️ serving_telemetry<br/>one row per bundle")]:::store
   E --> C --> V
   V -.-> P
@@ -826,8 +826,11 @@ flowchart LR
 Every number is what was gained since the process's previous row, so a reader
 sums rows and takes the maximum of the peaks. The server's series are the
 worker's and never a table's: vLLM labels them by the served base model, not
-by adapter. `serving.telemetry_sample_seconds: 0` reads no server and starts
-no thread. Code:
+by adapter. The end of a bundle makes no request; in a process with nothing
+else in flight it waits at most a quarter of a second for the sampler's
+closing reading, so the row holds what the bundle's last requests did.
+`serving.telemetry_sample_seconds: 0` reads no server and starts no thread.
+Code:
 [`handlers/serving_meter.py`](../packages/sdfb-beam/src/sdfb_beam/handlers/serving_meter.py),
 [`handlers/vllm_client.py::meter_requests`](../packages/sdfb-beam/src/sdfb_beam/handlers/vllm_client.py),
 [`dofns/generate.py::finish_bundle`](../packages/sdfb-beam/src/sdfb_beam/dofns/generate.py).
