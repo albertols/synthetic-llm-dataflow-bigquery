@@ -67,6 +67,8 @@ be followed there by hand.
 | `knobs.json` (values from code, `source: path:line`)          | G0b   | **done** — `scripts/gui/export_knobs.py`; typed as `generated/knobs.ts`                                  |
 | `relationships.json` (the committed sample models)            | G0b   | **done** — `export_knobs.py`; typed as `generated/relationships.ts`; `parseEdge` in `src/relational.ts`  |
 | `dlq_rules.json` (rule → error_type, step, stage, severity)   | G0b   | **done** — `export_knobs.py`; typed as `generated/dlqRules.ts` (`dlqRuleById`)                           |
+| `models.json` (the compatibility registry, ADR 0055)          | G0b   | **done** — `export_knobs.py`; typed as `generated/models.ts`; `findModel` in `src/models.ts`             |
+| Fine-tuning telemetry (`src/finetuning.ts`, ADR 0056)         | G0b   | **done** — `adapter_fits` and `serving_telemetry` parsed and added up, zod-free; schemas in `src/api.ts` |
 | Golden fixtures (hashing embedder, GReaT, retrieval, scoring) | G0b   | **done** — `scripts/gui/export_golden_fixtures.py` → `generated/golden/*.json`                           |
 | API contract (`src/api.ts`), payloads, profiler entry         | G0b   | **done** — hand-written zod on top of the generated rows                                                 |
 | API client + TanStack Query hooks (`apps/web/src/lib/api.ts`) | G0b   | **done**                                                                                                 |

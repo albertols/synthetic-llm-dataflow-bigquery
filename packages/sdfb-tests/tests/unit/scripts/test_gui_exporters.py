@@ -419,6 +419,45 @@ def test_dlq_rule_export_matches_the_code(knobs_module):
          } == set(BLOCKER_RULE_IDS)
 
 
+def test_the_models_export_is_the_registry_with_where_each_was_staged_from(
+    knobs_module):
+  from sdfb_core.compatibility.registry import registry
+
+  doc = knobs_module.build_models()
+  loaded = registry()
+
+  # ADR 0055: the registry's own facts, one entry a staged checkpoint.
+  assert [m["id"] for m in doc["models"]] == list(loaded.models)
+  assert [g["id"] for g in doc["gpus"]] == list(loaded.gpus)
+  assert [f["name"] for f in doc["families"]
+         ] == [f.name for f in loaded.families]
+  smollm3 = next(m for m in doc["models"] if m["id"] == "smollm3_3b")
+  assert smollm3["context"] == loaded.models["smollm3_3b"].context
+  assert smollm3["weights_gb"] == loaded.models["smollm3_3b"].weights_gb
+  # Where its weights were fetched from, once: the staging table's.
+  assert smollm3["hub_repo"] == "HuggingFaceTB/SmolLM3-3B"
+  assert smollm3[
+      "card_url"] == "https://huggingface.co/HuggingFaceTB/SmolLM3-3B"
+  assert len(smollm3["revision"]) == 40 and smollm3["licence"] == "apache-2.0"
+  # The one checkpoint that table does not hold is read from config/models.yml.
+  gemma = next(m for m in doc["models"] if m["id"] == "gemma4_e4b")
+  assert gemma["hub_repo"] == "google/gemma-4-E4B-it"
+  assert gemma["revision"] is None and gemma["licence"]
+  for model in doc["models"]:
+    # A card is a page to read: https, and only for a checkpoint with a repo.
+    assert (model["card_url"] is None) == (model["hub_repo"] is None)
+    assert model["card_url"] is None or model["card_url"].startswith("https://")
+  l4 = next(g for g in doc["gpus"] if g["id"] == "l4")
+  assert l4["memory_gib"] == loaded.gpus["l4"].memory_gib
+
+
+def test_the_models_export_is_one_of_the_checked_files(knobs_module):
+  docs = knobs_module.build_all()
+  assert "models.json" in docs
+  assert docs["models.json"]["exported_from"] == docs["knobs.json"][
+      "exported_from"]
+
+
 def test_no_float_in_the_file_can_trip_the_card_number_gate(knobs_module):
   text = knobs_module.render(knobs_module.build())
   assert not knobs_module.CARD_LIKE.search(text)

@@ -8,7 +8,7 @@
       "error_type": "engine",
       "pipeline_step": "GenerateRecordsDoFn",
       "stage": "pre_write",
-      "emitted_by": "packages/sdfb-beam/src/sdfb_beam/dofns/generate.py:812",
+      "emitted_by": "packages/sdfb-beam/src/sdfb_beam/dofns/generate.py:815",
       "declared": true,
       "severity": "BLOCKER",
       "dimension": "reliability",
@@ -47,7 +47,7 @@
       "error_type": "referential_integrity",
       "pipeline_step": "GenerateRecordsDoFn",
       "stage": "pre_generate",
-      "emitted_by": "packages/sdfb-beam/src/sdfb_beam/dofns/generate.py:625",
+      "emitted_by": "packages/sdfb-beam/src/sdfb_beam/dofns/generate.py:628",
       "declared": false,
       "severity": null,
       "dimension": null,
@@ -264,7 +264,7 @@
     }
   ],
   "exported_from": {
-    "commit": "7e7bf1b179a044227e7e59efb9b0c4fef30a31b1",
+    "commit": "8d6a0d6ed591dff407f6fcac21691be142e4b17f",
     "dirty": []
   }
 }
