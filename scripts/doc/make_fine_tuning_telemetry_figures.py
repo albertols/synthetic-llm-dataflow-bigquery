@@ -199,6 +199,11 @@ OVERHEAD: dict[str, tuple[str, tuple[Launch, ...]]] = {
                     Launch(157.3, 206_369, 206_369, ALONE))),
 }
 
+# What the two sweeps with the machine to themselves landed, by the loop's
+# own comparison (`loop.py compare <off-c> <on-d>`): the evaluator's readings
+# of each sweep's rows, judged against the spread between seeds.
+LOOP_READINGS, LOOP_MOVED = 37, 0
+
 # One row in full: the third launch of `on-a`, 1,514 requests in one
 # bundle of 150 seconds. Its time-to-first-token histogram as the row holds
 # it (cumulative, upper bound in seconds -> requests); the server's bucket
@@ -452,6 +457,9 @@ def overhead_table() -> str:
       f"- In {same} of the {len(sampled)} launches with the sampler on, the "
       "server's own count of generated tokens is the sum of the answers' "
       "`usage`, to the token.",
+      "- What those two sweeps landed is the same too: `loop.py compare` "
+      f"finds {LOOP_MOVED} of the evaluator's {LOOP_READINGS} readings moved "
+      "by more than the spread between seeds.",
       f"- The one wait the sampler adds is {SETTLE_S} s at most at the end "
       f"of a bundle: {SETTLE_S / bundle:.2%} of these bundles' "
       f"{bundle:.0f} seconds.",

@@ -258,6 +258,7 @@ NULL, not zero: a reader can tell "not sampled" from "nothing happened". A readi
 - **The machine to itself** (`off-c`, `on-d`): no sampler 9.43 ± 0.05 rows per second (n = 3), a reading every 15 seconds 9.46 ± 0.07 (n = 3); the difference is +0.03 (+0.3%) and must exceed 0.15 (1.6%) to be more than the spread between launches: **within noise**.
 - **Every launch but those beside the test run**: no sampler 9.40 ± 0.06 rows per second (n = 6), a reading every 15 seconds 9.30 ± 0.16 (n = 10); the difference is -0.10 (-1.1%) and must exceed 0.12 (1.3%) to be more than the spread between launches: **within noise**.
 - In 12 of the 12 launches with the sampler on, the server's own count of generated tokens is the sum of the answers' `usage`, to the token.
+- What those two sweeps landed is the same too: `loop.py compare` finds 0 of the evaluator's 37 readings moved by more than the spread between seeds.
 - The one wait the sampler adds is 0.25 s at most at the end of a bundle: 0.16% of these bundles' 159 seconds.
 <!-- overhead:end -->
 
