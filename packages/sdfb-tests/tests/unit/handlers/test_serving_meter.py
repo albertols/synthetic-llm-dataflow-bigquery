@@ -159,6 +159,35 @@ def test_a_window_is_the_difference_of_two_scrapes():
   assert counter_gain(None, 100.0) is None
 
 
+def test_a_bucket_under_the_first_observation_keeps_its_bound():
+  # A quantile is interpolated between a bucket's two bounds: for the first
+  # bucket that holds anything, the lower one is the bound of the empty
+  # bucket under it. A row that dropped it would read that quantile from 0.
+  earlier = {
+      "sum": 0.0,
+      "count": 0.0,
+      "buckets": {
+          "0.02": 0.0,
+          "0.04": 0.0,
+          "+Inf": 0.0
+      }
+  }
+  later = {
+      "sum": 0.12,
+      "count": 4.0,
+      "buckets": {
+          "0.02": 0.0,
+          "0.04": 4.0,
+          "+Inf": 4.0
+      }
+  }
+
+  gained = histogram_gain(later, earlier)
+
+  assert gained is not None
+  assert gained["buckets"] == {"0.02": 0.0, "0.04": 4.0, "+Inf": 4.0}
+
+
 def test_a_server_that_started_again_gains_all_it_holds():
   before = read_scrape(_exposition(5), at=0.0)
   after = read_scrape(_exposition(1), at=1.0)

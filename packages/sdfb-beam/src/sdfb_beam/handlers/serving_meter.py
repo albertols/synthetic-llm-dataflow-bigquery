@@ -219,22 +219,22 @@ def counter_gain(later: float | None, earlier: float | None) -> float | None:
 def histogram_gain(later: Mapping[str, Any] | None,
                    earlier: Mapping[str, Any] | None) -> dict[str, Any] | None:
   """The observations a histogram gained between two scrapes: sum, count
-    and the cumulative buckets that are not empty."""
+    and every cumulative bucket, the empty ones included. A reader
+    interpolates a quantile between a bucket's two bounds, and the lower
+    bound of the first bucket that holds anything is the bound of the empty
+    one under it."""
   if later is None:
     return None
   earlier = earlier or {}
   if float(later["count"]) < float(earlier.get("count", 0.0)):
     earlier = {}  # the server started again
   before = earlier.get("buckets", {})
-  buckets = {
-      bound: count - float(before.get(bound, 0.0))
-      for bound, count in later["buckets"].items()
-  }
   return {
       "sum": float(later["sum"]) - float(earlier.get("sum", 0.0)),
       "count": float(later["count"]) - float(earlier.get("count", 0.0)),
       "buckets": {
-          bound: gain for bound, gain in buckets.items() if gain > 0
+          bound: count - float(before.get(bound, 0.0))
+          for bound, count in later["buckets"].items()
       },
   }
 
