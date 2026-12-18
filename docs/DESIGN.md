@@ -1223,4 +1223,8 @@ and it is not part of the Dataflow Solution Guides copy
 services (Looker, Looker Studio, Dataplex) stay out
 ([ADR 0001](adr/0001-no-managed-gcp-services.md)); the rule that allows this
 GUI and keeps them out is [ADR 0042](adr/0042-self-hosted-platform-gui.md).
+Its FINE-TUNING section reads the two telemetry tables of §7.3 the same way,
+with a sub-section per engine that fine-tunes
+([ADR 0056](adr/0056-model-side-telemetry.md) D9; what its numbers mean:
+[the design document](designs/2026-12-17-fine-tuning-telemetry.md) §4 to §6).
 Code: [`gui/apps/web/src/router.tsx`](../gui/apps/web/src/router.tsx).

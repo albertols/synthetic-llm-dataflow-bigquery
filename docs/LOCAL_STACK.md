@@ -354,6 +354,26 @@ What happens, in the launch's own log:
 | `vllm_adapters` | the server starts with every fitted adapter of the launch |
 | `nemo_sampled` | per batch: sequences asked, records drawn, valid, refused by reason, rows short |
 
+**What the launch recorded.** The same launch writes one `adapter_fits` row
+for the table and one `serving_telemetry` row per generation bundle
+([ADR 0056](adr/0056-model-side-telemetry.md)); a `telemetry_loaded` line
+names each load.
+
+```bash
+uv run python scripts/local/peek.py head synthetic_data_quality.adapter_fits -n 3
+uv run python scripts/local/peek.py head synthetic_data_quality.serving_telemetry -n 3
+```
+
+After a `loop.py run` (§8) the GUI's FINE-TUNING tab shows them
+(`scripts/local/stack.sh gui`): the adapter and what it sits on, its loss
+curve with the steps a time cap left unrun, every launch that trained or
+reused it, and what the model server did, with its latency quantiles. A
+second launch on the same sample reads `reused` and names the first. On a Mac
+the GPU columns are NULL (there is no `nvidia-smi`), and
+`serving.telemetry_sample_seconds: 0` in the config file takes the sampler
+out. What the first launches showed, and what the sampler costs a generation:
+[the design document](designs/2026-12-17-fine-tuning-telemetry.md).
+
 No model server may be running when a fit starts (`scripts/local/stack.sh`
 shows one): a fit needs the machine's memory to itself, and the launch stops
 with that message.
@@ -655,7 +675,7 @@ flowchart LR
 
 ```bash
 uv run python scripts/local/loop.py history [--table T] [--engine E] [--version BRANCH_OR_COMMIT] [--last N]
-scripts/local/stack.sh gui            # http://127.0.0.1:8787: list, run view, compare
+scripts/local/stack.sh gui            # http://127.0.0.1:8787: list, run view, compare, fine-tuning
 scripts/local/stack.sh history check <RUN>
 ```
 
