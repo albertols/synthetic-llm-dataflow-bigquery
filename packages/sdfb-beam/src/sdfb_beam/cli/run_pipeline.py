@@ -167,7 +167,7 @@ from sdfb_core.record import (
     relationships_block,
 )
 from sdfb_core.stats import profile_source_table, stats_rows
-from sdfb_core.telemetry import ADAPTER_FITS_TABLE
+from sdfb_core.telemetry import ADAPTER_FITS_TABLE, SERVING_TELEMETRY_TABLE
 from sdfb_core.telemetry import bq_mk_command as telemetry_mk_command
 from sdfb_core.telemetry import bq_update_command as telemetry_update_command
 from sdfb_core.telemetry import missing_columns as missing_telemetry_columns
@@ -998,7 +998,8 @@ def record_supported(table_fqn: str, resolution: ConfigResolution) -> bool:
 
 
 # The telemetry tables a launch may write, in the order it checks them.
-TELEMETRY_TABLES: tuple[str, ...] = (ADAPTER_FITS_TABLE,)
+TELEMETRY_TABLES: tuple[str,
+                        ...] = (ADAPTER_FITS_TABLE, SERVING_TELEMETRY_TABLE)
 
 
 def telemetry_tables(validation_runs_table: str) -> Telemetry:
@@ -1031,7 +1032,9 @@ def telemetry_tables(validation_runs_table: str) -> Telemetry:
           telemetry_update_command(fqn, table))
       continue
     names[table] = fqn
-  return Telemetry(adapter_fits=names.get(ADAPTER_FITS_TABLE, ""))
+  return Telemetry(
+      adapter_fits=names.get(ADAPTER_FITS_TABLE, ""),
+      serving_telemetry=names.get(SERVING_TELEMETRY_TABLE, ""))
 
 
 def status_reason_supported(table_fqn: str) -> bool:

@@ -28,6 +28,12 @@ from sdfb_core.telemetry import (
     ADAPTER_FIT_COLUMNS,
     ADAPTER_FITS_TABLE,
     IDENTITY_COLUMNS,
+    REJECTION_REASONS_KEPT,
+    SERVING_INTEGER_COLUMNS,
+    SERVING_JSON_COLUMNS,
+    SERVING_TELEMETRY_COLUMNS,
+    SERVING_TELEMETRY_TABLE,
+    SERVING_TIME_COLUMNS,
     TABLE_COLUMNS,
     TelemetryIdentity,
     adapter_shape,
@@ -40,8 +46,10 @@ from sdfb_core.telemetry import (
     safetensors_header_bytes,
     safetensors_shape,
     schema_path,
+    serving_columns,
     sibling_table,
     table_row,
+    top_reasons,
 )
 
 _ROOT = Path(__file__).resolve().parents[4]
@@ -85,14 +93,108 @@ def test_a_table_is_flat_and_every_other_column_may_be_null(table):
     assert field["description"], field["name"]
 
 
-def test_no_column_is_a_reserved_word_a_select_would_have_to_quote():
+@pytest.mark.parametrize("table", sorted(TABLE_COLUMNS))
+def test_no_column_is_a_reserved_word_a_select_would_have_to_quote(table):
   reserved = {"rows", "range", "groups", "values", "column", "by", "window"}
-  assert not reserved & set(ADAPTER_FIT_COLUMNS)
+  assert not reserved & set(TABLE_COLUMNS[table])
+
+
+def test_the_serving_columns_are_typed_as_their_rows_are_converted():
+  types = {f["name"]: f["type"] for f in _fields(SERVING_TELEMETRY_TABLE)}
+
+  # `serving_columns` turns a meter's floats, epoch seconds and objects
+  # into what these three lists say the table holds: the lists are the
+  # schema's, column for column.
+  assert {n for n, t in types.items() if t == "INT64"
+         } == set(SERVING_INTEGER_COLUMNS)
+  assert {n for n, t in types.items() if t == "TIMESTAMP"
+         } == {"created_at", *SERVING_TIME_COLUMNS}
+  for column in SERVING_JSON_COLUMNS:
+    assert types[column] == "STRING", column
+  assert types["sampler"] == "BOOL"
+
+
+def test_a_serving_row_holds_what_a_load_job_takes():
+  row = table_row(
+      SERVING_TELEMETRY_TABLE,
+      serving_columns({
+          "run_id": "r1",
+          "created_at": "2026-12-18T00:00:00+00:00",
+          "process": 4242,
+          "requests": 3,
+          # The server's counters are floats in its exposition.
+          "server_generation_tokens": 1500.0,
+          "server_preemptions": None,
+          "window_start": 1_797_552_000.0,
+          "window_end": 1_797_552_060.5,
+          "request_seconds_sum": 12.5,
+          "kv_cache_peak": float("nan"),
+          "sampler": True,
+          "histograms": {
+              "ttft": {
+                  "sum": 1.5,
+                  "count": 3.0,
+                  "buckets": {
+                      "+Inf": 3.0
+                  }
+              }
+          },
+          "rejection_reasons": {
+              "no_record": 2
+          },
+          "timeline": None,
+          "not_a_column": 1,
+      }))
+
+  assert list(row) == list(SERVING_TELEMETRY_COLUMNS)
+  assert row["process"] == 4242 and row["requests"] == 3
+  assert row["server_generation_tokens"] == 1500
+  assert isinstance(row["server_generation_tokens"], int)
+  assert row["server_preemptions"] is None
+  assert row["window_start"] == "2026-12-18T00:00:00+00:00"
+  assert row["window_end"] == "2026-12-18T00:01:00.500000+00:00"
+  assert row["request_seconds_sum"] == 12.5
+  # A load job refuses a file that holds NaN.
+  assert row["kv_cache_peak"] is None
+  assert row["sampler"] is True
+  assert json.loads(row["histograms"])["ttft"]["buckets"] == {"+Inf": 3.0}
+  assert row["rejection_reasons"] == '{"no_record":2}'
+  assert row["timeline"] is None
+  assert "not_a_column" not in row
+  json.dumps(row, allow_nan=False)
+
+
+def test_a_value_that_is_not_what_its_column_holds_is_left_out():
+  columns = serving_columns({
+      "requests": "many",
+      "window_start": "yesterday",
+      "samples": True,
+  })
+
+  assert columns["requests"] is None
+  assert columns["window_start"] is None
+  # True is not a count.
+  assert columns["samples"] is None
+
+
+def test_a_row_keeps_the_most_frequent_reasons():
+  reasons = {f"reason_{i:03d}": i for i in range(1, 81)}
+
+  kept = top_reasons(reasons)
+
+  assert len(kept) == REJECTION_REASONS_KEPT
+  assert next(iter(kept)) == "reason_080"
+  assert "reason_030" not in kept
+  # Ties in name order, and a reason never seen is not one.
+  assert list(top_reasons({"b": 2, "a": 2, "c": 0})) == ["a", "b"]
 
 
 def test_the_tables_sit_beside_validation_runs():
   assert sibling_table("proj.quality.validation_runs",
                        ADAPTER_FITS_TABLE) == "proj.quality.adapter_fits"
+  assert sibling_table(
+      "proj.quality.validation_runs",
+      SERVING_TELEMETRY_TABLE) == "proj.quality.serving_telemetry"
   assert sibling_table("proj:quality.validation_runs",
                        ADAPTER_FITS_TABLE) == "proj:quality.adapter_fits"
   assert sibling_table("", ADAPTER_FITS_TABLE) == ""

@@ -12,12 +12,18 @@
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
 """Model-side telemetry: what a job records about the adapters it trained or
-reused (ADR 0056).
+reused and about the model server that wrote its rows (ADR 0056).
 
-    adapter_fits   one row per table of an engine that fine-tunes, in every
-                   job that trains its adapter or finds it in the store: the
-                   adapter's shape, how its fit went, the loss curve, and
-                   which job trained it
+    adapter_fits        one row per table of an engine that fine-tunes, in
+                        every job that trains its adapter or finds it in the
+                        store: the adapter's shape, how its fit went, the
+                        loss curve, and which job trained it
+    serving_telemetry   one row per generation bundle of such a table and
+                        per process: the requests its model client sent and
+                        what their answers report, the engine's sampling
+                        tally, and, from the one process per worker that
+                        samples it, the server's own latency histograms and
+                        the GPU
 
 The rows land in `synthetic_data_quality`, beside `validation_runs`, and
 carry its identity columns, so a reader joins them to the launch's config
@@ -25,10 +31,14 @@ snapshot (ADR 0044) on `run_id`. They are a record of the run and never a
 part of it: a table that is absent or narrower is not written to, and a row
 that cannot be built or loaded costs the job one WARNING.
 
-This module is the table's contract: its columns (a test holds them equal to
-the committed schema file), the identity a launcher hands a worker, and the
-two file formats any PEFT adapter is read through. What an engine knows of
-its own fit is that engine's to map (`b5_nemo_safe_synthesizer.telemetry`).
+Every number of a `serving_telemetry` row is what was gained since the
+process's previous row, so a reader sums rows and takes the maximum of the
+peaks, whatever it groups by.
+
+This module is the tables' contract: their columns (a test holds them equal
+to the committed schema files), the identity a launcher hands a worker, and
+the two file formats any PEFT adapter is read through. What an engine knows
+of its own fit is that engine's to map (`b5_nemo_safe_synthesizer.telemetry`).
 
 Design: docs/DESIGN.md §7 Validation and the dead-letter queue
 (ADR 0044, 0056).
@@ -41,9 +51,11 @@ import math
 import struct
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any, Final
 
 ADAPTER_FITS_TABLE: Final = "adapter_fits"
+SERVING_TELEMETRY_TABLE: Final = "serving_telemetry"
 SCHEMA_DIR: Final = "config/bq_schema/synthetic_data_quality"
 PARTITION_FIELD: Final = "created_at"
 
@@ -110,9 +122,88 @@ ADAPTER_FIT_COLUMNS: tuple[str, ...] = (
     "telemetry_error",
 )
 
+SERVING_TELEMETRY_COLUMNS: tuple[str, ...] = (
+    *IDENTITY_COLUMNS,
+    "worker",
+    "process",
+    "attempt",
+    "window_start",
+    "window_end",
+    "adapter_key",
+    "adapter_name",
+    "requests",
+    "request_failures",
+    "request_seconds_sum",
+    "request_seconds_max",
+    "prompt_tokens",
+    "completion_tokens",
+    "usage_missing",
+    "rows_requested",
+    "sequences",
+    "rows_drawn",
+    "rows_valid",
+    "rows_rejected",
+    "rows_cut",
+    "rows_short",
+    "rejection_reasons",
+    "guide",
+    "sampler",
+    "samples",
+    "sample_errors",
+    "server_prompt_tokens",
+    "server_generation_tokens",
+    "server_preemptions",
+    "histograms",
+    "kv_cache_peak",
+    "requests_running_peak",
+    "requests_waiting_peak",
+    "gpu_utilisation_peak",
+    "gpu_memory_used_peak_mib",
+    "gpu_memory_total_mib",
+    "timeline",
+    "server",
+    "extras",
+    "telemetry_error",
+)
+
 TABLE_COLUMNS: Mapping[str, tuple[str, ...]] = {
     ADAPTER_FITS_TABLE: ADAPTER_FIT_COLUMNS,
+    SERVING_TELEMETRY_TABLE: SERVING_TELEMETRY_COLUMNS,
 }
+
+# The `serving_telemetry` columns a load job types as INTEGER, TIMESTAMP and
+# STRING-holding-JSON: what a meter and an engine hand over as floats,
+# epoch seconds and objects.
+SERVING_INTEGER_COLUMNS: tuple[str, ...] = (
+    "process",
+    "requests",
+    "request_failures",
+    "prompt_tokens",
+    "completion_tokens",
+    "usage_missing",
+    "rows_requested",
+    "sequences",
+    "rows_drawn",
+    "rows_valid",
+    "rows_rejected",
+    "rows_cut",
+    "rows_short",
+    "samples",
+    "sample_errors",
+    "server_prompt_tokens",
+    "server_generation_tokens",
+    "server_preemptions",
+)
+SERVING_TIME_COLUMNS: tuple[str, ...] = ("window_start", "window_end")
+SERVING_JSON_COLUMNS: tuple[str, ...] = (
+    "rejection_reasons",
+    "histograms",
+    "timeline",
+    "server",
+    "extras",
+)
+# The reasons a row keeps of an engine's refusals: the most frequent ones.
+REJECTION_REASONS_KEPT: Final = 50
 
 # `adapter_fits.outcome`.
 OUTCOME_TRAINED: Final = "trained"
@@ -224,6 +315,31 @@ def table_row(table: str, values: Mapping[str, Any]) -> dict[str, Any]:
   return {column: finite(values.get(column)) for column in TABLE_COLUMNS[table]}
 
 
+def serving_columns(values: Mapping[str, Any]) -> dict[str, Any]:
+  """``values`` as a `serving_telemetry` row holds them: whole numbers as
+    integers, epoch seconds as UTC timestamps, objects as JSON text. A value
+    that is not what its column holds is left out: the row is still one."""
+  columns: dict[str, Any] = dict(values)
+  for name in SERVING_INTEGER_COLUMNS:
+    columns[name] = _number(finite(columns.get(name)), int)
+  for name in SERVING_TIME_COLUMNS:
+    seconds = _number(finite(columns.get(name)), float)
+    columns[name] = None if seconds is None else datetime.fromtimestamp(
+        seconds, tz=UTC).isoformat()
+  for name in SERVING_JSON_COLUMNS:
+    value = columns.get(name)
+    columns[name] = value if isinstance(value, str) else json_text(value)
+  return columns
+
+
+def top_reasons(reasons: Mapping[str, int],
+                kept: int = REJECTION_REASONS_KEPT) -> dict[str, int]:
+  """The ``kept`` most frequent of ``reasons``, most frequent first; ties
+    in name order, so the same counts give the same text."""
+  ranked = sorted(reasons.items(), key=lambda item: (-item[1], item[0]))
+  return {reason: int(count) for reason, count in ranked[:kept] if count}
+
+
 def adapter_shape(config: Mapping[str, Any]) -> dict[str, Any]:
   """The adapter columns a PEFT `adapter_config.json` answers.
 
@@ -310,8 +426,14 @@ __all__ = [
     "OUTCOME_REUSED",
     "OUTCOME_TRAINED",
     "PARTITION_FIELD",
+    "REJECTION_REASONS_KEPT",
     "SAFETENSORS_HEAD_BYTES",
     "SCHEMA_DIR",
+    "SERVING_INTEGER_COLUMNS",
+    "SERVING_JSON_COLUMNS",
+    "SERVING_TELEMETRY_COLUMNS",
+    "SERVING_TELEMETRY_TABLE",
+    "SERVING_TIME_COLUMNS",
     "TABLE_COLUMNS",
     "TelemetryIdentity",
     "adapter_shape",
@@ -324,6 +446,8 @@ __all__ = [
     "safetensors_header_bytes",
     "safetensors_shape",
     "schema_path",
+    "serving_columns",
     "sibling_table",
     "table_row",
+    "top_reasons",
 ]

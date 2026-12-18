@@ -84,6 +84,7 @@ import seed_emulators
 import text_scenarios
 import yaml
 from google.cloud import bigquery
+from sdfb_beam.handlers.serving_meter import read_scrape
 from sdfb_core.observability import parse_milestone
 from sdfb_core.rag.embedding import BgeEmbedder, Embedder, HashingEmbedder
 from sdfb_core.rag.retrieval import select_seed_examples
@@ -96,16 +97,18 @@ DEFAULT_MODEL = "models/qwen-2.5-7b-instruct/v1"
 METRICS_URL = "http://127.0.0.1:8000/metrics"
 POOLS_TABLE = "synthetic_rag.freetext_pools"
 MARKER = "SDFB_MILESTONE"
-# The gauges whose peak is kept, and the counters whose growth is.
+# The gauges whose peak is kept, and the counters whose growth is, by the
+# names the job's own telemetry reads them under (`serving_meter`, ADR
+# 0056): a release that names a counter without `_total` reads the same.
 _GAUGES = {
-    "vllm:kv_cache_usage_perc": "kv_peak",
-    "vllm:num_requests_waiting": "waiting_peak",
-    "vllm:num_requests_running": "running_peak",
+    "kv_cache": "kv_peak",
+    "waiting": "waiting_peak",
+    "running": "running_peak",
 }
 _COUNTERS = {
-    "vllm:num_preemptions_total": "preemptions",
-    "vllm:generation_tokens_total": "generation_tokens",
-    "vllm:prompt_tokens_total": "prompt_tokens",
+    "preemptions": "preemptions",
+    "generation_tokens": "generation_tokens",
+    "prompt_tokens": "prompt_tokens",
 }
 # Pairs compared for `mean_similarity`: every pair of a pool of 512 is
 # 130,816 dot products, more than the reading needs.
@@ -142,21 +145,18 @@ def pool_builds(log: str) -> dict[str, dict[str, float]]:
 
 def parse_metrics(text: str) -> dict[str, float]:
   """A Prometheus exposition's samples, summed over their labels, for the
-    metrics this script reads."""
-  wanted = {**_GAUGES, **_COUNTERS}
-  totals: dict[str, float] = {}
-  for line in text.splitlines():
-    if line.startswith("#"):
-      continue
-    name, _, rest = line.partition("{")
-    if name not in wanted:
-      continue
-    try:
-      value = float(rest.rsplit(" ", 1)[-1])
-    except ValueError:
-      continue
-    totals[wanted[name]] = totals.get(wanted[name], 0.0) + value
-  return totals
+    metrics this script reads. The reading is the one a job's telemetry
+    takes; a metric the server does not expose is left out."""
+  scrape = read_scrape(text, at=0.0)
+  seen = {
+      **{
+          _GAUGES[key]: value for key, value in scrape.gauges.items()
+      },
+      **{
+          _COUNTERS[key]: value for key, value in scrape.counters.items()
+      },
+  }
+  return {key: value for key, value in seen.items() if value is not None}
 
 
 class MetricsWatch:

@@ -40,8 +40,8 @@ engines away from per-row decoding.
 PURE sdfb-core: no torch, no NeMo, no Beam. The fit runs in its own
 environment (`packages/sdfb-nemo`); this module reads what it wrote.
 
-Design: docs/DESIGN.md §2 Engines
-(ADR 0013, 0054).
+Design: docs/DESIGN.md §2 Engines; §7 Validation and the dead-letter queue
+(ADR 0013, 0054, 0056).
 """
 
 from __future__ import annotations
@@ -51,8 +51,10 @@ import json
 import logging
 import math
 import random
+import threading
 from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import dataclass, field
 from typing import cast
 
 from sdfb_core.contracts import GeneratedRecord
@@ -90,6 +92,7 @@ from sdfb_core.engines.base import (
     TextCompletionClient,
 )
 from sdfb_core.observability import log_milestone
+from sdfb_core.telemetry import top_reasons
 
 ENGINE_NAME = "b5_nemo_safe_synthesizer"
 
@@ -172,6 +175,9 @@ class B5NemoSafeSynthesizerEngine(B2LibraryEngine):
     self._key = ""
     # (sequences, records drawn, records valid) over this table's batches.
     self._tally: tuple[int, int, int] = (0, 0, 0)
+    # What `drain_sampling` hands the job's telemetry (ADR 0056): the
+    # counts of the batches since it was last asked.
+    self._drawn = _Drawn()
     self._plan_ready = False
     # Samples of refused text already logged, per kind of reason, and
     # whether this table's poor adapter has been said.
@@ -211,6 +217,7 @@ class B5NemoSafeSynthesizerEngine(B2LibraryEngine):
     self._served = ""
     self._key = ""
     self._tally = (0, 0, 0)
+    self._drawn = _Drawn()
     self._plan_ready = False
     self._sampled = Counter()
     self._poor_said = False
@@ -476,7 +483,7 @@ class B5NemoSafeSynthesizerEngine(B2LibraryEngine):
             refused.append(_refused_value(reason, record, self._checks))
     rows = rows[:n]
     short = n - len(rows)
-    self._note(sequences, drawn, valid)
+    self._note(_Drawn(n, sequences, drawn, valid, cut, short, reasons))
     log_milestone(
         "nemo_sampled",
         level=logging.WARNING if short else logging.INFO,
@@ -576,6 +583,29 @@ class B5NemoSafeSynthesizerEngine(B2LibraryEngine):
         "same adapter",
     )
 
+  def drain_sampling(self) -> dict[str, object] | None:
+    """The sampling counts of the batches since the last call, as columns
+        of a `serving_telemetry` row (ADR 0056); None when no batch asked
+        the model."""
+    with _DRAWN_LOCK:
+      drawn, self._drawn = self._drawn, _Drawn()
+    if not drawn.requested:
+      return None
+    settings = self._ctx.generator_config.nemo if self._ctx else None
+    return {
+        "adapter_key": self._key or None,
+        "adapter_name": self._served or None,
+        "rows_requested": drawn.requested,
+        "sequences": drawn.sequences,
+        "rows_drawn": drawn.drawn,
+        "rows_valid": drawn.valid,
+        "rows_rejected": sum(drawn.reasons.values()),
+        "rows_cut": drawn.cut,
+        "rows_short": drawn.short,
+        "rejection_reasons": top_reasons(drawn.reasons),
+        "guide": settings.record_guide if settings is not None else None,
+    }
+
   def _seen(self) -> tuple[float, float]:
     """The valid share and the records a sequence that earlier batches of
         this table saw: ``(1.0, 0.0)`` before any (0 = no estimate yet)."""
@@ -584,11 +614,15 @@ class B5NemoSafeSynthesizerEngine(B2LibraryEngine):
       return 1.0, 0.0
     return valid / drawn, max(drawn / sequences, 1.0)
 
-  def _note(self, sequences: int, drawn: int, valid: int) -> None:
+  def _note(self, batch: _Drawn) -> None:
     # One tuple, replaced whole: threads of a process share the engine, and
     # a batch lost from the tally only makes the next request a little off.
     seen = self._tally
-    self._tally = (seen[0] + sequences, seen[1] + drawn, seen[2] + valid)
+    self._tally = (seen[0] + batch.sequences, seen[1] + batch.drawn,
+                   seen[2] + batch.valid)
+    # What a reader sums is added under a lock (ADR 0056).
+    with _DRAWN_LOCK:
+      self._drawn.add(batch)
 
   def _refused_by_model(self, values: Mapping[str, object],
                         template: Mapping[str, object]) -> str | None:
@@ -600,6 +634,35 @@ class B5NemoSafeSynthesizerEngine(B2LibraryEngine):
     except Exception:  # pylint: disable=broad-exception-caught
       return RECORD_MODEL
     return None
+
+
+# One lock for every engine of a process: an engine is copied by pickling,
+# which a lock of its own would not survive, and it is held for one addition.
+_DRAWN_LOCK = threading.Lock()
+
+
+@dataclass
+class _Drawn:
+  """What `_sample_rows` drew over the batches since the last drain. Unlike
+    `_tally`, which only sizes the next request, these counts are summed by
+    a reader: they are added under `_DRAWN_LOCK`."""
+
+  requested: int = 0
+  sequences: int = 0
+  drawn: int = 0
+  valid: int = 0
+  cut: int = 0
+  short: int = 0
+  reasons: Counter[str] = field(default_factory=Counter)
+
+  def add(self, batch: _Drawn) -> None:
+    self.requested += batch.requested
+    self.sequences += batch.sequences
+    self.drawn += batch.drawn
+    self.valid += batch.valid
+    self.cut += batch.cut
+    self.short += batch.short
+    self.reasons.update(batch.reasons)
 
 
 def _broken(refused: Sequence[Refused]) -> dict[str, str]:

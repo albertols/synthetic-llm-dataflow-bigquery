@@ -83,6 +83,16 @@ else
     --time_partitioning_type DAY --time_partitioning_field created_at \
     "${PROJECT_ID}:${QUALITY_DATASET}.adapter_fits"
 fi
+if probe bq show "${PROJECT_ID}:${QUALITY_DATASET}.serving_telemetry"; then
+  log "serving_telemetry table exists"
+else
+  # ADR 0056: optional, like adapter_fits. Without it the model clients
+  # count nothing and no server is sampled.
+  run bq mk --table \
+    --schema "${REPO_ROOT}/config/bq_schema/synthetic_data_quality/serving_telemetry.schema.json" \
+    --time_partitioning_type DAY --time_partitioning_field created_at \
+    "${PROJECT_ID}:${QUALITY_DATASET}.serving_telemetry"
+fi
 
 # ADR 0044: append the generation-record columns to a table created before
 # them. Idempotent: the committed schema is a superset, and on a table this

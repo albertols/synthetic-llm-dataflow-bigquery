@@ -34,10 +34,11 @@ locals {
   # DAY partitioning, as docs/DEPLOYMENT_PREREQUISITES.md specifies; every
   # other pipeline table is unpartitioned.
   partition_fields = {
-    "synthetic_data_quality/adapter_fits"    = "created_at"
-    "synthetic_data_quality/dlq"             = "dlq_inserted_at"
-    "synthetic_data_quality/validation_runs" = "created_at"
-    "synthetic_rag/rag_chunks"               = "created_at"
+    "synthetic_data_quality/adapter_fits"      = "created_at"
+    "synthetic_data_quality/dlq"               = "dlq_inserted_at"
+    "synthetic_data_quality/serving_telemetry" = "created_at"
+    "synthetic_data_quality/validation_runs"   = "created_at"
+    "synthetic_rag/rag_chunks"                 = "created_at"
   }
 
   # The tables config/relationships/gcp_public_fk_example.yaml generates.

@@ -9,6 +9,7 @@
     "config/bq_schema/synthetic_data_quality/adapter_fits.schema.json": "4f13ca6950eaf986388da7e54e31274712271929e9d53ae363c17f538bf5fe2e",
     "config/bq_schema/synthetic_data_quality/dlq.schema.json": "bd91c9c7c54bb5671767d7ee8ceab4f7f2e7cae7c40518899bdc5d91f8f11f72",
     "config/bq_schema/synthetic_data_quality/fk_fanout_stats.schema.json": "2ed81bb3e0d1625d07e64e28afddddfcb60652b0eebd5d4316c18625b0ea01f7",
+    "config/bq_schema/synthetic_data_quality/serving_telemetry.schema.json": "243c3f08fbac8d38d6806cdbedd6d0c7dd1f50aa97379d1328b3c6fe8c9b4edb",
     "config/bq_schema/synthetic_data_quality/validation_runs.schema.json": "07212d7091a171d218312d724094d61a17a51f2c0ca2f6c9fbd2c6c947938346",
     "config/bq_schema/synthetic_rag/freetext_pools.schema.json": "d102856521e6935d69fc57815cd33b4dec94525c932ed30c9c53c80b3f4910aa",
     "config/bq_schema/synthetic_rag/rag_chunks.schema.json": "89d9b240cf308088c2d9a905b2a03cade77320826a90bf8d9398c2719e78b353",
