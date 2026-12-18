@@ -309,9 +309,12 @@ class GenerateRecordsDoFn(beam.DoFn):
 
   def finish_bundle(self):
     """The bundle's `serving_telemetry` row, when the job records one (ADR
-        0056). Memory only: what the client counted and its process
-        sampled, and what the engine drew, since the row before. A row that
-        cannot be built costs one WARNING and never the bundle."""
+        0056): what the client counted and its process sampled, and what
+        the engine drew, since the row before. No request is made and no
+        file read; a process with no other request in flight waits a
+        quarter of a second at most for the sampler's closing reading
+        (`serving_meter.Sampler.settle`). A row that cannot be built costs
+        one WARNING and never the bundle."""
     if self._telemetry is None:
       return
     row = None
