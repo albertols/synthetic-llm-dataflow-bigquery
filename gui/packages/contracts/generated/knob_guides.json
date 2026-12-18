@@ -502,6 +502,19 @@
         }
       ]
     },
+    "telemetry_sample_seconds": {
+      "purpose": "Seconds between two readings of the model server's /metrics and of the GPU while a table of an engine that fine-tunes generates, for the job's serving_telemetry rows.",
+      "up": "Fewer readings. A row's latency histograms hold the same requests; its timeline is coarser.",
+      "down": "A finer timeline of tokens, KV cache and GPU. 0: no reading and no thread; requests and tokens are still counted.",
+      "tip": "Change it in a config file (--config_uri). The readings are taken on a thread of their own by one process per worker, never on a request's path, and only when the serving_telemetry table exists. It is in no cache key and no fit key.",
+      "refs": [
+        {
+          "kind": "doc",
+          "label": "vLLM production metrics",
+          "url": "https://docs.vllm.ai/en/stable/usage/metrics/"
+        }
+      ]
+    },
     "autoscaling": {
       "purpose": "Fleet sizing: auto (pinned when --initial_workers is set), fixed (pinned, workers required) or throughput (Dataflow scales).",
       "up": "throughput: Dataflow scales freely; multi runs lost about 4 min per job to mid-job scale-downs.",
@@ -733,7 +746,7 @@
     }
   },
   "exported_from": {
-    "commit": "bb8898120bec79efca068a9191a61ebc15ead039",
+    "commit": "7e7bf1b179a044227e7e59efb9b0c4fef30a31b1",
     "dirty": []
   }
 }
