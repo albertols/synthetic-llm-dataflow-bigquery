@@ -9,6 +9,12 @@ Measured numbers behind these releases live in [`docs/releases/`](docs/releases/
 ## [Unreleased]
 
 ### 🚀 Added
+- **A job records its adapters and their fits in BigQuery** ([ADR 0056](docs/adr/0056-model-side-telemetry.md)). A launch of an engine that fine-tunes (`b5_nemo_safe_synthesizer`) writes one row per table to `synthetic_data_quality.adapter_fits` ([schema](config/bq_schema/synthetic_data_quality/adapter_fits.schema.json)): the adapter's method, rank, modules and trained parameters, the fit's report and loss curve, and whether this job trained the adapter or found it in the adapter store. The row carries `validation_runs`' identity columns, so the launch's config snapshot is a join on `run_id`, and the jobs that share an `adapter_key` are the adapter's lineage.
+  - **Optional, and found by position.** The table is the one named `adapter_fits` beside `validation_runs`: no flag, no Flex template parameter and no Composer variable names it. Create it once (`bq mk`, or Terraform, which picks the schema file up). Absent, unreadable or lacking a column, a launch logs one `telemetry_table_skipped` WARNING with the command and runs with the graph it had.
+  - **A record of the run, never a part of it.** The row is built behind a shuffle off the fit stage, so the generation that waits on the fits never waits on a row, and loaded with one best-effort load job, not `WriteToBigQuery`: a load that fails is a `telemetry_load_error` WARNING, a row that cannot be built a `telemetry_error` one. A relational job loads every table's row in one job.
+  - **A fit leaves two more files beside its adapter**: `sdfb_fit_progress.json` (at most 300 points of the loss the trainer logged, the trainer's arguments, the parameter counts) and `sdfb_fit_host.json` (which launch fitted it). The manifest, the runtime string and the fit key are unchanged: no adapter is fitted again, and an adapter fitted before this change is a row with what its manifest holds.
+  - **Counts and shapes, never a name or a value of the table**: the weights file's header is read and no weight; the columns the model writes are counted; the prompt stays in the manifest.
+  - **The preflight reports it** (`scripts/deployment_prerequisites.py`, step 4e): missing is a SKIP with its `bq mk` line, a narrower table an ACTION.
 
 ### 🔧 Changed
 

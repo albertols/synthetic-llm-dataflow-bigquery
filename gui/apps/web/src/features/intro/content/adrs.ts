@@ -287,6 +287,13 @@ export const ADRS: readonly AdrRef[] = [
       "One compatibility registry decides what a launch serves with: the model stays, and the dtype, the context and the GPU give way",
     file: "0055-serving-compatibility-registry.md",
   },
+  {
+    number: "0056",
+    section: 7,
+    title:
+      "A job records its adapters and their fits in BigQuery, beside `validation_runs`: a row per table, built from the adapter store and loaded best effort",
+    file: "0056-model-side-telemetry.md",
+  },
 ];
 
 const BY_NUMBER = new Map(ADRS.map((adr) => [adr.number, adr]));

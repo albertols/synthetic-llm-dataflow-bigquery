@@ -130,6 +130,7 @@ describe("generated contracts", () => {
   it("cover every table the GUI reads", () => {
     expect(Object.keys(bqTables).sort()).toEqual(
       [
+        "adapter_fits",
         "dlq",
         "evaluation_data_history",
         "evaluation_metrics",

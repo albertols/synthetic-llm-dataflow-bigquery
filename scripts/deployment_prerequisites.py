@@ -27,7 +27,10 @@ in `docs/DEPLOYMENT_PREREQUISITES.md` → "Preflight checklist". Keep them in sy
   2. Landing schema  — run derive_landing_schema.py →
                        config/bq_schema/synthetic_data/{table}.schema.json (mirrors source)
   3. Local weights   — required model (+ embedder) files present under ./models/
-  4. BigQuery tables — source, landing, dlq, validation_runs exist
+  4. BigQuery tables — source, landing, dlq, validation_runs exist; the
+                       telemetry table beside validation_runs (adapter_fits,
+                       ADR 0056) is reported and OPTIONAL BY DESIGN: missing is
+                       a SKIP, a narrower one an ACTION
   5. Staging bucket  — …-dataflow-staging exists
   6. Templates bucket— …-dataflow-templates exists
   7. BigQuery datasets — synthetic_data, synthetic_data_quality exist
@@ -105,7 +108,7 @@ Usage:
 Design: docs/DESIGN.md §4 Relational generation; §5 Fidelity;
 §7 Validation and the dead-letter queue; §8 Configuration;
 §11 Evaluation (sdfb-evaluation)
-(ADR 0020, 0021, 0032, 0041, 0044).
+(ADR 0020, 0021, 0032, 0041, 0044, 0056).
 """
 
 # Heavy or optional dependencies are imported lazily, where they are used.
@@ -134,6 +137,13 @@ from urllib.parse import urlsplit
 from sdfb_core.codegen.derive_bq_ddl import derive_bq_schema
 from sdfb_core.contracts.schema import TableSchema
 from sdfb_core.record import bq_update_command
+from sdfb_core.telemetry import (
+    ADAPTER_FITS_TABLE,
+    bq_mk_command,
+    missing_columns,
+    sibling_table,
+)
+from sdfb_core.telemetry import bq_update_command as telemetry_update_command
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS_DIR = Path(__file__).resolve().parent
@@ -440,6 +450,44 @@ def step4_bq_tables(ctx: Ctx) -> None:
       _validation_runs_contract(ctx, live, fqn)
     else:
       ctx.add(step, f"BQ table · {label}", OK, bq_table_link(fqn))
+  _adapter_fits_table(ctx, client, a.validation_runs_table)
+
+
+def _adapter_fits_table(ctx: Ctx, client, validation_runs_table: str) -> None:
+  """4e — `adapter_fits`, beside validation_runs (ADR 0056).
+
+    Like the pool store (step 10), a missing table is **SKIP, not ACTION**:
+    the rows are a record of a launch that fits adapters, and a launch
+    without the table runs as it did before the table existed. A table that
+    is there and lacks a column is an ACTION: the launcher then writes it no
+    row at all, which nothing else would show."""
+  label = "BQ table · adapter_fits"
+  fqn = sibling_table(validation_runs_table or "", ADAPTER_FITS_TABLE)
+  if not fqn:
+    ctx.add("4e", label, SKIP, "no validation_runs table to sit beside")
+    return
+  link = bq_table_link(fqn)
+  from google.api_core.exceptions import NotFound
+  try:
+    live = client.get_table(fqn)
+  except NotFound:
+    ctx.add(
+        "4e", label, SKIP,
+        f"{link} — not found; a launch that fits adapters records no "
+        f"telemetry (ADR 0056). To enable: "
+        f"`{bq_mk_command(fqn, ADAPTER_FITS_TABLE)}`")
+    return
+  except Exception as e:  # pylint: disable=broad-exception-caught
+    ctx.add("4e", label, SKIP, f"{link} — {short(f'{type(e).__name__}: {e}')}")
+    return
+  missing = missing_columns({f.name for f in live.schema}, ADAPTER_FITS_TABLE)
+  if not missing:
+    ctx.add("4e", label, OK, f"{link} — every column its rows hold")
+    return
+  ctx.add(
+      "4e", label, ACTION, f"{link} — missing columns: {', '.join(missing)}",
+      f"`{telemetry_update_command(fqn, ADAPTER_FITS_TABLE)}` (additive; "
+      "until then every launch leaves the table alone — ADR 0056)")
 
 
 def _validation_runs_contract(ctx: Ctx, live, fqn: str) -> None:

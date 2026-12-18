@@ -31,8 +31,10 @@ from pathlib import Path
 import apache_beam as beam
 from apache_beam.options.pipeline_options import PipelineOptions
 from apache_beam.pipeline import PipelineVisitor
+from sdfb_beam.dofns import telemetry as telemetry_dofns
+from sdfb_beam.dofns.telemetry import Telemetry
 from sdfb_beam.io.local_sinks import WriteToJsonLines
-from sdfb_beam.nemo.fake_trainer import FakeAdapterTrainer
+from sdfb_beam.nemo.fake_trainer import FAKE_LOSSES, FakeAdapterTrainer
 from sdfb_beam.nemo.launch import plan_table, serve_adapters
 from sdfb_beam.pipeline import (
     FkEdgeSpec,
@@ -43,6 +45,7 @@ from sdfb_beam.pipeline import (
 from sdfb_core.config.model import DEFAULT_CONFIG
 from sdfb_core.contracts import TableSchema
 from sdfb_core.engines.b5_nemo_safe_synthesizer import AdapterManifest
+from sdfb_core.telemetry import ADAPTER_FIT_COLUMNS
 
 from .conftest import MODEL_COLUMNS, orders_config, orders_rows
 
@@ -148,7 +151,7 @@ def _spec(tmp_path: Path,
   )
 
 
-def _run_single(tmp_path: Path, spec: TableSpec) -> list[str]:
+def _run_single(tmp_path: Path, spec: TableSpec, telemetry=None) -> list[str]:
   serve_adapters(spec.config.model_client, [spec], DEFAULT_CONFIG)
   with beam.Pipeline(options=PipelineOptions(["--runner=DirectRunner"])) as p:
     build_pipeline(
@@ -158,9 +161,23 @@ def _run_single(tmp_path: Path, spec: TableSpec) -> list[str]:
         landing_sink=spec.landing_sink,
         dlq_sink=spec.dlq_sink,
         adapter_fit=spec.adapter_fit,
+        telemetry=telemetry,
     )
     labels = _labels_of(p)
   return labels
+
+
+_FITS_TABLE = "demo.quality.adapter_fits"
+_TELEMETRY = Telemetry(adapter_fits=_FITS_TABLE)
+_TELEMETRY_STAGES = ("AdapterFitTelemetry", "BuildAdapterFitRow")
+
+
+def _loads(monkeypatch) -> list[tuple[str, list[dict]]]:
+  """Every load job the job's telemetry asks for, in place of BigQuery."""
+  loaded: list[tuple[str, list[dict]]] = []
+  monkeypatch.setattr(telemetry_dofns, "_load",
+                      lambda table, rows: loaded.append((table, rows)))
+  return loaded
 
 
 def test_one_table_is_fitted_and_then_generated(tmp_path, adapters_root, rows,
@@ -329,3 +346,129 @@ def test_a_failed_fit_fails_its_own_table_only(tmp_path, adapters_root, caplog):
   assert "nemo_adapter_missing" in caplog.text
   # Tried twice, stored nowhere: the next launch fits it again.
   assert journal.read_text().splitlines().count("demo.shop.orders") == 2
+
+
+def test_a_launch_without_the_table_has_the_graph_it_had(
+    tmp_path, adapters_root, rows, monkeypatch):
+  loaded = _loads(monkeypatch)
+  spec = _spec(tmp_path, orders_config(), rows, adapters_root)
+
+  for telemetry in (None, Telemetry()):
+    out = tmp_path / str(telemetry is None)
+    out.mkdir()
+    labels = _run_single(out, replace(spec), telemetry)
+    for name in _TELEMETRY_STAGES:
+      assert not _built(labels, name), name
+
+  assert not loaded
+
+
+def test_a_fit_and_the_next_launchs_reuse_are_a_row_each(
+    tmp_path, adapters_root, rows, monkeypatch):
+  loaded = _loads(monkeypatch)
+  for attempt in ("first", "second"):
+    out = tmp_path / attempt
+    out.mkdir()
+    spec = _spec(out, orders_config(run_id=attempt), rows, adapters_root)
+    labels = _run_single(out, spec, _TELEMETRY)
+    assert len(_read(out / "orders")) == spec.config.num_rows
+
+  for name in _TELEMETRY_STAGES:
+    assert _built(labels, name), name
+  assert [table for table, _ in loaded] == [_FITS_TABLE, _FITS_TABLE]
+  (first,), (second,) = (job_rows for _, job_rows in loaded)
+  assert list(first) == list(ADAPTER_FIT_COLUMNS)
+  assert (first["run_id"], first["outcome"]) == ("first", "trained")
+  assert (second["run_id"], second["outcome"]) == ("second", "reused")
+  # One adapter, two jobs: that is its lineage.
+  assert first["adapter_key"] == second["adapter_key"] == spec.config.adapter_key
+  assert first["engine"] == "b5_nemo_safe_synthesizer"
+  assert first["landing_table"] == "demo.land.orders"
+  assert [point["loss"] for point in json.loads(second["progress"])
+         ] == list(FAKE_LOSSES)
+  assert first["telemetry_error"] is None
+
+
+def test_a_load_that_fails_costs_the_job_a_warning(tmp_path, adapters_root,
+                                                   rows, monkeypatch, caplog):
+
+  def refuse(table, job_rows):
+    raise RuntimeError("notFound: the table was dropped")
+
+  monkeypatch.setattr(telemetry_dofns, "_load", refuse)
+  spec = _spec(tmp_path, orders_config(), rows, adapters_root)
+
+  with caplog.at_level(logging.INFO, logger="sdfb.milestone"):
+    _run_single(tmp_path, spec, _TELEMETRY)
+
+  assert len(_read(tmp_path / "orders")) == spec.config.num_rows
+  assert not _read(tmp_path / "dlq_orders")
+  assert "telemetry_load_error" in caplog.text
+
+
+def test_a_row_that_cannot_be_built_costs_the_job_a_warning(
+    tmp_path, adapters_root, rows, monkeypatch, caplog):
+  loaded = _loads(monkeypatch)
+
+  def refuse(*_, **__):
+    raise RuntimeError("no")
+
+  monkeypatch.setattr(telemetry_dofns, "read_fit", refuse)
+  spec = _spec(tmp_path, orders_config(), rows, adapters_root)
+
+  with caplog.at_level(logging.INFO, logger="sdfb.milestone"):
+    _run_single(tmp_path, spec, _TELEMETRY)
+
+  assert len(_read(tmp_path / "orders")) == spec.config.num_rows
+  assert "telemetry_error" in caplog.text
+  assert not loaded
+
+
+def test_a_relational_job_loads_every_tables_row_in_one_job(
+    tmp_path, adapters_root, monkeypatch):
+  loaded = _loads(monkeypatch)
+  journal = tmp_path / "fits.txt"
+  specs = _relational_specs(tmp_path, adapters_root, _Recording(journal))
+  serve_adapters(specs[0].config.model_client, specs, DEFAULT_CONFIG)
+
+  with beam.Pipeline(options=PipelineOptions(["--runner=DirectRunner"])) as p:
+    build_relational_pipeline(p, specs, telemetry=_TELEMETRY)
+    labels = _labels_of(p)
+
+  for name in ("customers/BuildAdapterFitRow", "orders/BuildAdapterFitRow",
+               "AdapterFitRows", "AdapterFitRowsLoad"):
+    assert _built(labels, name), name
+  # A table allows about five updates in ten seconds: one job, both rows.
+  assert len(loaded) == 1
+  table, job_rows = loaded[0]
+  assert table == _FITS_TABLE
+  assert sorted((row["landing_table"], row["run_id"], row["outcome"])
+                for row in job_rows) == [
+                    ("demo.land.customers", "rel-customers", "trained"),
+                    ("demo.land.orders", "rel-orders", "trained"),
+                ]
+  assert len(_read(tmp_path / "customers")) == 50
+
+
+def test_a_table_whose_fit_failed_has_a_row_that_says_so(
+    tmp_path, adapters_root, monkeypatch):
+  loaded = _loads(monkeypatch)
+  journal = tmp_path / "fits.txt"
+  specs = _relational_specs(
+      tmp_path, adapters_root,
+      _Recording(journal, fail_tables=("demo.shop.orders",)))
+  serve_adapters(specs[0].config.model_client, specs, DEFAULT_CONFIG)
+
+  with beam.Pipeline(options=PipelineOptions(["--runner=DirectRunner"])) as p:
+    build_relational_pipeline(p, specs, telemetry=_TELEMETRY)
+
+  assert len(loaded) == 1
+  job_rows = loaded[0][1]
+  outcomes = {row["landing_table"]: row["outcome"] for row in job_rows}
+  assert outcomes == {
+      "demo.land.customers": "trained",
+      "demo.land.orders": "failed"
+  }
+  failed = next(r for r in job_rows if r["outcome"] == "failed")
+  # Nothing was stored for it: the row is its plan and its verdict.
+  assert failed["fit_status"] is None and failed["adapter_key"]

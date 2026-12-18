@@ -67,6 +67,7 @@ from sdfb_nemo import FAMILIES, NEMO_VERSION, RUNTIME
 from sdfb_nemo.backend import (
     STOPPED_BY_SECONDS,
     FitWatch,
+    curve_points,
     fit_backend,
     is_out_of_memory,
     python_version,
@@ -76,6 +77,11 @@ from sdfb_nemo.backend import (
 from sdfb_nemo.device import CUDA, Device, choose
 
 MANIFEST_NAME = "sdfb_manifest.json"
+# The fit's loss curve, beside the adapter. Nothing that serves or replays an
+# adapter reads it, so a fit that could not write it is still a fit.
+PROGRESS_NAME = "sdfb_fit_progress.json"
+PROGRESS_VERSION = 1
+_PROGRESS_POINTS = 300
 # NeMo's `data.max_sequences_per_example` when it is left to "auto".
 NEMO_RECORDS_PER_EXAMPLE = 10
 # An example is its prompt, a begin token, its records and an end token.
@@ -368,13 +374,48 @@ def fit(job: dict[str, Any]) -> dict[str, Any]:
 
   manifest = _manifest(job, device, synthesizer, backend, watch, seconds,
                        counts, columns)
-  adapter = Path(backend.workdir.adapter_path)
-  for name in _ADAPTER_FILES:
-    shutil.copyfile(adapter / name, out_dir / name)
-  (out_dir / MANIFEST_NAME).write_text(
-      json.dumps(manifest, indent=1), encoding="utf-8")
+  _leave(out_dir, Path(backend.workdir.adapter_path), job["key"], watch,
+         manifest)
   say("nemo_fit_done", key=job["key"], **manifest["fit"])
   return manifest
+
+
+def _leave(out_dir: Path, adapter: Path, key: str, watch: FitWatch,
+           manifest: dict[str, Any]) -> None:
+  """What a fit leaves in ``out_dir``: the adapter's files, the loss curve,
+    and the manifest last, since a directory without one is a fit nobody
+    reads."""
+  for name in _ADAPTER_FILES:
+    shutil.copyfile(adapter / name, out_dir / name)
+  write_progress(out_dir, key, watch)
+  (out_dir / MANIFEST_NAME).write_text(
+      json.dumps(manifest, indent=1), encoding="utf-8")
+
+
+def write_progress(out_dir: Path, key: str, watch: FitWatch) -> bool:
+  """Leave the fit's loss curve in ``out_dir``; True when it was written.
+
+    The job log holds a point every thirty seconds for as long as the log is
+    kept, and names no adapter on it. This file holds the curve the trainer
+    logged (at most `_PROGRESS_POINTS` of it), the trainer's arguments and
+    the parameter counts, under the adapter's own key: numbers and names,
+    never a value of the table. Written before the manifest, so whoever
+    finds a manifest finds this beside it; never a reason to lose a fit.
+    """
+  try:
+    document = {
+        "progress_version": PROGRESS_VERSION,
+        "key": key,
+        "logged": len(watch.curve),
+        "points": curve_points(watch.curve, _PROGRESS_POINTS),
+        "training": watch.training,
+        "parameters": watch.parameters,
+    }
+    (out_dir / PROGRESS_NAME).write_text(
+        json.dumps(document, allow_nan=False), encoding="utf-8")
+  except Exception:  # pylint: disable=broad-exception-caught  # the curve is a record of the fit, not a part of it
+    return False
+  return True
 
 
 def _manifest(job: dict[str, Any], device: Device, synthesizer: Any,
@@ -459,6 +500,8 @@ def failed_manifest(key: str, reason: str) -> dict[str, Any]:
 
 __all__ = [
     "MANIFEST_NAME",
+    "PROGRESS_NAME",
+    "PROGRESS_VERSION",
     "STOPPED_BY_SECONDS",
     "UnfittableError",
     "failed_manifest",
@@ -467,4 +510,5 @@ __all__ = [
     "fit",
     "read_frame",
     "records_per_example",
+    "write_progress",
 ]

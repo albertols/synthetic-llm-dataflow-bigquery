@@ -42,18 +42,21 @@ not take a batch of ten with it. The one exception is a model server
 already answering on this machine, which is the machine's state and not the
 table's.
 
-Design: docs/DESIGN.md §2 Engines; §6 Throughput
-(ADR 0034, 0054).
+Design: docs/DESIGN.md §2 Engines; §6 Throughput;
+§7 Validation and the dead-letter queue
+(ADR 0034, 0054, 0056).
 """
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import shutil
 import tempfile
 import time
 from contextlib import nullcontext
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.request import urlopen
@@ -64,10 +67,17 @@ from sdfb_core.engines.b5_nemo_safe_synthesizer import (
     FitPlan,
     log_fit_cut,
 )
+from sdfb_core.engines.b5_nemo_safe_synthesizer.telemetry import (
+    HOST_NAME,
+    fit_host,
+)
 from sdfb_core.observability import log_milestone, milestone_scope
+from sdfb_core.telemetry import TelemetryIdentity
+from sdfb_core.version import generator_version
 
 from sdfb_beam.gcs import localize_gcs_prefix
 from sdfb_beam.handlers.vllm_client import DEFAULT_LOCAL_MODEL_DIR, _PortMutex
+from sdfb_beam.io.gce_metadata import read_job_id
 from sdfb_beam.nemo.store import AdapterStore
 from sdfb_beam.nemo.trainer import FITTED, UNFITTABLE
 
@@ -120,6 +130,7 @@ class FitAdapterDoFn(beam.DoFn):
       model_client: Any = None,
       log_table_prefix: str = "",
       scratch_root: str = "",
+      origin: TelemetryIdentity | None = None,
   ) -> None:
     """Configure the stage; nothing is read or fitted here.
 
@@ -136,6 +147,9 @@ class FitAdapterDoFn(beam.DoFn):
             log_table_prefix: the table's name in a multi-table launch's log.
             scratch_root: where the fit's scratch directory is made (the
                 machine's temporary directory when empty).
+            origin: this table's run as the launcher knows it. A fit this
+                stage publishes then carries, beside its adapter, which
+                launch fitted it (ADR 0056); none is written without it.
         """
     super().__init__()
     self.plan = plan
@@ -145,6 +159,7 @@ class FitAdapterDoFn(beam.DoFn):
     self.model_client = model_client
     self.log_table_prefix = log_table_prefix
     self.scratch_root = scratch_root
+    self.origin = origin
 
   def _scope(self):
     prefix = self.log_table_prefix
@@ -298,6 +313,7 @@ class FitAdapterDoFn(beam.DoFn):
         scratch_dir=str(scratch / "work"))
     if status not in (FITTED, UNFITTABLE):
       return None
+    self._write_host(Path(out_dir))
     # The fit is the expensive part: a store that hiccups is asked again
     # before the adapter is given up.
     for tries_left in reversed(range(_PUBLISH_TRIES)):
@@ -309,6 +325,32 @@ class FitAdapterDoFn(beam.DoFn):
           raise
         time.sleep(_PUBLISH_WAIT_SECONDS)
     return STATUS_FITTED if status == FITTED else STATUS_FAILED
+
+  def _write_host(self, out_dir: Path) -> None:
+    """Leave beside the adapter which launch fitted it (ADR 0056): a file
+        `store.publish` carries with the rest, read by whoever lists the
+        adapter's jobs. The manifest is the fit's own and is not touched;
+        a file that cannot be written is a note lost, never a fit."""
+    origin = self.origin
+    if origin is None:
+      return
+    try:
+      job_id = read_job_id()[0] if origin.read_job_id else None
+      host = fit_host(
+          launch_run_id=origin.launch_run_id,
+          run_id=origin.run_id,
+          job_id=job_id,
+          generator_version=generator_version(),
+          written_at=datetime.now(tz=UTC).isoformat())
+      (out_dir / HOST_NAME).write_text(json.dumps(host), encoding="utf-8")
+    except Exception as error:  # pylint: disable=broad-exception-caught
+      log_milestone(
+          "telemetry_error",
+          level=logging.WARNING,
+          what="fit_host",
+          table=self.plan.spec.table,
+          error=type(error).__name__,
+      )
 
   def _base_model(self) -> str:
     """The base model's directory on this machine: where the model client
