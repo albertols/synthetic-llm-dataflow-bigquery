@@ -22,6 +22,9 @@ recording client. What is pinned:
     whose evaluation does not name its launch's runs is refused, with the
     reason
   - publishing loads nothing twice, and the registry row goes in last
+  - a launch's telemetry rows (ADR 0056) are kept beside its
+    `validation_runs` rows and published once, into tables an older history
+    gains on the way
   - the views are the evaluator's own, for the history's project
 
 The history against the running stack is exercised by
@@ -103,7 +106,7 @@ def _evaluation_files(root: Path, final: dict | None) -> Path:
   return out
 
 
-def _entry(history, tmp_path, *, runs=None, final="default"):
+def _entry(history, tmp_path, *, runs=None, final="default", telemetry=None):
   final_row = _registry("FINAL") if final == "default" else final
   rows = [{
       "run_id": _LAUNCH,
@@ -132,17 +135,29 @@ def _entry(history, tmp_path, *, runs=None, final="default"):
               "rank_pairs": [18, 18, 0]
           },
       },
+      telemetry=telemetry,
       ledger=tmp_path / "ledger")
 
 
 class _History:
-  """A stand-in for the history instance: remembers what was inserted."""
+  """A stand-in for the history instance: remembers what was inserted, and
+    which tables it was asked to create."""
 
   project = "sdfb-local"
 
-  def __init__(self):
+  def __init__(self, has=()):
     self.tables: dict[str, list[dict]] = {}
     self.order: list[str] = []
+    self.has = list(has)
+    self.created: list[str] = []
+
+  def list_tables(self, dataset):
+    del dataset
+    return [type("T", (), {"table_id": name})() for name in self.has]
+
+  def create_table(self, table):
+    self.has.append(table.table_id)
+    self.created.append(table.table_id)
 
   def insert_rows_json(self, fqn, rows):
     table = fqn.rsplit(".", 1)[1]
@@ -252,6 +267,8 @@ def test_publishing_loads_each_table_once_and_the_registry_last(
   bq = _History()
   assert history.publish(entry, bq) == {
       "validation_runs": 1,
+      "adapter_fits": 0,
+      "serving_telemetry": 0,
       "evaluation_data_history": 2,
       "evaluation_metrics": 3,
       "evaluation_profiles": 1,
@@ -261,10 +278,67 @@ def test_publishing_loads_each_table_once_and_the_registry_last(
   assert bq.order[-1] == "evaluation_data_history"
   # A second publish of the same entry adds nothing.
   assert history.publish(entry, bq) == dict.fromkeys(
-      ("validation_runs", "evaluation_data_history", "evaluation_metrics",
-       "evaluation_profiles", "evaluation_row_flags"), 0)
+      ("validation_runs", "adapter_fits", "serving_telemetry",
+       "evaluation_data_history", "evaluation_metrics", "evaluation_profiles",
+       "evaluation_row_flags"), 0)
   assert len(bq.tables["evaluation_metrics"]) == 3
   assert len(bq.tables["validation_runs"]) == 1
+  # A launch that recorded no telemetry asks the history for no table.
+  assert not bq.created
+
+
+def _telemetry() -> dict:
+  """What a launch that fits an adapter records (ADR 0056)."""
+  return {
+      "adapter_fits": [{
+          "run_id": _LAUNCH,
+          "outcome": "trained",
+          "adapter_key": "0a1b2c3d4e5f6071"
+      }],
+      "serving_telemetry": [{
+          "run_id": _LAUNCH,
+          "requests": 12,
+          "sampler": True
+      }, {
+          "run_id": _LAUNCH,
+          "requests": 9,
+          "sampler": False
+      }],
+  }
+
+
+def test_a_launchs_telemetry_is_kept_beside_its_runs(history, tmp_path):
+  entry = _entry(history, tmp_path, telemetry=_telemetry())
+
+  assert [r["outcome"] for r in entry.telemetry("adapter_fits")] == ["trained"]
+  assert [r["requests"] for r in entry.telemetry("serving_telemetry")
+         ] == [12, 9]
+  # An entry kept before the tables existed, or of a launch that fits
+  # nothing, has no file and reads as no row.
+  plain = _entry(history, tmp_path, telemetry={"adapter_fits": []})
+  assert plain.telemetry("adapter_fits") == []
+  assert not (plain.directory / "generation" / "adapter_fits.jsonl").exists()
+
+
+def test_telemetry_is_published_once_into_tables_an_older_history_gains(
+    history, tmp_path):
+  entry = _entry(history, tmp_path, telemetry=_telemetry())
+  # A history started before ADR 0056: it has no table for these rows.
+  bq = _History(has=["validation_runs", "evaluation_data_history"])
+
+  loaded = history.publish(entry, bq)
+
+  assert (loaded["adapter_fits"], loaded["serving_telemetry"]) == (1, 2)
+  assert bq.created == ["adapter_fits", "serving_telemetry"]
+  # After the launch's own rows, before the evaluation's.
+  assert bq.order[:3] == [
+      "validation_runs", "adapter_fits", "serving_telemetry"
+  ]
+  assert bq.order[-1] == "evaluation_data_history"
+  again = history.publish(entry, bq)
+  assert (again["adapter_fits"], again["serving_telemetry"]) == (0, 0)
+  assert len(bq.tables["serving_telemetry"]) == 2
+  assert bq.created == ["adapter_fits", "serving_telemetry"]
 
 
 def test_large_tables_go_in_by_batches(history, tmp_path, monkeypatch):
