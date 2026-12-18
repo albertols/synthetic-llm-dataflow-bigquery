@@ -37,6 +37,8 @@ flowchart LR
 | Runtime | `packages/sdfb-nemo/` (standalone, own lock) | NeMo itself: `backend.py` the three overrides, `fit.py` the fit and the manifest, `train.py` the exit statuses |
 | Serving | `handlers/vllm_client.py`, `vllm_local_client.py`, `fake_client.py` | `complete_text`, `--lora-modules` at server start |
 | Image | `docker/nemo/Dockerfile` | the main image plus `/opt/sdfb-nemo/.venv` |
+| Telemetry | `sdfb_core/telemetry.py`, `engines/b5_nemo_safe_synthesizer/telemetry.py`, `sdfb_beam/dofns/telemetry.py`, `handlers/serving_meter.py` | the two optional tables beside `validation_runs` (ADR 0056): a fit's row from the files beside its adapter, a row per generation bundle, the model server's sampler. A record of the run, never a part of it: nothing there may raise into a fit or a bundle, and the manifest, `RUNTIME` and the fit key do not move for it |
+| GUI | `gui/apps/web/src/features/finetuning/`, `gui/packages/contracts/src/finetuning.ts` | the FINE-TUNING section: named queries on those two tables and `validation_runs`; gains are summed, peaks are maxima, quantiles are read off summed buckets |
 
 ## Rules that keep it working
 
@@ -113,6 +115,7 @@ uv run python scripts/local/run_local.py --table transactions --source_dataset p
 | a table is slow and comes out short | in order: `nemo_fit_cut` (the cap ended the fit; `fit_records_in_cap` is the `nemo.fit_records` that fits), `nemo_adapter_poor` (under a quarter accepted), `json_errors` and `broke_at` on `nemo_sampled` (what breaks and in which column). Then a launch with `free_text.prompt_debug: redacted` for `nemo_refused_sample` |
 | rows in the DLQ as `schema.landing_type` | should not happen for a column the model writes: the engine refuses them as `landing_type:<column>`. Check `GenerationContext.landing_types` is filled (the launch needs to read the landing table) |
 | the server exits at start | read `vllm_server_exited reason=…` (ERROR): the server's own words. A context longer than the base model's is capped before the start (`vllm_max_model_len_capped`, ADR 0055), so that is no longer a cause |
+| the GUI's FINE-TUNING section shows nothing of a launch | `telemetry_table_skipped` at launch (the table is absent or narrower: the line ends with the `bq` command), then `telemetry_load_error` or `telemetry_error` on a worker. None of them fails a job (ADR 0056 D3) |
 | `nemo_context_short` | an adapter was fitted inside a longer context than the server starts with: serve a context the card holds, which fits the table again |
 | the server exits at start with adapters | the image's vLLM could not load an adapter: the fallback of ADR 0054 (merge the adapter into the base) is not built |
 | `nemo_sampled short>0`, many `domain:<column>`, `invalid_json` or `unknown_column` | an adapter stopped early by `nemo.fit_seconds_cap` (`fit_stopped_by=seconds`), usually on a wide table: raise the cap, or hold completions to the record's schema with `nemo.record_guide: schema` (D13; the same adapter, no new fit) |

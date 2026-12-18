@@ -1,6 +1,7 @@
 # ADR 0056 — A job records its adapters and their fits in BigQuery, beside `validation_runs`: a row per table, built from the adapter store and loaded best effort
 
-**Status:** PROPOSED (2026-12-17, serving rows added 2026-12-18), on `feat/fine-tuning-telemetry`. In, with tests: the `adapter_fits` and `serving_telemetry` tables and their rows, the two files a fit leaves beside its manifest, the model clients' request counts and the sampler of the model server, the key `serving.telemetry_sample_seconds`, the launcher's table check, the best-effort load, the preflight's report. Decided here and not yet in: the GUI section that reads both (D9). Not yet measured: what the sampler costs a generation. Not yet run on Dataflow: nothing here has.
+**Status:** PROPOSED (2026-12-17, serving rows added 2026-12-18), on `feat/fine-tuning-telemetry`. In, with tests: the `adapter_fits` and `serving_telemetry` tables and their rows, the two files a fit leaves beside its manifest, the model clients' request counts and the sampler of the model server, the key `serving.telemetry_sample_seconds`, the launcher's table check, the best-effort load, the preflight's report. In since 2026-12-18: the GUI section that reads both (D9). Measured on the local loop: what the sampler costs a generation (nothing that shows: within the spread between launches). Not yet run on Dataflow: nothing here has.
+**Evidence:** [what the first launches showed, what the sampler costs, how the section reads the rows](../designs/2026-12-17-fine-tuning-telemetry.md).
 **Amends:** [ADR 0054](0054-b5-nemo-safe-synthesizer.md) (a fit leaves its loss curve beside its manifest, and the fit stage leaves which launch fitted the adapter; the manifest, the runtime string and the fit key are as they were).
 **Keeps:** [ADR 0042](0042-self-hosted-platform-gui.md) (the GUI reads BigQuery with named `SELECT`s and nothing else) · [ADR 0044](0044-generation-record.md) (the identity columns are `validation_runs`' own) · [ADR 0001](0001-no-managed-gcp-services.md).
 
@@ -130,6 +131,16 @@ _The dotted edge is the one that matters: the row is built off the fit's output,
 
 - **D9 — The GUI gets a section, not a new way to read.** FINE-TUNING, with a sub-section per engine that fine-tunes, reads these tables and `validation_runs` through named queries. ADR 0042 stands as written.
 
+  | | |
+  |---|---|
+  | the engine is in the address | `/fine-tuning/$engine`: a second engine that writes these columns is a second sub-section, with what only it knows shown from `extras`. No plugin layer |
+  | six more named queries | `fits.engines`, `fits.list`, `fits.forKeys`, `fits.forJob`, `serving.forAdapters`, `serving.forJob`, beside the `runs.list` the other tabs use; the heavy JSON columns (a curve, the histograms, a timeline) are read only by the queries of one adapter or one job |
+  | an optional table that is absent | the query answers as an empty table and the response names the table: the page says which `bq mk` is missing instead of failing. Any other error is the query's own |
+  | one rule for every number | a gain is summed over rows, a peak is a maximum, a ratio is computed after the sums, and a latency quantile is read off the summed buckets by [Prometheus' interpolation](https://prometheus.io/docs/prometheus/latest/querying/functions/#histogram_quantile), shown with the bucket it fell in |
+  | the base model's card | the compatibility registry's facts ([ADR 0055](0055-serving-compatibility-registry.md)) with the hub repository, pinned revision and licence each checkpoint was staged from, exported at build time. The link opens the checkpoint's card in the reader's browser; neither the pipeline nor the GUI's server fetches it |
+
+  For that interpolation to have its edges, a row keeps every bound of the server's buckets, the empty ones under the first observation included.
+
 ## What was not done, and why
 
 - **The exact job totals** (`TotalGpuTime`, vCPU hours) and Dataflow's own GPU series ([GPU metrics](https://docs.cloud.google.com/dataflow/docs/gpu/gpu-metrics)) are in the Dataflow and Cloud Monitoring APIs, which neither a worker nor the GUI reads. An operator-run export can add them to a table later.
@@ -168,7 +179,7 @@ _The dotted edge is the one that matters: the row is built off the fit's output,
 
 Run on the local stack (2026-12-18, TinyLlama 1.1B on Metal, `payments.transactions`, 300 rows): a first launch fitted the adapter and wrote one `adapter_fits` row (`trained`, rsLoRA of rank 32, 9,011,200 of 1,109,059,584 parameters, stopped by the time cap at step 30 of 313) and one `serving_telemetry` row whose counts are the launch's own `nemo_sampled` line (305 completions, 301 valid, 4 refused for two reasons) with 41,758 completion tokens from the answers' `usage`. A second launch found the adapter and wrote `reused`, naming the first as the one that trained it. With the closing reading in (third launch), the row's histograms held each of its 306 requests and the server's count of generated tokens was the sum of the answers' `usage`, 41,850; the row was read 7 ms after the last answer, the closing reading included.
 
-Open until measured on the local loop: that a generation with the sampler at 15 seconds writes rows as fast as one with it off, within the spread between seeds. Open until a launch on Dataflow: that the row of a first launch reads `trained` with its job id, and the next launch's `reused`; that an L4 worker's `nvidia-smi` and the server's `/metrics` answer inside their timeouts; and that the launch's `batch_msec` is what the launch before it had.
+Measured on the local loop ([design document](../designs/2026-12-17-fine-tuning-telemetry.md) §9): a generation with the sampler at 15 seconds wrote rows as fast as one with it off, on the two sweeps that had the machine to themselves; the comparison cannot see a cost under one and a half percent, and what else the machine was doing moved a launch by more than that. Open until a launch on Dataflow: that the row of a first launch reads `trained` with its job id, and the next launch's `reused`; that an L4 worker's `nvidia-smi` and the server's `/metrics` answer inside their timeouts; and that the launch's `batch_msec` is what the launch before it had.
 
 ## Sources
 
@@ -178,3 +189,4 @@ Read 2026-12-17.
 - Hugging Face, [PEFT LoRA configuration](https://huggingface.co/docs/peft/package_reference/lora) and the [safetensors format](https://huggingface.co/docs/safetensors/index).
 - Hu et al., [LoRA: Low-Rank Adaptation of Large Language Models](https://arxiv.org/abs/2106.09685), ICLR 2022 · Kalajdzievski, [A Rank Stabilization Scaling Factor for Fine-Tuning with LoRA](https://arxiv.org/abs/2312.03732), 2023 · Liu et al., [DoRA: Weight-Decomposed Low-Rank Adaptation](https://arxiv.org/abs/2402.09353), ICML 2024 · Dettmers et al., [QLoRA: Efficient Finetuning of Quantized LLMs](https://arxiv.org/abs/2305.14314), NeurIPS 2023.
 - Google Cloud, [Dataflow GPU metrics](https://docs.cloud.google.com/dataflow/docs/gpu/gpu-metrics).
+- Prometheus, [`histogram_quantile`](https://prometheus.io/docs/prometheus/latest/querying/functions/#histogram_quantile) and [Histograms and summaries](https://prometheus.io/docs/practices/histograms/) (read 2026-12-18): cumulative buckets, the interpolation inside a bucket, and that a quantile's error is the width of the bucket it falls in.
