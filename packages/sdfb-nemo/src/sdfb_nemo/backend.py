@@ -166,9 +166,15 @@ class FitWatch(TrainerCallback):
     if logs and "loss" in logs:
       loss = float(logs["loss"])
       self.losses.append(loss)
+      step = int(getattr(state, "global_step", 0) or 0)
+      # The trainer logs a step's loss more than once (a fit of 30 steps on
+      # Metal, 2026-12-18, logged each twice): the curve keeps one point a
+      # step.
+      if self.curve and self.curve[-1]["step"] == step:
+        return
       self.curve.append({
           "step":
-              int(getattr(state, "global_step", 0) or 0),
+              step,
           "seconds":
               round(time.monotonic() -
                     self.started, 1) if self.started else 0.0,

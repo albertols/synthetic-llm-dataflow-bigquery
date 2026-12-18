@@ -348,6 +348,57 @@ def test_the_sampler_runs_while_requests_are_in_flight_and_then_ends():
   sampler.stop()
 
 
+def test_a_process_whose_last_request_is_answered_is_read_at_once(monkeypatch):
+  monkeypatch.setattr(meter_mod, "_WAKE_GAP_S", 0.05)
+  server = _Server()
+  asked_gpu = []
+
+  def gpu():
+    asked_gpu.append(1)
+    return dict(GPU)
+
+  # A period no test waits for: every reading but the first is asked for.
+  sampler = Sampler(server, period_s=600.0, gpu=gpu)
+
+  sampler.enter()
+  assert _until(lambda: server.step == 1)
+  time.sleep(0.1)
+  sampler.enter()
+  sampler.leave()
+  # A request is still in flight: nothing is asked for.
+  time.sleep(0.1)
+  assert server.step == 1
+  sampler.leave()
+
+  # The last one is answered: the server is read now, not at the next
+  # period, so the row a bundle ends with holds what it did.
+  assert _until(lambda: server.step == 2)
+  row = sampler.drain()
+  assert row is not None and row["server_generation_tokens"] == 50.0
+  # The GPU is read once a period, whatever the batches do.
+  assert len(asked_gpu) == 1
+  sampler.stop()
+  assert _until(lambda: sampler._thread is None)
+
+
+def test_readings_asked_for_are_at_least_a_second_apart():
+  server = _Server()
+  sampler = Sampler(server, period_s=600.0, gpu=lambda: None)
+
+  sampler.enter()
+  assert _until(lambda: server.step == 1)
+  # A process of one thread is idle after every batch: its batches ending
+  # in quick succession ask for one reading, not one each.
+  for _ in range(20):
+    sampler.leave()
+    sampler.enter()
+  time.sleep(0.2)
+
+  assert server.step == 1
+  sampler.stop()
+  assert _until(lambda: sampler._thread is None)
+
+
 def test_one_process_of_a_machine_samples_its_server():
   port = _free_port()
   holder = _sampler(period_s=0.1, lock=("127.0.0.1", port))

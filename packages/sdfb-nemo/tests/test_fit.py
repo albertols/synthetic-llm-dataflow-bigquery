@@ -89,7 +89,9 @@ def test_a_fit_leaves_an_adapter_and_a_manifest_generation_can_replay(
   assert 1 <= len(points) <= 300 and progress["logged"] >= len(points)
   assert points[0]["loss"] == fit["loss_first"]
   assert points[-1]["loss"] == fit["loss_last"]
-  assert [p["step"] for p in points] == sorted(p["step"] for p in points)
+  # One point a step, in order: the trainer logs a step more than once.
+  steps = [p["step"] for p in points]
+  assert steps == sorted(set(steps))
   assert all(p["seconds"] >= 0 for p in points)
   assert progress["training"]["gradient_accumulation_steps"] >= 1
   counts = progress["parameters"]
