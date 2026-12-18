@@ -791,6 +791,47 @@ serving an adapter reads
 [`dofns/telemetry.py`](../packages/sdfb-beam/src/sdfb_beam/dofns/telemetry.py),
 [`cli/run_pipeline.py::telemetry_tables`](../packages/sdfb-beam/src/sdfb_beam/cli/run_pipeline.py).
 
+### 7.3 What the model server did for a table
+
+The same launch writes, to `serving_telemetry` beside it, one row per
+generation bundle and process of each table that has an adapter. Three
+readings meet in it, each taken where it is cheapest.
+
+```mermaid
+flowchart LR
+  classDef beam  fill:#eb6834,color:#fff,stroke:#b44f26
+  classDef gpu   fill:#7a3fd1,color:#fff,stroke:#5a2f9d
+  classDef store fill:#2a78d6,color:#fff,stroke:#1d5599
+  classDef cpu   fill:#1baf7a,color:#fff,stroke:#127a55
+
+  E["⚙️ engine<br/>rows drawn, refused"]:::cpu
+  C["⚙️ model client<br/>requests, seconds, tokens"]:::cpu
+  V["🧠 vLLM server<br/>cumulative /metrics"]:::gpu
+  P["⚙️ sampler thread<br/>one process per worker"]:::cpu
+  W["🔀 finish_bundle<br/>reads memory only"]:::beam
+  T[("🗄️ serving_telemetry<br/>one row per bundle")]:::store
+  E --> C --> V
+  V -.-> P
+  E --> W
+  C --> W
+  P --> W -->|best-effort load| T
+```
+
+| Reading | Scope | Taken |
+|---|---|---|
+| requests, seconds, tokens of each answer's `usage` | the table | beside each request: two clock reads |
+| rows asked, drawn, valid, refused by reason | the table | at the end of each batch |
+| the server's token counters and latency histograms, KV cache, queue, GPU | the worker | every `serving.telemetry_sample_seconds` on a thread of its own |
+
+Every number is what was gained since the process's previous row, so a reader
+sums rows and takes the maximum of the peaks. The server's series are the
+worker's and never a table's: vLLM labels them by the served base model, not
+by adapter. `serving.telemetry_sample_seconds: 0` reads no server and starts
+no thread. Code:
+[`handlers/serving_meter.py`](../packages/sdfb-beam/src/sdfb_beam/handlers/serving_meter.py),
+[`handlers/vllm_client.py::meter_requests`](../packages/sdfb-beam/src/sdfb_beam/handlers/vllm_client.py),
+[`dofns/generate.py::finish_bundle`](../packages/sdfb-beam/src/sdfb_beam/dofns/generate.py).
+
 ## 8. Configuration
 
 Relational structure is configuration, in

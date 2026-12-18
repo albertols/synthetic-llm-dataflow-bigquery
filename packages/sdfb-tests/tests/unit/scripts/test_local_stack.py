@@ -516,6 +516,7 @@ def test_seed_provisions_every_schema_a_deployment_does():
       ("synthetic_data_quality", "validation_runs"),
       ("synthetic_data_quality", "fk_fanout_stats"),
       ("synthetic_data_quality", "adapter_fits"),
+      ("synthetic_data_quality", "serving_telemetry"),
       ("synthetic_rag", "freetext_pools"),
       ("synthetic_rag", "rag_chunks"),
       ("synthetic_rag", "source_table_stats"),

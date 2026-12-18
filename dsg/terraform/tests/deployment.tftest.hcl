@@ -32,6 +32,7 @@ run "deployment_contract" {
     condition = toset(keys(local.pipeline_tables)) == toset([
       "synthetic_data_quality/adapter_fits",
       "synthetic_data_quality/dlq", "synthetic_data_quality/fk_fanout_stats",
+      "synthetic_data_quality/serving_telemetry",
       "synthetic_data_quality/validation_runs", "synthetic_rag/freetext_pools",
       "synthetic_rag/rag_chunks", "synthetic_rag/source_table_stats",
     ]) && local.pipeline_datasets == toset([local.quality_dataset, local.rag_dataset])
@@ -46,7 +47,7 @@ run "deployment_contract" {
     error_message = "validation_runs takes its schema, record columns included (ADR 0044), from its schema file."
   }
   assert {
-    condition     = google_bigquery_table.pipeline["synthetic_data_quality/dlq"].time_partitioning[0].field == "dlq_inserted_at" && google_bigquery_table.pipeline["synthetic_rag/rag_chunks"].time_partitioning[0].field == "created_at" && google_bigquery_table.pipeline["synthetic_data_quality/adapter_fits"].time_partitioning[0].field == "created_at" && length(google_bigquery_table.pipeline["synthetic_data_quality/fk_fanout_stats"].time_partitioning) == 0
+    condition     = google_bigquery_table.pipeline["synthetic_data_quality/dlq"].time_partitioning[0].field == "dlq_inserted_at" && google_bigquery_table.pipeline["synthetic_rag/rag_chunks"].time_partitioning[0].field == "created_at" && google_bigquery_table.pipeline["synthetic_data_quality/adapter_fits"].time_partitioning[0].field == "created_at" && google_bigquery_table.pipeline["synthetic_data_quality/serving_telemetry"].time_partitioning[0].field == "created_at" && length(google_bigquery_table.pipeline["synthetic_data_quality/fk_fanout_stats"].time_partitioning) == 0
     error_message = "Pipeline tables must follow docs/DEPLOYMENT_PREREQUISITES.md partitioning."
   }
   assert {

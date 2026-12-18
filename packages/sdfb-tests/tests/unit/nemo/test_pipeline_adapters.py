@@ -31,6 +31,7 @@ from pathlib import Path
 import apache_beam as beam
 from apache_beam.options.pipeline_options import PipelineOptions
 from apache_beam.pipeline import PipelineVisitor
+from sdfb_beam.dofns import generate as generate_dofns
 from sdfb_beam.dofns import telemetry as telemetry_dofns
 from sdfb_beam.dofns.telemetry import Telemetry
 from sdfb_beam.io.local_sinks import WriteToJsonLines
@@ -45,7 +46,7 @@ from sdfb_beam.pipeline import (
 from sdfb_core.config.model import DEFAULT_CONFIG
 from sdfb_core.contracts import TableSchema
 from sdfb_core.engines.b5_nemo_safe_synthesizer import AdapterManifest
-from sdfb_core.telemetry import ADAPTER_FIT_COLUMNS
+from sdfb_core.telemetry import ADAPTER_FIT_COLUMNS, SERVING_TELEMETRY_COLUMNS
 
 from .conftest import MODEL_COLUMNS, orders_config, orders_rows
 
@@ -170,6 +171,9 @@ def _run_single(tmp_path: Path, spec: TableSpec, telemetry=None) -> list[str]:
 _FITS_TABLE = "demo.quality.adapter_fits"
 _TELEMETRY = Telemetry(adapter_fits=_FITS_TABLE)
 _TELEMETRY_STAGES = ("AdapterFitTelemetry", "BuildAdapterFitRow")
+_SERVING_TABLE = "demo.quality.serving_telemetry"
+_SERVING = Telemetry(serving_telemetry=_SERVING_TABLE)
+_BOTH = Telemetry(adapter_fits=_FITS_TABLE, serving_telemetry=_SERVING_TABLE)
 
 
 def _loads(monkeypatch) -> list[tuple[str, list[dict]]]:
@@ -472,3 +476,121 @@ def test_a_table_whose_fit_failed_has_a_row_that_says_so(
   failed = next(r for r in job_rows if r["outcome"] == "failed")
   # Nothing was stored for it: the row is its plan and its verdict.
   assert failed["fit_status"] is None and failed["adapter_key"]
+
+
+def _rows_of(loaded, table: str) -> list[dict]:
+  return [row for name, job_rows in loaded if name == table for row in job_rows]
+
+
+def test_a_generation_leaves_its_serving_rows(tmp_path, adapters_root, rows,
+                                              monkeypatch):
+  loaded = _loads(monkeypatch)
+  spec = _spec(tmp_path, orders_config(), rows, adapters_root)
+
+  labels = _run_single(tmp_path, spec, _BOTH)
+
+  assert _built(labels, "ServingTelemetryLoad")
+  assert len(_read(tmp_path / "orders")) == spec.config.num_rows
+  # One load job a table: the fit's row and the bundles' rows.
+  assert sorted(table for table, _ in loaded) == [_FITS_TABLE, _SERVING_TABLE]
+  serving = _rows_of(loaded, _SERVING_TABLE)
+  assert serving
+  for row in serving:
+    assert list(row) == list(SERVING_TELEMETRY_COLUMNS)
+    assert row["run_id"] == spec.config.run_id
+    assert row["engine"] == "b5_nemo_safe_synthesizer"
+    assert row["landing_table"] == "demo.land.orders"
+    # What joins a row to its adapter's `adapter_fits` rows.
+    assert row["adapter_key"] == spec.config.adapter_key
+    assert row["sampler"] is False
+    assert json.loads(row["server"]) == {"fake": True}
+    assert row["telemetry_error"] is None
+  # Every number is a gain: the rows of a job add up to what it did.
+  assert sum(row["rows_valid"] for row in serving) >= spec.config.num_rows
+  assert sum(row["requests"] for row in serving) == sum(
+      row["sequences"] for row in serving)
+  assert sum(row["completion_tokens"] for row in serving) > 0
+  (fit,) = _rows_of(loaded, _FITS_TABLE)
+  assert fit["adapter_key"] == serving[0]["adapter_key"]
+
+
+def test_a_project_with_one_of_the_two_tables_writes_that_one(
+    tmp_path, adapters_root, rows, monkeypatch):
+  loaded = _loads(monkeypatch)
+  spec = _spec(tmp_path, orders_config(), rows, adapters_root)
+
+  fits_only = tmp_path / "fits"
+  fits_only.mkdir()
+  labels = _run_single(fits_only, replace(spec), _TELEMETRY)
+  assert not _built(labels, "ServingTelemetry")
+  assert [table for table, _ in loaded] == [_FITS_TABLE]
+
+  loaded.clear()
+  serving_only = tmp_path / "serving"
+  serving_only.mkdir()
+  labels = _run_single(serving_only, replace(spec), _SERVING)
+  assert not _built(labels, "BuildAdapterFitRow")
+  assert [table for table, _ in loaded] == [_SERVING_TABLE]
+
+
+def test_a_serving_row_that_cannot_be_built_costs_the_job_a_warning(
+    tmp_path, adapters_root, rows, monkeypatch, caplog):
+  loaded = _loads(monkeypatch)
+
+  def refuse(*_, **__):
+    raise RuntimeError("no")
+
+  monkeypatch.setattr(generate_dofns, "serving_row", refuse)
+  spec = _spec(tmp_path, orders_config(), rows, adapters_root)
+
+  with caplog.at_level(logging.INFO, logger="sdfb.milestone"):
+    _run_single(tmp_path, spec, _SERVING)
+
+  assert len(_read(tmp_path / "orders")) == spec.config.num_rows
+  assert not _read(tmp_path / "dlq_orders")
+  assert "telemetry_error" in caplog.text and "serving_row" in caplog.text
+  assert not loaded
+
+
+def test_a_serving_load_that_fails_costs_the_job_a_warning(
+    tmp_path, adapters_root, rows, monkeypatch, caplog):
+
+  def refuse(table, job_rows):
+    raise RuntimeError("rateLimitExceeded")
+
+  monkeypatch.setattr(telemetry_dofns, "_load", refuse)
+  spec = _spec(tmp_path, orders_config(), rows, adapters_root)
+
+  with caplog.at_level(logging.INFO, logger="sdfb.milestone"):
+    _run_single(tmp_path, spec, _BOTH)
+
+  assert len(_read(tmp_path / "orders")) == spec.config.num_rows
+  assert caplog.text.count("telemetry_load_error") == 2
+
+
+def test_a_relational_job_loads_every_tables_serving_rows_in_one_job(
+    tmp_path, adapters_root, monkeypatch):
+  loaded = _loads(monkeypatch)
+  journal = tmp_path / "fits.txt"
+  specs = _relational_specs(tmp_path, adapters_root, _Recording(journal))
+  serve_adapters(specs[0].config.model_client, specs, DEFAULT_CONFIG)
+
+  with beam.Pipeline(options=PipelineOptions(["--runner=DirectRunner"])) as p:
+    build_relational_pipeline(p, specs, telemetry=_BOTH)
+    labels = _labels_of(p)
+
+  for name in ("ServingTelemetryRows", "ServingTelemetryRowsLoad"):
+    assert _built(labels, name), name
+  # No table writes its own: a table allows about five updates in ten
+  # seconds, and a batch has more tables than that.
+  assert not _built(labels, "orders/ServingTelemetry")
+  assert sorted(table for table, _ in loaded) == [_FITS_TABLE, _SERVING_TABLE]
+  serving = _rows_of(loaded, _SERVING_TABLE)
+  by_table = {row["landing_table"]: row["run_id"] for row in serving}
+  assert by_table == {
+      "demo.land.customers": "rel-customers",
+      "demo.land.orders": "rel-orders",
+  }
+  # Each table's rows name its own adapter, on the one server they share.
+  keys = {row["landing_table"]: row["adapter_key"] for row in serving}
+  assert keys["demo.land.customers"] != keys["demo.land.orders"]

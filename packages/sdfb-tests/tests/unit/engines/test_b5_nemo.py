@@ -15,8 +15,8 @@
 model writes, a row as JSON and back, the key a fit is stored under, and the
 engine over a fake completion client.
 
-Design: docs/DESIGN.md §2 Engines
-(ADR 0054).
+Design: docs/DESIGN.md §2 Engines; §7 Validation and the dead-letter queue
+(ADR 0054, 0056).
 """
 
 # Test module: pytest fixtures and white-box access are intentional.
@@ -28,6 +28,7 @@ import datetime as dt
 import decimal
 import json
 import logging
+import pickle
 import sys
 
 import pytest
@@ -563,6 +564,10 @@ def test_the_sample_the_base_model_and_the_served_context_move_the_key():
   assert plan_fit(_ctx(generator_config=shorter)).spec.key() != base.key()
   t4 = serving(gpu="t4")
   assert plan_fit(_ctx(generator_config=t4)).spec.key() != base.key()
+  # ADR 0056: how often the server is read changes what is recorded and no
+  # row, so no adapter is fitted again for it.
+  unsampled = serving(telemetry_sample_seconds=0)
+  assert plan_fit(_ctx(generator_config=unsampled)).spec.key() == base.key()
 
 
 # ---------------------------------------------------------------------------
@@ -743,6 +748,8 @@ class _HalfValid(FakeModelClient):
 
   def __init__(self, pool: list[dict]) -> None:
     super().__init__(reference_pool=pool)
+    # Completions asked for, over every request.
+    self.call_count_of_seeds = 0
 
   def complete_text(self, prompt, *, model, seeds, max_tokens, temperature,
                     **kwargs):
@@ -758,6 +765,7 @@ class _HalfValid(FakeModelClient):
       lines[0] = lines[0].replace('"open"', '"lost"').replace(
           '"paid"', '"lost"').replace('"void"', '"lost"')
       out.append(Completion("\n".join(lines), completion.finish_reason))
+    self.call_count_of_seeds += len(seeds)
     return out
 
 
@@ -936,6 +944,64 @@ def test_a_later_batch_asks_once_for_what_an_earlier_one_learned():
   fresh.setup(_HalfValid(pool), ctx)
   again = list(fresh.generate_batch(12, GenerationConfig(seed=6)))
   assert [r.model_dump() for r in again] == [r.model_dump() for r in second]
+
+
+def test_the_engine_hands_over_what_it_drew_and_starts_again():
+  ctx = _fitted_ctx(generator_config=_unguided())
+  plan = plan_fit(ctx)
+  client = _HalfValid(
+      [frame.encode_row(row, plan.columns) for row in ctx.reference_rows])
+  engine = B5NemoSafeSynthesizerEngine()
+  engine.setup(client, ctx)
+
+  # ADR 0056: nothing asked of the model yet, nothing to say.
+  assert engine.drain_sampling() is None
+  list(engine.generate_batch(10, GenerationConfig(seed=5)))
+  list(engine.generate_batch(6, GenerationConfig(seed=6)))
+  drawn = engine.drain_sampling()
+
+  assert drawn is not None
+  assert drawn["rows_requested"] == 16
+  assert drawn["sequences"] == client.call_count_of_seeds
+  assert drawn["rows_valid"] >= 16 and drawn["rows_short"] == 0
+  # Every record drawn was either accepted or refused for a reason.
+  assert drawn["rows_drawn"] == drawn["rows_valid"] + drawn["rows_rejected"]
+  assert drawn["rows_rejected"] > 0
+  assert sum(drawn["rejection_reasons"].values()) == drawn["rows_rejected"]
+  assert drawn["rows_cut"] == 0
+  assert drawn["guide"] == "off"
+  # What joins the row to its adapter's `adapter_fits` rows.
+  assert drawn["adapter_key"] == plan.spec.key()
+  assert drawn["adapter_name"] == engine._served
+  # Handed over once: the next row starts from nothing.
+  assert engine.drain_sampling() is None
+  list(engine.generate_batch(3, GenerationConfig(seed=7)))
+  assert engine.drain_sampling()["rows_requested"] == 3
+
+
+def test_an_engine_that_asks_no_model_has_nothing_to_hand_over():
+  ctx = _ctx()
+  engine = get_engine("b2_library")()
+  engine.setup(_client(ctx), ctx)
+
+  list(engine.generate_batch(4, GenerationConfig(seed=1)))
+
+  assert engine.drain_sampling() is None
+
+
+def test_a_copy_of_the_engine_keeps_its_counts_apart():
+  ctx = _fitted_ctx(generator_config=_unguided())
+  engine = B5NemoSafeSynthesizerEngine()
+  engine.setup(_client(ctx), ctx)
+  list(engine.generate_batch(4, GenerationConfig(seed=1)))
+
+  # An engine is copied by pickling (a DoFn's graph): the counts are plain
+  # data, and the lock they are added under is the module's.
+  copy = pickle.loads(pickle.dumps(engine))
+
+  assert copy._drawn.requested == 4
+  assert engine.drain_sampling()["rows_requested"] == 4
+  assert copy._drawn.requested == 4
 
 
 def test_a_table_with_no_adapter_fails_when_asked_for_rows_not_before():

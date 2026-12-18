@@ -75,7 +75,11 @@ from sdfb_core.rag.chunking import (
     distinct_free_text_values,
 )
 from sdfb_core.record import LaunchRecord
-from sdfb_core.telemetry import ADAPTER_FITS_TABLE, TelemetryIdentity
+from sdfb_core.telemetry import (
+    ADAPTER_FITS_TABLE,
+    SERVING_TELEMETRY_TABLE,
+    TelemetryIdentity,
+)
 from sdfb_core.version import generator_version
 from sdfb_core.validation import (
     GATE_FAILED_STATUSES,
@@ -100,6 +104,7 @@ from sdfb_beam.dofns.empty_landing import TruncateEmptyLandingDoFn
 from sdfb_beam.dofns.fk_integrity import EnforceFkIntegrityDoFn
 from sdfb_beam.dofns.pools import BuildFreeTextPoolsDoFn
 from sdfb_beam.dofns.telemetry import (
+    SERVING_TAG,
     Telemetry,
     adapter_fit_rows,
     write_telemetry,
@@ -515,6 +520,11 @@ def build_pipeline(
     a fit branch of its own, the table's `adapter_fits` row is built off it
     (``adapter_fits`` in the result) and loaded here, best effort; under
     `build_relational_pipeline` the rows of every table are loaded there.
+    With a `serving_telemetry` table, the Generate stage counts its model
+    requests and every bundle ends with one row on a tagged output
+    (``serving_telemetry`` in the result), loaded here unless
+    ``defer_shared_writes`` leaves it to the job. Give it only for a table
+    whose generation asks the model.
     """
   for label, cols in (
       ("identity_columns", config.identity_columns),
@@ -587,10 +597,9 @@ def build_pipeline(
                                                   telemetry, label_prefix)
   requests = _await_adapters(requests, adapter_gate, label_prefix)
 
-  generated = (
-      requests
-      | f"{label_prefix}Generate" >> _generate_pardo(
-          config, ctx, fk_side).with_outputs("failed", main="main"))
+  generated, serving_rows = _generate_stage(requests, config, ctx, fk_side,
+                                            telemetry, defer_shared_writes,
+                                            label_prefix)
 
   # Line 4 of defense (ADR 0031) — referential integrity, measured per
   # run instead of assumed. Present only when this table declares
@@ -668,6 +677,7 @@ def build_pipeline(
       "rag_chunks": chunks,
       "generation_context": ctx,
       "adapter_fits": fit_telemetry,
+      "serving_telemetry": serving_rows,
   }
 
   # §12 — run-level summary row + BLOCKER gate. Only wired when a
@@ -786,9 +796,37 @@ def _fk_integrity_stage(generated_main, config, fk_side, label_prefix: str):
   return checked.main, checked.invalid
 
 
-def _generate_pardo(config: PipelineConfig, ctx, fk_side):
+def _generate_stage(requests, config: PipelineConfig, ctx, fk_side,
+                    telemetry: Telemetry | None, defer_shared_writes: bool,
+                    label_prefix: str):
+  """(the Generate stage's outputs, its `serving_telemetry` rows or None).
+
+    The bundles' rows are a third output of the stage, declared only by a
+    job that writes them (ADR 0056), and loaded here unless
+    ``defer_shared_writes`` leaves every table's to the job."""
+  serving = bool(telemetry is not None and telemetry.serving_telemetry)
+  generated = (
+      requests
+      | f"{label_prefix}Generate" >>
+      _generate_pardo(config, ctx, fk_side, serving).with_outputs(
+          *(("failed", SERVING_TAG) if serving else ("failed",)), main="main"))
+  if not serving or telemetry is None:
+    return generated, None
+  rows = generated[SERVING_TAG]
+  if not defer_shared_writes:
+    write_telemetry(rows, telemetry.serving_telemetry, SERVING_TELEMETRY_TABLE,
+                    f"{label_prefix}ServingTelemetry")
+  return generated, rows
+
+
+def _generate_pardo(config: PipelineConfig,
+                    ctx,
+                    fk_side,
+                    serving: bool = False):
   """The Generate ParDo; a child table's parent-key side input rides
-    as a process() kwarg and defers the engine build (ADR 0030)."""
+    as a process() kwarg and defers the engine build (ADR 0030). With
+    ``serving`` its model client counts its requests and every bundle ends
+    with a `serving_telemetry` row (ADR 0056)."""
   dofn = GenerateRecordsDoFn(
       engine_name=config.engine_name,
       model_client=config.model_client,
@@ -797,6 +835,7 @@ def _generate_pardo(config: PipelineConfig, ctx, fk_side):
       seed=config.seed,
       expect_fk_side=fk_side is not None,
       chunk_rows=config.batch_size,
+      telemetry=telemetry_identity(config) if serving else None,
   )
   if fk_side is not None:
     return beam.ParDo(dofn, fk_side=fk_side)
@@ -1769,11 +1808,17 @@ def build_relational_pipeline(
   results: dict[str, dict[str, Any]] = {}
   writes = _SharedWrites()
   adapter_gate = _adapter_gate(p, specs, telemetry)
+  serving_rows = []
   for spec in specs:
     name = spec.config.landing_table.rsplit(".", 1)[-1]
     prefix = f"{name}/"
     side, requests, planned, driving = _route_parent_edges(
         spec, valid_by_landing, prefix)
+    # Named only for a table with an adapter: its generation is the one
+    # that asks the model on every batch (ADR 0056).
+    telemetry_kwargs: dict[str, Any] = ({
+        "telemetry": telemetry
+    } if telemetry is not None and spec.adapter_fit is not None else {})
     result = build_pipeline(
         p,
         reference_rows=spec.reference_rows,
@@ -1791,9 +1836,12 @@ def build_relational_pipeline(
         adapter_gate=adapter_gate,
         planned=planned,
         parent_run=results.get(driving, {}).get("validation_run"),
+        **telemetry_kwargs,
     )
     results[spec.config.landing_table] = result
     valid_by_landing[spec.config.landing_table] = result["valid"]
+    if result.get("serving_telemetry") is not None:
+      serving_rows.append(result["serving_telemetry"])
     if spec.rag_chunks_sink is not None:
       writes.add(_RAG_CHUNKS, spec.rag_chunks_sink,
                  _Write(result["rag_chunks"], f"{prefix}WriteRagChunks"))
@@ -1811,6 +1859,12 @@ def build_relational_pipeline(
             skipped_validation_rows(p, s, record=record),
             f"{name}/WriteSkippedValidationRun"))
   writes.apply()
+  if serving_rows and telemetry is not None:
+    # Every table's rows in one load job, as the fit rows are (ADR 0056).
+    rows = serving_rows[0] if len(serving_rows) == 1 else (
+        serving_rows | "ServingTelemetryRows" >> beam.Flatten())
+    write_telemetry(rows, telemetry.serving_telemetry, SERVING_TELEMETRY_TABLE,
+                    "ServingTelemetryRows")
   return results
 
 

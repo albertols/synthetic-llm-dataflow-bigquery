@@ -16,6 +16,9 @@
 
     BuildAdapterFitRowDoFn   one `adapter_fits` row per fit row of the fit
                              stage, read from the adapter store
+    serving_row              one `serving_telemetry` row per generation
+                             bundle, from what its model client counted and
+                             its engine drew (`GenerateRecordsDoFn`)
     LoadTelemetryDoFn        every row of a job for one table, in ONE load
                              job, whose failure is a WARNING
 
@@ -44,7 +47,9 @@ from sdfb_core.engines.b5_nemo_safe_synthesizer.telemetry import read_fit
 from sdfb_core.observability import log_milestone
 from sdfb_core.telemetry import (
     ADAPTER_FITS_TABLE,
+    SERVING_TELEMETRY_TABLE,
     TelemetryIdentity,
+    serving_columns,
     table_row,
 )
 from sdfb_core.version import generator_version
@@ -54,7 +59,11 @@ from sdfb_beam.io.bq_load import load_json_rows
 from sdfb_beam.io.gce_metadata import read_job_id
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
-  from collections.abc import Iterator
+  from collections.abc import Iterator, Mapping
+
+# The tagged output of `GenerateRecordsDoFn` that holds its bundles'
+# `serving_telemetry` rows.
+SERVING_TAG = "telemetry"
 
 
 @dataclass(frozen=True)
@@ -64,6 +73,7 @@ class Telemetry:
     the job leaves alone (`run_pipeline.telemetry_tables`)."""
 
   adapter_fits: str = ""
+  serving_telemetry: str = ""
 
 
 def worker_columns(identity: TelemetryIdentity) -> dict[str, Any]:
@@ -71,6 +81,31 @@ def worker_columns(identity: TelemetryIdentity) -> dict[str, Any]:
     of a launch that has one, and the version of the code writing the row."""
   job_id = read_job_id()[0] if identity.read_job_id else None
   return {"job_id": job_id, "generator_version": generator_version()}
+
+
+def serving_row(identity: TelemetryIdentity, worker: Mapping[str, Any], *,
+                attempt: str, counted: Mapping[str, Any] | None,
+                sampling: Mapping[str, Any] | None) -> dict[str, Any]:
+  """A generation bundle's `serving_telemetry` row.
+
+    Args:
+        identity: the table's run as the launcher knows it.
+        worker: `worker_columns` of the process.
+        attempt: the bundle, as its batch milestones name it.
+        counted: what the model client counted and its process sampled
+            (`drain_telemetry`), or None.
+        sampling: what the engine drew (`drain_sampling`), or None.
+    """
+  return table_row(
+      SERVING_TELEMETRY_TABLE,
+      serving_columns({
+          **identity.columns(),
+          **worker,
+          "created_at": datetime.now(tz=UTC).isoformat(),
+          "attempt": attempt,
+          **(sampling or {}),
+          **(counted or {}),
+      }))
 
 
 class BuildAdapterFitRowDoFn(beam.DoFn):
@@ -202,10 +237,12 @@ def write_telemetry(rows, table_fqn: str, table: str, label: str):
 
 
 __all__ = [
+    "SERVING_TAG",
     "BuildAdapterFitRowDoFn",
     "LoadTelemetryDoFn",
     "Telemetry",
     "adapter_fit_rows",
+    "serving_row",
     "worker_columns",
     "write_telemetry",
 ]

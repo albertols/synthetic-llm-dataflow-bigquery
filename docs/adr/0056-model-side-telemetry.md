@@ -1,6 +1,6 @@
 # ADR 0056 — A job records its adapters and their fits in BigQuery, beside `validation_runs`: a row per table, built from the adapter store and loaded best effort
 
-**Status:** PROPOSED (2026-12-17), on `feat/fine-tuning-telemetry`. In, with tests: the `adapter_fits` table and its row, the two files a fit leaves beside its manifest, the launcher's table check, the best-effort load, the preflight's report. Decided here and not yet in: the serving rows (D8) and the GUI section that reads both (D9). Not yet run on Dataflow: nothing here has.
+**Status:** PROPOSED (2026-12-17, serving rows added 2026-12-18), on `feat/fine-tuning-telemetry`. In, with tests: the `adapter_fits` and `serving_telemetry` tables and their rows, the two files a fit leaves beside its manifest, the model clients' request counts and the sampler of the model server, the key `serving.telemetry_sample_seconds`, the launcher's table check, the best-effort load, the preflight's report. Decided here and not yet in: the GUI section that reads both (D9). Not yet measured: what the sampler costs a generation. Not yet run on Dataflow: nothing here has.
 **Amends:** [ADR 0054](0054-b5-nemo-safe-synthesizer.md) (a fit leaves its loss curve beside its manifest, and the fit stage leaves which launch fitted the adapter; the manifest, the runtime string and the fit key are as they were).
 **Keeps:** [ADR 0042](0042-self-hosted-platform-gui.md) (the GUI reads BigQuery with named `SELECT`s and nothing else) · [ADR 0044](0044-generation-record.md) (the identity columns are `validation_runs`' own) · [ADR 0001](0001-no-managed-gcp-services.md).
 
@@ -83,7 +83,50 @@ _The dotted edge is the one that matters: the row is built off the fit's output,
 
 - **D7 — The columns are any fine-tuning engine's.** `engine` says which one wrote the row; the adapter columns come from the two files every [PEFT](https://huggingface.co/docs/peft/package_reference/lora) adapter directory has, and `adapter_method` tells LoRA ([Hu et al., ICLR 2022](https://arxiv.org/abs/2106.09685)) from its variants by the flag that names them: rsLoRA ([Kalajdzievski, 2023](https://arxiv.org/abs/2312.03732)), which is what NeMo Safe Synthesizer trains, and DoRA ([Liu et al., ICML 2024](https://arxiv.org/abs/2402.09353)). What only one engine knows goes in `extras`. A base quantised for training, QLoRA ([Dettmers et al., NeurIPS 2023](https://arxiv.org/abs/2305.14314)), is not in an adapter's files: the engine that does it says so in `extras`.
 
-- **D8 — Serving rows: one per generation bundle, sampled off the request path.** Decided, not yet in. `serving_telemetry` holds what the model client counted for a table (requests, seconds, tokens from the response's own `usage`) and what the engine drew (requested, drawn, valid, rejected), and, from one process per worker, what the server itself reports at [`/metrics`](https://docs.vllm.ai/en/stable/usage/metrics/): its counters and histograms are cumulative, so a difference of two scrapes is a window and no per-request stream is needed. Every number is the gain since the process's previous row, so a reader sums. A bundle's outputs commit only when it succeeds, which the sums over `nemo_sampled` log lines do not respect. The scrape and an `nvidia-smi` query run on a thread of their own, with timeouts, under one key (`serving.telemetry_sample_seconds`, `0` for none); the request path gains two clock reads.
+- **D8 — Serving rows: one per generation bundle, counted on the request path and sampled off it.** `serving_telemetry` holds three readings that cost differently, so each is taken where it is cheapest:
+
+  | Reading | Taken by | Where | What it costs |
+  |---|---|---|---|
+  | requests, seconds, and the tokens each answer's own `usage` reports | the table's model client ([`ServingMeter`](../../packages/sdfb-beam/src/sdfb_beam/handlers/serving_meter.py)) | beside each request | two clock reads a request, one addition under a lock a batch |
+  | rows asked for, drawn, valid, refused by reason | the engine (`drain_sampling`) | at the end of each batch | one addition under a lock |
+  | the server's token counters and latency histograms at [`/metrics`](https://docs.vllm.ai/en/stable/usage/metrics/), its KV cache and queue, the GPU from `nvidia-smi` | one `Sampler` per process, in one process per worker | a thread of its own | one HTTP GET and one short process every `serving.telemetry_sample_seconds` (15 by default) |
+
+  ```mermaid
+  flowchart LR
+    classDef beam  fill:#eb6834,color:#fff,stroke:#b44f26
+    classDef gpu   fill:#7a3fd1,color:#fff,stroke:#5a2f9d
+    classDef store fill:#2a78d6,color:#fff,stroke:#1d5599
+    classDef cpu   fill:#1baf7a,color:#fff,stroke:#127a55
+
+    R["🔀 Generate<br/>a bundle of batches"]:::beam
+    E["⚙️ engine<br/>rows drawn, refused"]:::cpu
+    C["⚙️ model client<br/>requests, seconds, tokens"]:::cpu
+    V["🧠 vLLM server<br/>cumulative /metrics"]:::gpu
+    P["⚙️ sampler thread<br/>one process per worker"]:::cpu
+    W["🔀 finish_bundle<br/>reads memory only"]:::beam
+    L["🔀 load, best effort<br/>one job per table"]:::beam
+    T[("🗄️ serving_telemetry<br/>beside validation_runs")]:::store
+    R --> E --> C --> V
+    V -.-> P
+    E --> W
+    C --> W
+    P --> W --> L --> T
+  ```
+
+  _The dotted edge is the only read of the server that is not one of the job's own requests, and it is never on a request's thread._
+
+  vLLM's counters and histograms are cumulative since the server started ([Metrics design](https://docs.vllm.ai/en/stable/design/metrics/)), so a difference of two scrapes is a window and nothing is kept per request. Every number in a row is what was gained since the process's previous row: a reader sums rows and takes the maximum of the peaks, whatever it groups by. A row is an output of the bundle it ends, so it is committed with the rows that bundle generated or not at all.
+
+  What a row can and cannot say:
+
+  | | |
+  |---|---|
+  | per table | the client's counts and the engine's tally: the adapter's name is what a request names as its model |
+  | per worker, never per table | everything read from the server: vLLM labels its series by the served base model (`model_name`), not by adapter. The rows of the one sampling process carry them (`sampler` is true) |
+  | where a latency is measured | time to first token, time between tokens, queue, prefill and decode are the server's own histograms; `request_seconds_*` is the client's clock, queue included |
+  | what is in no row | what the server did after a worker's last reading, or between one process letting go of the sampler's port (three periods with no request) and another taking it; `samples` says how many readings a row rests on. Requests of the pool-building stage's own client: its bundles end with no row |
+
+  Nothing on the request path waits: `finish_bundle` copies memory and makes no request, the scrape and the GPU query have timeouts (2 s and 3 s) and are switched off after three failures in a row, and the sampler's thread ends after three periods with no request in flight. `serving.telemetry_sample_seconds: 0` reads no server and starts no thread; the requests are still counted. The key is in no cache key and no fit key. A launch whose project has no `serving_telemetry` table makes no meter at all.
 
 - **D9 — The GUI gets a section, not a new way to read.** FINE-TUNING, with a sub-section per engine that fine-tunes, reads these tables and `validation_runs` through named queries. ADR 0042 stands as written.
 
@@ -93,14 +136,18 @@ _The dotted edge is the one that matters: the row is built off the fit's output,
 - **GPU utilisation during a fit.** The thread that follows the fit's output is the one whose silence ends a fit after ten minutes; a probe that hung there would end a healthy one. The curve already carries the fit's peak memory.
 - **A held-out loss.** It takes rows from training, so it is a decision about the fit, not about recording it.
 - **Past launches.** No backfill: their adapters arrive as `reused`, and their curves stay in the job log for as long as it is kept.
-- **A cancelled job** leaves no row of a stage that had not finished; a fit's row is loaded early, when its branch ends.
+- **A cancelled job** leaves no row of a stage that had not finished; a fit's row is loaded early, when its branch ends, and the serving rows are loaded when generation has.
+- **Serving rows for `b1_rag` and `b2_library`.** Their model requests are made while value pools are built, not in a generation bundle. A row from that stage is a small addition on the same meter; it was left until someone needs it.
+- **A latency per adapter.** The server does not label its series by adapter, and timing the first token on the client would mean streaming every completion, which changes the request the generation makes.
 
 ## Consequences
 
 - A project that creates `adapter_fits` gets, from its next launch, one row per table: the adapter's shape, the fit's report, its curve and its lineage. A project that does not is told once per launch and runs as before.
 - The fit stage reads a job id from the GCE metadata server on Dataflow (one request, one second at most), as the `validation_runs` row's stage already does.
-- A relational job gains one small load job and, per table, a shuffle of one element.
-- `scripts/deployment_prerequisites.py` reports the table as step 4e: missing is a SKIP with its `bq mk` line, narrower an ACTION.
+- A relational job gains one small load job per telemetry table and, per fitted table, a shuffle of one element.
+- A project that creates `serving_telemetry` gets one row per generation bundle and process of each table that has an adapter, and one daemon thread per worker process that reads the local server and the GPU every 15 seconds while requests are in flight. The Generate stage of such a table declares a third output; every other table's graph is the one it had.
+- `scripts/deployment_prerequisites.py` reports each table as step 4e: missing is a SKIP with its `bq mk` line, narrower an ACTION.
+- `scripts/local/pool_ladder.py` reads the server's metrics through the same parser, so it follows a release that names a counter differently.
 
 ## Acceptance
 
@@ -111,8 +158,14 @@ _The dotted edge is the one that matters: the row is built off the fit's output,
 | a load that raises, and a row that cannot be built, cost a job a WARNING and no table | `tests/unit/nemo/test_pipeline_adapters.py` |
 | a launch without the table has the graph it had | the same file, and `tests/unit/cli/test_telemetry_tables.py` |
 | a real fit writes the curve, and the manifest schema did not move | `packages/sdfb-nemo/tests/test_fit.py`, `tests/unit/nemo/test_runtime_contract.py` |
+| a window is the difference of two scrapes; a counter is read with or without `_total`; a series the server lacks is NULL, not zero | `tests/unit/handlers/test_serving_meter.py` |
+| a scrape that does not answer and a GPU tool that hangs are ended by their timeouts; a probe that keeps failing is switched off; one process of a worker samples | the same file |
+| a request returns what it returned before it was counted; an answer with no `usage` is said, not guessed; a client the launcher sends holds no meter | `tests/unit/handlers/test_vllm_telemetry.py` |
+| a bundle ends with one row on its own output, holding the shared engine's requests; a row that cannot be read costs a WARNING | `tests/unit/dofns/test_generate_telemetry.py` |
+| a job writes each table's rows in one load; a project with one of the two tables writes that one | `tests/unit/nemo/test_pipeline_adapters.py` |
+| the sampling period moves no fit key | `tests/unit/engines/test_b5_nemo.py` |
 
-Open until a launch on Dataflow: that the row of a first launch reads `trained` with its job id, and the next launch's `reused`.
+Open until measured on the local loop: that a generation with the sampler at 15 seconds writes rows as fast as one with it off, within the spread between seeds. Open until a launch on Dataflow: that the row of a first launch reads `trained` with its job id, and the next launch's `reused`; that an L4 worker's `nvidia-smi` and the server's `/metrics` answer inside their timeouts; and that the launch's `batch_msec` is what the launch before it had.
 
 ## Sources
 

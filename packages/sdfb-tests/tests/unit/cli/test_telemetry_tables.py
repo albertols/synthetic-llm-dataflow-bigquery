@@ -30,17 +30,30 @@ from types import SimpleNamespace
 
 import sdfb_beam.cli.run_pipeline as rp
 from sdfb_beam.dofns.telemetry import Telemetry
-from sdfb_core.telemetry import ADAPTER_FIT_COLUMNS
+from sdfb_core.telemetry import (
+    ADAPTER_FIT_COLUMNS,
+    SERVING_TELEMETRY_COLUMNS,
+)
 
 _RUNS = "proj.quality.validation_runs"
 _FITS = "proj.quality.adapter_fits"
+_SERVING = "proj.quality.serving_telemetry"
+_BOTH = {
+    _FITS: frozenset(ADAPTER_FIT_COLUMNS),
+    _SERVING: frozenset(SERVING_TELEMETRY_COLUMNS),
+}
 
 
-def _live(monkeypatch, answer) -> list[str]:
+def _live(monkeypatch, answers) -> list[str]:
+  """Stand in for the live tables: ``answers`` holds each table's columns,
+    or the error reading it raises; one answer is every table's."""
   reads: list[str] = []
 
   def columns(fqn):
     reads.append(fqn)
+    answer = answers.get(fqn) if isinstance(answers, dict) else answers
+    if answer is None:
+      raise LookupError(f"Not found: Table {fqn}")
     if isinstance(answer, Exception):
       raise answer
     return answer
@@ -49,56 +62,80 @@ def _live(monkeypatch, answer) -> list[str]:
   return reads
 
 
-def test_a_live_table_with_every_column_is_written(monkeypatch, caplog):
-  reads = _live(monkeypatch, frozenset(ADAPTER_FIT_COLUMNS) | {"added_later"})
+def test_live_tables_with_every_column_are_written(monkeypatch, caplog):
+  reads = _live(monkeypatch, {
+      name: columns | {"added_later"} for name, columns in _BOTH.items()
+  })
+
+  with caplog.at_level(logging.WARNING):
+    telemetry = rp.telemetry_tables(_RUNS)
+
+  assert telemetry == Telemetry(adapter_fits=_FITS, serving_telemetry=_SERVING)
+  assert reads == [_FITS, _SERVING]
+  assert not caplog.records
+
+
+def test_the_tables_are_found_beside_a_colon_named_validation_runs(monkeypatch):
+  reads = _live(monkeypatch, _BOTH)
+
+  telemetry = rp.telemetry_tables("proj:quality.validation_runs")
+
+  assert (telemetry.adapter_fits, telemetry.serving_telemetry) == (_FITS,
+                                                                   _SERVING)
+  assert reads == [_FITS, _SERVING]
+
+
+def test_each_table_stands_alone(monkeypatch, caplog):
+  # A project that created `adapter_fits` and not yet `serving_telemetry`.
+  _live(monkeypatch, {_FITS: _BOTH[_FITS]})
 
   with caplog.at_level(logging.WARNING):
     telemetry = rp.telemetry_tables(_RUNS)
 
   assert telemetry == Telemetry(adapter_fits=_FITS)
-  assert reads == [_FITS]
-  assert not caplog.records
+  (record,) = caplog.records
+  message = record.getMessage()
+  assert "telemetry_table_skipped" in message and _SERVING in message
+  assert ("bq mk --table --schema config/bq_schema/synthetic_data_quality/"
+          "serving_telemetry.schema.json") in message
 
 
-def test_the_table_is_found_beside_a_colon_named_validation_runs(monkeypatch):
-  reads = _live(monkeypatch, frozenset(ADAPTER_FIT_COLUMNS))
-
-  assert rp.telemetry_tables(
-      "proj:quality.validation_runs").adapter_fits == _FITS
-  assert reads == [_FITS]
-
-
-def test_a_table_that_is_not_there_is_left_alone_and_says_how_to_make_it(
+def test_tables_that_are_not_there_are_left_alone_and_say_how_to_make_them(
     monkeypatch, caplog):
-  _live(monkeypatch, LookupError("Not found: Table proj:quality.adapter_fits"))
+  _live(monkeypatch, {})
 
   with caplog.at_level(logging.WARNING):
     telemetry = rp.telemetry_tables(_RUNS)
 
   assert telemetry == Telemetry()
-  (record,) = caplog.records
-  message = record.getMessage()
-  assert "telemetry_table_skipped" in message and "unreadable" in message
+  fits, serving = (record.getMessage() for record in caplog.records)
+  assert "telemetry_table_skipped" in fits and "unreadable" in fits
   assert ("bq mk --table --schema config/bq_schema/synthetic_data_quality/"
-          "adapter_fits.schema.json") in message
-  assert "proj:quality.adapter_fits" in message
+          "adapter_fits.schema.json") in fits
+  assert "proj:quality.adapter_fits" in fits
+  assert "proj:quality.serving_telemetry" in serving
 
 
 def test_a_narrower_table_is_left_alone_and_names_what_it_lacks(
     monkeypatch, caplog):
-  _live(monkeypatch, frozenset(ADAPTER_FIT_COLUMNS) - {"progress", "extras"})
+  _live(
+      monkeypatch, {
+          _FITS: _BOTH[_FITS] - {"progress", "extras"},
+          _SERVING: _BOTH[_SERVING] - {"histograms"},
+      })
 
   with caplog.at_level(logging.WARNING):
     telemetry = rp.telemetry_tables(_RUNS)
 
   assert telemetry == Telemetry()
-  message = caplog.records[0].getMessage()
-  assert "missing=progress,extras" in message
-  assert "bq update --schema" in message
+  fits, serving = (record.getMessage() for record in caplog.records)
+  assert "missing=progress,extras" in fits
+  assert "bq update --schema" in fits
+  assert "missing=histograms" in serving
 
 
 def test_a_launch_with_no_validation_runs_table_asks_nothing(monkeypatch):
-  reads = _live(monkeypatch, frozenset(ADAPTER_FIT_COLUMNS))
+  reads = _live(monkeypatch, _BOTH)
 
   assert rp.telemetry_tables("") == Telemetry()
   assert rp.telemetry_tables(None) == Telemetry()
@@ -106,7 +143,7 @@ def test_a_launch_with_no_validation_runs_table_asks_nothing(monkeypatch):
 
 
 def test_only_a_launch_that_fits_adapters_asks_about_the_tables(monkeypatch):
-  reads = _live(monkeypatch, frozenset(ADAPTER_FIT_COLUMNS))
+  reads = _live(monkeypatch, _BOTH)
   args = argparse.Namespace(validation_runs_table=_RUNS)
   plain = SimpleNamespace(adapter_fit=None)
   fitted = SimpleNamespace(adapter_fit=object())
@@ -114,6 +151,6 @@ def test_only_a_launch_that_fits_adapters_asks_about_the_tables(monkeypatch):
   # b1_rag, b2_library: no question, and the graph they had.
   assert rp._telemetry_for([plain], args) is None
   assert not reads
-  assert rp._telemetry_for([plain, fitted],
-                           args) == Telemetry(adapter_fits=_FITS)
-  assert reads == [_FITS]
+  assert rp._telemetry_for([plain, fitted], args) == Telemetry(
+      adapter_fits=_FITS, serving_telemetry=_SERVING)
+  assert reads == [_FITS, _SERVING]

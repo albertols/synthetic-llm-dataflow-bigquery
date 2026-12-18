@@ -1014,13 +1014,18 @@ def _run4(monkeypatch, columns):
 
 
 _FITS_FQN = "p.synthetic_data_quality.adapter_fits"
+_SERVING_FQN = "p.synthetic_data_quality.serving_telemetry"
 
 
-def _run4e(monkeypatch, tables):
+def _run4e(monkeypatch, tables, table: str = "adapter_fits"):
+  """Step 4e's row for ``table``: one row per telemetry table."""
   _patch_bq(monkeypatch, _FakeBQ(tables=tables))
   ctx = _mod.Ctx(args=_mod.parse_args(_BASE_ARGV))
   _mod.step4_bq_tables(ctx)
-  return {r.step: r for r in ctx.results}["4e"]
+  rows = [r for r in ctx.results if r.step == "4e"]
+  assert [r.name for r in rows
+         ] == ["BQ table · adapter_fits", "BQ table · serving_telemetry"]
+  return next(r for r in rows if r.name.endswith(table))
 
 
 def _fits_columns():
@@ -1060,6 +1065,26 @@ def test_4e_a_narrower_adapter_fits_is_an_action(monkeypatch):
   assert row.status == _mod.ACTION
   assert "extras" in row.resource and "telemetry_error" in row.resource
   assert "bq update --schema" in row.action
+
+
+def test_4e_reports_each_telemetry_table_on_its_own(monkeypatch):
+  from sdfb_core.telemetry import SERVING_TELEMETRY_COLUMNS
+
+  tables = {
+      _SERVING_FQN:
+          SimpleNamespace(schema=[
+              SimpleNamespace(name=c) for c in SERVING_TELEMETRY_COLUMNS[:-1]
+          ])
+  }
+
+  # A project that has one of the two, a column short.
+  fits = _run4e(monkeypatch, tables)
+  serving = _run4e(monkeypatch, tables, "serving_telemetry")
+
+  assert fits.status == _mod.SKIP
+  assert serving.status == _mod.ACTION
+  assert "telemetry_error" in serving.resource
+  assert "serving_telemetry.schema.json" in serving.action
 
 
 def test_4d_flags_a_validation_runs_without_the_record_columns(monkeypatch):

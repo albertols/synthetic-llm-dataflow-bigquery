@@ -473,6 +473,111 @@ export const fkFanoutStatsRowSchema = z.object({
 });
 export type FkFanoutStatsRow = z.infer<typeof fkFanoutStatsRowSchema>;
 
+/** `synthetic_data_quality.serving_telemetry` — config/bq_schema/synthetic_data_quality/serving_telemetry.schema.json */
+export const servingTelemetryRowSchema = z.object({
+  /** Pipeline run id of the table; joins to validation_runs.run_id. */
+  run_id: z.string(),
+  /** Row write time (UTC); DAY partition key. */
+  created_at: z.iso.datetime({ offset: true }),
+  /** ADR 0056 — the launch's base run id, shared by every table of the launch (validation_runs.launch_run_id). */
+  launch_run_id: z.string().nullable(),
+  /** ADR 0056 — the Dataflow job id, read by a worker from the GCE metadata server; NULL on any other runner. */
+  job_id: z.string().nullable(),
+  /** ADR 0056 — the Dataflow job name the launcher resolved; NULL on any other runner. */
+  job_name: z.string().nullable(),
+  /** ADR 0056 — the worker's generator version, <base>-<branch>-<sha7>[-dirty] (sdfb_core.version). */
+  generator_version: z.string().nullable(),
+  /** ADR 0056 — validation_runs.config_digest of the launch: same digest, same generator config. */
+  config_digest: z.string().nullable(),
+  /** ADR 0056 — the engine whose generation asked the model server (b5_nemo_safe_synthesizer today). */
+  engine: z.string().nullable(),
+  /** Destination table whose rows the requests of this row were for. */
+  landing_table: z.string().nullable(),
+  /** ADR 0056 — the base model as the launch names it: what the server was started with. */
+  model_uri: z.string().nullable(),
+  /** ADR 0056 — host name of the worker the row comes from. */
+  worker: z.string().nullable(),
+  /** ADR 0056 — process id of the SDK process the row comes from: a worker runs one per vCPU unless serving.sdk_containers is single. */
+  process: z.int().nullable(),
+  /** ADR 0056 — <DoFn instance>.<bundle> of the generation bundle that ended with this row, as on the batch_start and batch_done milestones. */
+  attempt: z.string().nullable(),
+  /** ADR 0056 — when the first request counted in this row was sent (UTC); NULL for a row that holds samples only. */
+  window_start: z.iso.datetime({ offset: true }).nullable(),
+  /** ADR 0056 — when the last request counted in this row was answered (UTC). */
+  window_end: z.iso.datetime({ offset: true }).nullable(),
+  /** ADR 0056 — adapter_fits.adapter_key of the adapter the requests were sent to; NULL for an engine that serves none. */
+  adapter_key: z.string().nullable(),
+  /** ADR 0056 — the name the requests named as their model: the adapter's on the server's command line. */
+  adapter_name: z.string().nullable(),
+  /** ADR 0056 — requests this table's model client sent, counted by the client. A gain since the process's previous row: sum it over rows. */
+  requests: z.int().nullable(),
+  /** ADR 0056 — requests the server did not answer. A gain since the process's previous row: sum it over rows. */
+  request_failures: z.int().nullable(),
+  /** ADR 0056 — seconds from sending a request to its answer, added over the requests: the client's clock, so the server's queue is in it. A gain since the process's previous row: sum it over rows. */
+  request_seconds_sum: z.number().nullable(),
+  /** ADR 0056 — the longest request of the row, in seconds. A peak: take the maximum over rows. */
+  request_seconds_max: z.number().nullable(),
+  /** ADR 0056 — prompt tokens the answers' own usage reports. A gain since the process's previous row: sum it over rows. */
+  prompt_tokens: z.int().nullable(),
+  /** ADR 0056 — tokens the model wrote, from the answers' own usage: the numerator of this table's tokens per second. A gain since the process's previous row: sum it over rows. */
+  completion_tokens: z.int().nullable(),
+  /** ADR 0056 — answers that carried no usage: their tokens are in neither column above. A gain since the process's previous row: sum it over rows. */
+  usage_missing: z.int().nullable(),
+  /** ADR 0056 — rows the engine was asked to draw from the model. A gain since the process's previous row: sum it over rows. */
+  rows_requested: z.int().nullable(),
+  /** ADR 0056 — completions the engine asked the model for. A gain since the process's previous row: sum it over rows. */
+  sequences: z.int().nullable(),
+  /** ADR 0056 — records the completions held, valid or not. A gain since the process's previous row: sum it over rows. */
+  rows_drawn: z.int().nullable(),
+  /** ADR 0056 — records that passed every check and the record model. A gain since the process's previous row: sum it over rows. */
+  rows_valid: z.int().nullable(),
+  /** ADR 0056 — records and stretches of text refused, whatever the reason. A gain since the process's previous row: sum it over rows. */
+  rows_rejected: z.int().nullable(),
+  /** ADR 0056 — completions that ended at their token budget (finish_reason length). A gain since the process's previous row: sum it over rows. */
+  rows_cut: z.int().nullable(),
+  /** ADR 0056 — rows asked for that no valid record filled. A gain since the process's previous row: sum it over rows. */
+  rows_short: z.int().nullable(),
+  /** ADR 0056 — JSON object, reason -> count, of the refusals in this row (the 50 most frequent reasons). Add the counts over rows. */
+  rejection_reasons: z.string().nullable(),
+  /** ADR 0056 — nemo.record_guide of the launch: schema (every record held to its JSON Schema) or none. */
+  guide: z.string().nullable(),
+  /** ADR 0056 — whether this row holds readings of the model server and the GPU: true for the one process per worker that samples them. */
+  sampler: z.boolean().nullable(),
+  /** ADR 0056 — readings taken in this row's window. A gain since the process's previous row: sum it over rows. */
+  samples: z.int().nullable(),
+  /** ADR 0056 — readings that failed or timed out; a probe that fails three times in a row is switched off. A gain since the process's previous row: sum it over rows. */
+  sample_errors: z.int().nullable(),
+  /** ADR 0056 — prompt tokens the server counted for every request of the worker, whatever the table (vllm:prompt_tokens). A gain since the process's previous row: sum it over rows. Read by the one process per worker that samples its model server (sampler = true); NULL in every other row. */
+  server_prompt_tokens: z.int().nullable(),
+  /** ADR 0056 — tokens the server generated for every request of the worker (vllm:generation_tokens). A gain since the process's previous row: sum it over rows. Read by the one process per worker that samples its model server (sampler = true); NULL in every other row. */
+  server_generation_tokens: z.int().nullable(),
+  /** ADR 0056 — requests the server preempted for lack of KV cache (vllm:num_preemptions). A gain since the process's previous row: sum it over rows. Read by the one process per worker that samples its model server (sampler = true); NULL in every other row. */
+  server_preemptions: z.int().nullable(),
+  /** ADR 0056 — JSON object of the server's latency histograms as gained in this row's window: ttft, inter_token, per_output_token, e2e, queue, prefill, decode -> {sum, count, buckets: {upper bound in seconds: cumulative count}}. Add sum, count and each bucket over rows, then read a quantile from the buckets. Per worker, not per table: vLLM labels its series by the served base model. Read by the one process per worker that samples its model server (sampler = true); NULL in every other row. */
+  histograms: z.string().nullable(),
+  /** ADR 0056 — the highest share of the KV cache in use among the readings, 0 to 1 (vllm:kv_cache_usage_perc). A peak: take the maximum over rows. Read by the one process per worker that samples its model server (sampler = true); NULL in every other row. */
+  kv_cache_peak: z.number().nullable(),
+  /** ADR 0056 — the most requests the server was decoding at once among the readings. A peak. Read by the one process per worker that samples its model server (sampler = true); NULL in every other row. */
+  requests_running_peak: z.number().nullable(),
+  /** ADR 0056 — the most requests waiting in the server's queue among the readings. A peak. Read by the one process per worker that samples its model server (sampler = true); NULL in every other row. */
+  requests_waiting_peak: z.number().nullable(),
+  /** ADR 0056 — the highest GPU utilisation among the readings, in percent (nvidia-smi). A peak; NULL on a machine without nvidia-smi. Read by the one process per worker that samples its model server (sampler = true); NULL in every other row. */
+  gpu_utilisation_peak: z.number().nullable(),
+  /** ADR 0056 — the most GPU memory in use among the readings, in MiB (nvidia-smi). A peak. Read by the one process per worker that samples its model server (sampler = true); NULL in every other row. */
+  gpu_memory_used_peak_mib: z.number().nullable(),
+  /** ADR 0056 — the GPU's memory, in MiB (nvidia-smi). Read by the one process per worker that samples its model server (sampler = true); NULL in every other row. */
+  gpu_memory_total_mib: z.number().nullable(),
+  /** ADR 0056 — JSON object {columns, points}: one point per reading kept (at most 300 a row), each the columns' values in order: t (epoch seconds), the server's cumulative generation_tokens and prompt_tokens, kv_cache, running, waiting, gpu_utilisation, gpu_memory_used_mib. Read by the one process per worker that samples its model server (sampler = true); NULL in every other row. */
+  timeline: z.string().nullable(),
+  /** ADR 0056 — JSON object of what the model client knows of its server: the vLLM version installed beside it, dtype, the context it was started with, its extra flags, how many adapters it lists, and the seconds it took to be ready when this process started it. */
+  server: z.string().nullable(),
+  /** ADR 0056 — JSON object of what only this engine reports about its requests. */
+  extras: z.string().nullable(),
+  /** ADR 0056 — what could not be read for this row; NULL when all of it was. */
+  telemetry_error: z.string().nullable(),
+});
+export type ServingTelemetryRow = z.infer<typeof servingTelemetryRowSchema>;
+
 /** `synthetic_data_quality.validation_runs` — config/bq_schema/synthetic_data_quality/validation_runs.schema.json */
 export const validationRunsRowSchema = z.object({
   /** Pipeline run id; joins to dlq.run_id. */
@@ -1775,6 +1880,262 @@ export const bqTables = {
       }
     ]
   },
+  "serving_telemetry": {
+    "dataset": "synthetic_data_quality",
+    "source": "config/bq_schema/synthetic_data_quality/serving_telemetry.schema.json",
+    "fields": [
+      {
+        "name": "run_id",
+        "type": "STRING",
+        "mode": "REQUIRED"
+      },
+      {
+        "name": "created_at",
+        "type": "TIMESTAMP",
+        "mode": "REQUIRED"
+      },
+      {
+        "name": "launch_run_id",
+        "type": "STRING",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "job_id",
+        "type": "STRING",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "job_name",
+        "type": "STRING",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "generator_version",
+        "type": "STRING",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "config_digest",
+        "type": "STRING",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "engine",
+        "type": "STRING",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "landing_table",
+        "type": "STRING",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "model_uri",
+        "type": "STRING",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "worker",
+        "type": "STRING",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "process",
+        "type": "INT64",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "attempt",
+        "type": "STRING",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "window_start",
+        "type": "TIMESTAMP",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "window_end",
+        "type": "TIMESTAMP",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "adapter_key",
+        "type": "STRING",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "adapter_name",
+        "type": "STRING",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "requests",
+        "type": "INT64",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "request_failures",
+        "type": "INT64",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "request_seconds_sum",
+        "type": "FLOAT64",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "request_seconds_max",
+        "type": "FLOAT64",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "prompt_tokens",
+        "type": "INT64",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "completion_tokens",
+        "type": "INT64",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "usage_missing",
+        "type": "INT64",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "rows_requested",
+        "type": "INT64",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "sequences",
+        "type": "INT64",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "rows_drawn",
+        "type": "INT64",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "rows_valid",
+        "type": "INT64",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "rows_rejected",
+        "type": "INT64",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "rows_cut",
+        "type": "INT64",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "rows_short",
+        "type": "INT64",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "rejection_reasons",
+        "type": "STRING",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "guide",
+        "type": "STRING",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "sampler",
+        "type": "BOOL",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "samples",
+        "type": "INT64",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "sample_errors",
+        "type": "INT64",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "server_prompt_tokens",
+        "type": "INT64",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "server_generation_tokens",
+        "type": "INT64",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "server_preemptions",
+        "type": "INT64",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "histograms",
+        "type": "STRING",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "kv_cache_peak",
+        "type": "FLOAT64",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "requests_running_peak",
+        "type": "FLOAT64",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "requests_waiting_peak",
+        "type": "FLOAT64",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "gpu_utilisation_peak",
+        "type": "FLOAT64",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "gpu_memory_used_peak_mib",
+        "type": "FLOAT64",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "gpu_memory_total_mib",
+        "type": "FLOAT64",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "timeline",
+        "type": "STRING",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "server",
+        "type": "STRING",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "extras",
+        "type": "STRING",
+        "mode": "NULLABLE"
+      },
+      {
+        "name": "telemetry_error",
+        "type": "STRING",
+        "mode": "NULLABLE"
+      }
+    ]
+  },
   "validation_runs": {
     "dataset": "synthetic_data_quality",
     "source": "config/bq_schema/synthetic_data_quality/validation_runs.schema.json",
@@ -2176,6 +2537,7 @@ export const rowSchemas = {
   adapter_fits: adapterFitsRowSchema,
   dlq: dlqRowSchema,
   fk_fanout_stats: fkFanoutStatsRowSchema,
+  serving_telemetry: servingTelemetryRowSchema,
   validation_runs: validationRunsRowSchema,
   freetext_pools: freetextPoolsRowSchema,
   rag_chunks: ragChunksRowSchema,
