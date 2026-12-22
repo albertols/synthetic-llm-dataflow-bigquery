@@ -9,6 +9,20 @@ Measured numbers behind these releases live in [`docs/releases/`](docs/releases/
 ## [Unreleased]
 
 ### 🚀 Added
+
+### 🔧 Changed
+
+### ⚡ Performance
+
+### 🐛 Fixed
+
+### 🗑️ Removed
+
+### 📗 Docs
+
+## [v0.14.0] — 2026-12-22
+
+### 🚀 Added
 - **One compatibility registry decides what a launch serves with** ([ADR 0055](docs/adr/0055-serving-compatibility-registry.md)). [`sdfb_core/compatibility/registry.yaml`](packages/sdfb-core/src/sdfb_core/compatibility/registry.yaml) holds what is known about each GPU profile (machine, accelerator, driver, memory, dtype), each model family (whether float16 is safe for it, whether NeMo fine-tunes it) and each staged checkpoint (context, weight size, KV-cache cost), read from the checkpoints' own files. It replaces six separate copies of that knowledge.
   - **The model stays; the dtype, the context and the GPU give way.** A launch that asks for a combination its model cannot run is moved to the nearest that works and says so (`serving_adjusted`, a WARNING per value, kept in the generation record's `derived.compatibility`): Gemma asked for on a T4 launches on an L4; `vllm_dtype: float16` for Gemma runs in bfloat16; bfloat16 on a T4 runs in float16. A value that works is kept, whatever the default is, and a model the registry does not hold is served as asked.
   - **The Composer DAG moves the GPU too**, since the worker machine is its to choose: `route` logs `COMPATIBILITY | gpu t4 -> l4 | …` and launches the machine the model runs on. It reads a generated mirror of the registry in `composer/sdfb_batches.py` ([`scripts/composer/sync_compatibility.py --fix`](scripts/composer/sync_compatibility.py) writes it; a test fails when it is stale).
@@ -50,8 +64,6 @@ Measured numbers behind these releases live in [`docs/releases/`](docs/releases/
 - **A flag column no longer lands its one value in every row** (`b2_library`, `b5_nemo_safe_synthesizer`). A STRING column that is one value in some rows and empty in the others was profiled as a constant and its empties were dropped: a column empty in 99.9 % of the source came out never empty. The profile now keeps both states as a category (`fidelity.profile_column`). For b5 that column becomes the model's, so a table that has one gets a new adapter key and is fitted again on its next launch.
 - **b5 draws again a value the landing type cannot hold** instead of sending the row to the DLQ as a blocker (`landing_type:<column>`; a STRING source column landing as a DATE had accepted `1996-04-00`). Engines read the landing table's types from `GenerationContext.landing_types`.
 - **A model server is never asked for more context than its checkpoint has** (ADR 0055). `serving.vllm_max_model_len` defaults to 8,192 tokens and vLLM refuses a `--max-model-len` above the checkpoint's own, so a model with a shorter context (TinyLlama: 2,048) could not be served at the default. A five-table `b5_nemo_safe_synthesizer` launch on Dataflow fitted five adapters for five hours and failed at its first server start for it. The client now caps the flag at the smallest limit the checkpoint's `config.json` and tokenizer name, on the pinned-memory path and the measured one, in production and on the local server (`vllm_max_model_len_capped`), and a card that holds a short checkpoint's whole context is no longer "unfittable" for being under the 4,096-token floor.
-
-### 🗑️ Removed
 
 ### 📗 Docs
 - [`docs/RUN_PLAYBOOK.md`](docs/RUN_PLAYBOOK.md) §0c: the two edits to the untracked build workflow that produce the NeMo worker image, a b5 launch's config and the milestones of its log; [`docs/LOCAL_STACK.md`](docs/LOCAL_STACK.md) §5: the engine on a Mac; [`docs/MODEL_LAYOUT.md`](docs/MODEL_LAYOUT.md): a base model's path names its family; [`docs/DEPLOYMENT_PREREQUISITES.md`](docs/DEPLOYMENT_PREREQUISITES.md): the adapter prefix and the second image.
