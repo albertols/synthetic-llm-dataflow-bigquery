@@ -119,6 +119,41 @@ block too — a root sized by `--num_rows` and no warnings — because the
 block is where an operator reads what a launch will generate, and the
 simplest shape must not be the one that stays silent.
 
+## Revision (2026-12-17) — one count is a gate, and a driven child is held to its draw
+
+**Evidence:** two relational launches of `b5_nemo_safe_synthesizer` on Dataflow in an operator's project, read from de-identified run reports. On 2026-12-16 one table's engine produced no valid row, so its child had no parent key; both landed nothing, both read `PASSED`, and the job ended DONE. On 2026-12-17 every table landed the rows its keys were drawn for, and one of them still read as 24 % landed.
+
+This ADR's projection gated nothing, and `row_projection_shortfall` (2026-11-13) was "a WARNING, never a gate". What those two launches change:
+
+```mermaid
+flowchart TD
+  classDef beam  fill:#eb6834,color:#fff,stroke:#b44f26
+  classDef store fill:#2a78d6,color:#fff,stroke:#1d5599
+  classDef data  fill:#6b7280,color:#fff,stroke:#4b5563
+  classDef cpu   fill:#1baf7a,color:#fff,stroke:#127a55
+
+  K["🧺 parent keys<br/>landed"]:::beam --> P["⚪ planned rows<br/>sum of each key's draw"]:::data
+  R["⚪ a root's<br/>num_rows"]:::data --> Q
+  P --> Q{"🛡️ valid rows<br/>against planned"}:::cpu
+  Q -->|"none of some"| F["⚪ FAILED_NO_ROWS<br/>no_rows"]:::data
+  Q -->|"none of none"| OK["⚪ PASSED<br/>nothing to land"]:::data
+  Q -->|"under nine in ten"| W["⚪ PASSED<br/>shortfall warning"]:::data
+  F --> C["⚪ its driven child<br/>parent_empty"]:::data
+  F --> T["🔀 empty landing<br/>emptied"]:::beam --> L[("🗄️ landing table<br/>this launch's rows")]:::store
+```
+
+**R1 — a table that lands none of the rows it was to land fails** (`status = FAILED_NO_ROWS`, `sdfb_core.validation.summary`). The BLOCKER gate is blockers over rows: with no valid row and no DLQ row it reads 0/0, and with every row lost to a rule that is not a blocker (`schema.batch`, the 2026-10-26 finding in `docs/ROADMAP.md`) it reads 0. Neither says the table is empty. The status does not depend on the tier: `dev`'s ratio of 1.0 never trips, and an empty table is not a dev-quality table. `status_reason` starts `no_rows:` and names what the table was to land. The pipeline's gate fails the job for it as it does for `FAILED_BLOCKER` (`_BlockerGateDoFn` raises `TableLandedNoRows`, after the shared `validation_runs` write, so every table's row is on record first); a whole-model batch records the verdict instead ([ADR 0045](0045-whole-model-launches.md) D6), and the generation DAG's `fail_if_a_table_failed` fails a run for any status it does not know, this one included, whatever the client.
+
+**R2 — a driven child is held to the rows its keys were drawn for, not to the mean.** D2 sizes a driven child as parent keys times the mean fan-out, and that is still the launch's projection and still what `num_rows_requested` records. What the child is to *land* is the sum of its landed parent keys' own draws, which [ADR 0036](0036-parent-driven-fanout-generation.md) D7 reads before the first request (`fk_fanout_planned rows=`). On an edge with a long tail the two differ by construction: one table's edge had a mean of 35.6 children a key and a median of none, the mean carried by a few source keys, and 1,000 keys drew 8,396 rows where the mean projected 35,649. Every one of them landed and the shortfall warning said 0.2355. The plan now reaches the child's `validation_runs` stage as a side input: `row_projection_shortfall` compares valid rows with `planned` (and carries `requested` beside it), R1 applies to `planned`, and `fk_fanout_planned` says so itself when the draw is under nine tenths of the projection (`drawn_share`, with the reason). A child whose keys all drew no child had nothing to land and passes with nothing.
+
+**R3 — a child fails with the parent that gave it no key** (`status_reason` starting `parent_empty:`). Its own plan is zero rows of zero keys, which R2 alone would pass; its driving parent's row, a second side input, says the parent failed with no valid row. A parent that passed with none had none to land, and its child passes too.
+
+**R4 — a landing table that received no row holds no row.** `write_disposition: overwrite` replaces a table's rows through the load job of `WriteToBigQuery`, and a table that is sent no row has no load job: the rows of an earlier launch stayed (2,010,546 and 3,142,607 of them), and an evaluation scored them as this launch's. Where the landing write replaces the table, the pipeline counts the rows it sent and, for none, empties the table itself (`TruncateEmptyLandingDoFn`: [`TRUNCATE TABLE`](https://cloud.google.com/bigquery/docs/reference/standard-sql/dml-syntax#truncate_table_statement), which removes the rows and leaves the table's schema, description and labels; `landing_truncated`). A table that does not exist or holds nothing is left alone. It is a statement and not a load, so an account that may load a table is not thereby allowed to truncate it (`roles/bigquery.dataEditor` on the landing dataset is; which single permission a custom role needs was not confirmed here); a refusal is said at ERROR with BigQuery's own words (`landing_truncate_failed`) and never raised, because the table's row and its gate are worth more than this step. An append launch adds nothing and removes nothing, as before.
+
+The evaluator reads the same rows: a table whose launch validated no row (`FAILED_NO_ROWS`, or `valid_count` 0 under any status, for rows a generator older than this revision wrote) is left out of the evaluation with a note, as a table that failed preflight is.
+
+What this does not do. A table that lands *few* of its rows still reads `PASSED` with the warning as its only sign: where "few" becomes a failure is a threshold nobody has evidence for yet. `num_rows_requested` stays the launch's projection, because it is what an operator was told before the graph was built; the draw is in the milestones and in `status_reason`.
+
 ## Consequences
 
 - An operator reads one block instead of reconstructing arithmetic from
@@ -132,7 +167,8 @@ simplest shape must not be the one that stays silent.
   ADR simply carries no `parents` — the projection then claims no matched
   share rather than guessing one.
 - Nothing gates on the projection. `--num_rows` is still the only knob;
-  the block tells the operator what it bought.
+  the block tells the operator what it bought. *(Revised 2026-12-17: a
+  table that lands none of the rows it was to land fails; above.)*
 
 ## Alternatives rejected
 

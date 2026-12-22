@@ -244,6 +244,197 @@ has).
 
 ---
 
+### 0c. Workflow 1 for the NeMo worker image (untracked workflows)
+
+`b5_nemo_safe_synthesizer` ([ADR 0054](adr/0054-b5-nemo-safe-synthesizer.md))
+trains on the workers, in an environment the main image does not hold. A
+deployment that wants the engine builds a second image on top of the first
+and tells the first where it is. Nothing changes for a deployment that does
+not: the two edits are additions, and without them a b5 launch says its
+workers have no NeMo environment.
+
+```mermaid
+flowchart LR
+  classDef store fill:#2a78d6,color:#fff,stroke:#1d5599
+  classDef cpu   fill:#1baf7a,color:#fff,stroke:#127a55
+  classDef gpu   fill:#7a3fd1,color:#fff,stroke:#5a2f9d
+
+  D1["⚙️ docker/Dockerfile"]:::cpu --> I1[("📄 $IMG:$VER<br/>launcher + workers")]:::store
+  I1 -- "BASE_IMAGE" --> D2["⚙️ docker/nemo/Dockerfile"]:::cpu
+  D2 --> I2[("📄 $IMG-nemo:$VER<br/>b5 workers only")]:::store
+  I1 -. "bakes its coordinate" .-> I2
+  I1 --> L["⚙️ Flex launcher"]:::cpu
+  L -- "engine = b5" --> W["🧠 workers pull<br/>$IMG-nemo:$VER"]:::gpu
+  L -- "any other engine" --> W2["🧠 workers pull<br/>$IMG:$VER"]:::gpu
+```
+
+| Workflow | Step | Edit |
+|---|---|---|
+| `1_build_python_beam.yaml` | the `docker build` | add `--build-arg SDFB_NEMO_SDK_CONTAINER_IMAGE_ARG=${IMG}-nemo:${RELEASE_VERSION} \` beside the `SDFB_SDK_CONTAINER_IMAGE_ARG` line |
+| `1_build_python_beam.yaml` | after the push of `$IMG:$RELEASE_VERSION` | add the step "Build and push the NeMo worker image" (below) |
+
+```yaml
+      - name: "Build and push the NeMo worker image"
+        run: |
+          docker build -f docker/nemo/Dockerfile \
+            --build-arg BASE_IMAGE=${IMG}:${RELEASE_VERSION} \
+            -t ${IMG}-nemo:${RELEASE_VERSION} .
+          docker push ${IMG}-nemo:${RELEASE_VERSION}
+```
+
+The suffix is on the image **name**. The step installs
+`packages/sdfb-nemo` from its own `uv.lock` with `uv sync --frozen`, so the
+package index the main build reaches must also serve that lock's wheels
+(torch and its CUDA runtime are the large ones). The build ends by importing
+the training stack and checking the methods `sdfb_nemo.backend` overrides: a
+NeMo release the code was not written against fails the build, not a job.
+
+Workflows 2 and 3 do not change: the template is the main image's, and the
+DAG's `engine` parameter already lists the name.
+
+Before the first launch:
+
+| What | Where | Note |
+|---|---|---|
+| a base model NeMo has a family for | `gs://<bucket>/synthetic/models/<family>/<model>/<version>/` | the path must contain `smollm3`, `qwen`, `mistral`, `tinyllama`, `llama32`, `smollm2`, `nemotron` or `granite` (and the bucket's name none of them: the first found in the whole URI wins); it is the launch's `serving.model_uri`. `scripts/weights/nemo_bases.py` holds nine candidates pinned by revision and sha256 and fetches them from Hugging Face, a mirror (`HF_ENDPOINT`) or ModelScope, checking every weight file against its pin |
+| an adapter prefix | `nemo.adapters_uri` in the launch's config file | optional: empty keeps adapters under the job's temp location, where a bucket lifecycle may delete them and the next launch trains again; adapters are trained on source rows, so the prefix is as private as the source |
+| a batch of hundreds of rows | `generation.batch_size` (256 or more) | one batch is one sampling loop |
+| one served context for the model's life | `serving.vllm_max_model_len` (default 8,192) | the server starts with the smaller of this and the base model's own context, and the fit trains inside the same number ([ADR 0055](adr/0055-serving-compatibility-registry.md)). It is part of every adapter's key: leave it alone between launches, or each table is fitted again |
+
+The base models staged so far, and the longest context each takes
+([`compatibility/registry.yaml`](../packages/sdfb-core/src/sdfb_core/compatibility/registry.yaml),
+read from each checkpoint's own files):
+
+| Base model | Path under `synthetic/models/` | Own context | Runs on |
+|---|---|---:|---|
+| TinyLlama 1.1B chat | `tinyllama/1.1b-chat/v1` | 2,048 | t4, l4, a100 |
+| SmolLM2 1.7B instruct | `smollm2/1.7b-instruct/v1` | 8,192 | t4, l4, a100 |
+| Qwen 2.5 1.5B instruct | `qwen2.5/1.5b-instruct/v1` | 32,768 | t4, l4, a100 |
+| Qwen 2.5 7B instruct | `qwen2.5/7b-instruct/v1` | 32,768 | l4, a100 |
+| Mistral 7B instruct v0.3 | `mistral/7b-instruct-v0.3/v1` | 32,768 | l4, a100 |
+| SmolLM3 3B | `smollm3/3b/v1` | 65,536 | t4, l4, a100 |
+| Granite 3.3 2B instruct | `granite/3.3-2b-instruct/v1` | 131,072 | t4, l4, a100 |
+| Llama 3.2 3B instruct | `llama32/3b-instruct/v1` | 131,072 | t4, l4, a100 |
+| Qwen3 4B instruct 2507 | `qwen3/4b-instruct-2507/v1` | 262,144 | t4, l4, a100 |
+
+"Runs on" is serving: the weights and a minimal context fit the card. Whether
+a base can be *fine-tuned* on a card is not known for any of them but
+TinyLlama on an L4, where one launch has done it, for tables of 28 to 37
+columns. TinyLlama's 2,048 tokens hold no free-text pool request, which asks
+for 2,048 tokens beside its prompt: keep `nemo.text_columns: model` (the
+default, which asks for none) with it.
+
+**Launching it.** The DAG's `engine` parameter is `b5_nemo_safe_synthesizer`,
+and the launch's config file ([§2b](#2b-launch-with-a-config-file)) carries
+what the engine needs beside it:
+
+```yaml
+generation:
+  batch_size: 256            # one batch is one sampling loop
+serving:
+  model_uri: gs://<bucket>/synthetic/models/smollm3/3b/v1/   # the base NeMo fine-tunes; the server serves it too
+  gpu: l4                    # or a100 where the region has it; t4 needs a shorter context (below)
+nemo:
+  adapters_uri: gs://<private bucket>/synthetic/adapters     # optional; keeps adapters across jobs
+```
+
+What a job's log shows, in order:
+
+| Milestone | Where | Reads |
+|---|---|---|
+| `serving_resolved` / `serving_adjusted` | launcher, the second a WARNING | the model the compatibility registry found, and the GPU, dtype and context the launch runs with; one `serving_adjusted` per value it asked for and does not run with, with the reason |
+| `nemo_fit_planned` | launcher | per table: the adapter's key, how many columns the model writes, where the adapter goes |
+| `nemo_worker_image_unset` | launcher, WARNING | the image bakes no NeMo coordinate: workers run the main image and a fit fails there |
+| `nemo_fit_start` … `nemo_fit_plan` | worker, the table's `FitAdapter` step | the fit's process is up; then its rows, columns, tokens a record, records an example, device and precision |
+| `nemo_fit_begin` … `nemo_fit_progress` … `nemo_fit_done` | worker, the table's `FitAdapter` step | steps, loss, peak memory, what stopped the fit (`records`, or `seconds` at `nemo.fit_seconds_cap`) |
+| `nemo_fit_failed` | worker, ERROR | a fit that did not end by itself: `silent=True` (nothing printed for ten minutes) or `timed_out=True` (past its bound), and `where=` the frames it stood in. It is tried once more |
+| `nemo_fit_shrunk` | worker | the GPU ran out of memory: the fit started again with half as many records an example |
+| `nemo_fit_published` / `nemo_fit_cached` | worker | trained and stored, or found: a repeat launch on the same sample and settings shows `cached` for every table and trains nothing |
+| `nemo_fit_context_capped` | worker, WARNING | the base model's own context is shorter than `serving.vllm_max_model_len`: the fit trains inside the model's |
+| `nemo_guide_server` | launcher | a guided launch (`nemo.record_guide: schema`, the default) starts its model server with `--structured-outputs-config {"backend":"guidance","disable_any_whitespace":true}`: compact records, numbers of any length. `source=serving.vllm_server_args` when the launch named its own |
+| `vllm_worker_stack` / `vllm_version_unverified` | worker, the second a WARNING | the vLLM, torch and transformers this image runs, the releases of xgrammar and llguidance (the two libraries that write a guided completion), `structured_outputs=` as the server is started, the CUDA version and the card; the warning when vLLM is a release the serving rules were not checked on |
+| `vllm_adapters` | worker | the server starts with every fitted adapter of the job |
+| `vllm_max_model_len_capped` | worker, WARNING | the server is started with the base model's own context, shorter than the one asked for |
+| `nemo_context_short` | worker, ERROR | an adapter was fitted inside a longer context than the server starts with (a card too full to hold it): that table's completions will be refused |
+| `vllm_server_exited` | worker, ERROR | a server that exited before it was ready, with the line of its own output that names why. Read this first: the server's own lines reach Cloud Logging at DEBUG |
+| `nemo_ready` / `nemo_adapter_missing` | worker, per engine | the engine found its adapter, or did not: that table's batches then fail to the DLQ (`engine_failure`) and the others land |
+| `nemo_fit_cut` | worker, the table's `FitAdapter` step, WARNING, once a table and job | the time cap ended this adapter's fit, now or in the launch that stored it: `fit_steps` of `planned_steps`, and `fit_records_in_cap`, the `nemo.fit_records` that would have ended inside the cap |
+| `nemo_sampled` | worker, per batch | sequences asked, records drawn, valid, refused by reason, rows short; when records did not parse, `json_errors` (the JSON reader's messages) and `broke_at` (the column being written when it stopped). Two reasons to know: `no_record`, a completion with nothing in it, and `whitespace_run`, a completion that wrote spaces and line breaks until its tokens ran out (the server was not started for compact records: read `nemo_guide_server` and `vllm_server_args_dropped`) |
+| `nemo_adapter_poor` | worker, per engine, ERROR, once | fewer than one record in four accepted of 200 drawn: `valid_share`, `draws_per_row`, what stopped the fit. `sampling=stopped` when none was accepted: that process asks the adapter for no more rows, and the table fails as `FAILED_NO_ROWS` if every process stops |
+| `nemo_refused_sample` | worker, only with `prompt_debug` | up to three refused stretches per kind of reason, table and worker process: their shape under `redacted` (letters as `a`, digits as `9`), their text under `full` (WARNING: the model's text can be the source's). `error=` is the JSON reader's message, or what is wrong with a value that parsed (`month out of range`, `no offset`): never the value |
+| `table_landed_no_rows` | worker, end of run, ERROR | a table that was to land rows landed none: its `validation_runs` row reads `FAILED_NO_ROWS` and the job fails for it, after every table's row is written ([ADR 0039](adr/0039-row-projection-before-the-graph.md), *Revision*). `reason=` starts `no_rows:` (its engine produced none) or `parent_empty:` (its parent did) |
+| `landing_truncated` / `landing_truncate_failed` | worker, WARNING / ERROR | a table that landed no row under `write_disposition: overwrite` was emptied of an earlier launch's rows (`TRUNCATE TABLE`), or could not be: `error=` is BigQuery's own, and `roles/bigquery.dataEditor` on the landing dataset allows the statement |
+
+Sizing. Four launches have been timed, all on L4 workers with TinyLlama and
+the same five-table model ([ADR 0054](adr/0054-b5-nemo-safe-synthesizer.md),
+Acceptance); read them as four points, not as a rate:
+
+| | fits | generation | what set the time |
+|---|---|---|---|
+| 2026-12-14, one worker | 5 h 00 min, four of five cut by the cap | did not start (ADR 0055) | fits, serial on one worker |
+| 2026-12-15, one to four workers | none: five adapters found | 8 h 02 min for 31,359 rows | two parent keys of one table, one request each ([ADR 0036](adr/0036-parent-driven-fanout-generation.md) D7), at 0.4 valid rows a second an L4 |
+| 2026-12-16, one worker, then four | 2 h 02 min: two tables fitted again (a new adapter key), both cut by the cap; three found | 33 min for 10,690 rows; two tables landed none | the two fits, serial on the one worker the job had while it fitted (69 % of 2 h 56 min) |
+| 2026-12-17, one to four workers, `record_guide: schema` | none: five adapters found | 21 min for 20,595 rows, every table whole | the launcher, the wait for the first L4 and the server's start (19 of 43 min) |
+
+
+- **The fit is serial per worker and every table waits on all of them**: a
+  relational launch of N tables pays up to N × `nemo.fit_seconds_cap` before
+  its first row, once. The cap bounds it; a fit stopped by the cap is a
+  shorter training, not a failure. One launch has been timed: five tables of
+  28 to 37 columns on one L4 with TinyLlama spent 5 h 00 min in their fits,
+  four of the five stopped by the 3,600 s cap. `nemo.fit_records` set to the
+  size of the reference sample is one pass over it instead of NeMo's 25,000
+  records; set `nemo.adapters_uri` before a long launch, so that one that
+  fails after its fits trains nothing the next time.
+- **Memory.** A training step's memory grows with the example's length, which
+  is `records_per_example` records plus the schema prompt, inside
+  `serving.vllm_max_model_len`. The fit halves the records by itself when the
+  GPU runs out; on a T4 start lower, with `vllm_max_model_len: '4096'`.
+- **Precision.** bfloat16 on an L4 or an A100 (NeMo's own settings); on a T4
+  the fit runs float16 with the adapter kept in float32.
+- **The guide is on by default** (`nemo.record_guide: schema`, since
+  2026-12-17): the server holds each completion to one record of the table's
+  schema, at one request a record, and a guided launch starts its server for
+  compact records (`nemo_guide_server`;
+  [ADR 0054](adr/0054-b5-nemo-safe-synthesizer.md) D13, D15). On the same
+  five adapters the share of records accepted went from 0.00 to 0.93 by
+  table unguided to 0.78 to 0.997 guided. `off` is for an adapter fitted
+  long enough to write its table by itself: read `nemo_sampled` there, and
+  when most refusals are `domain:<column>`, `invalid_json` or
+  `unknown_column` and batches come out `short`, the adapter has not learnt
+  the table. Neither setting is part of an adapter's key: changing it fits
+  nothing.
+- **A launch that ends in whitespace.** `whitespace_run` among the reasons
+  of `nemo_sampled`, `cut` close to `truncated`, one column in `broke_at`:
+  the server is letting guided records hold whitespace. Check that
+  `nemo_guide_server` was logged, that no `vllm_server_args_dropped` names
+  `structured-outputs-config`, and what `vllm_worker_stack` gives for
+  `structured_outputs`, `xgrammar` and `llguidance`.
+  `serving.vllm_server_args` can name another backend
+  (`structured-outputs-config={"backend":"xgrammar","disable_any_whitespace":true}`,
+  no space in the value); before vLLM 0.34 that one writes a space after
+  every comma and colon, which no adapter was taught.
+- **Reading a slow launch.** In this order: `nemo_fit_cut` in the fit
+  stage's log (was the adapter's fit ended by the cap, and what
+  `nemo.fit_records` fits it);
+  `nemo_adapter_poor` (is under a quarter of what it writes accepted);
+  `json_errors` and `broke_at` on `nemo_sampled` (what breaks, in which
+  column); `fk_fanout_planned` on a relational launch (how many rows the
+  keys were drawn for and how hot the hottest key is). Only then launch with
+  `free_text.prompt_debug: redacted` for a few `nemo_refused_sample` lines.
+  On the launch of 2026-12-15 the one table whose fit ended by itself wrote
+  93 % valid records at about 4.4 rows a second an L4, and the four whose
+  fits were cut 5 to 21 % at about 0.4: one launch, so a lead and not a
+  rule.
+- **A flag column has a new adapter.** A column that is one value or an
+  empty string is the model's since 2026-12-16 (it was left to b2_library,
+  which landed the value in every row). A table that has one gets a new
+  adapter key and is fitted again on its next launch; the other tables'
+  adapters are found as before.
+- **The first launch of a new image** should be one table with `num_rows` in
+  the hundreds: it proves the image's vLLM loads NeMo's adapter before a
+  whole model is paid for.
+
 ## 1. GPU verdict — Gemma cannot run on T4
 
 **Gemma (2/3/3n/4, including AWQ/GPTQ-quantized variants) does not run on
@@ -2555,8 +2746,9 @@ Relational:
 | `preflight_pk_sample_stop_deferred table= pk= distinct= sample_rows= duplicate_ratio= note=` (launcher, **WARNING**) | fix H2: the 10,000-row sample showed ≥50% duplicate PK tuples, and P5's stop DEFERRED because a full-source measurement is in scope for this table. The verdict is P4's, on the DECLARED PK's own measurement (fix J, `source_pk_measured` above) — it either adjusts the model (the `model_adjusted` row above) or, with `--on_model_conflict=stop`, refuses. Seeing this line with NO `model_adjusted` line after it means the full source repeats the key less often than the run's gate allows, and the sample was the weaker signal |
 | `model_adjustment_descendant_rows table= parent= parent_rows= parent_distinct_keys= mean_fanout= derived_rows= unadjusted_rows= note=` (launcher, **WARNING**) | fix H3: this table is driven by a parent whose own `pk:` was ADJUSTED away, so the parent lands REPEATED keys and this table fans out from its DISTINCT ones. `derived_rows` is `parent_distinct_keys × mean_fanout`; `unadjusted_rows` is what sizing it off the parent's rows would have requested — and could not have produced (the 2026-09-12 shape: 220,215 requested against ~109,556 producible). Expect `num_rows_requested` in `validation_runs` to match `derived_rows`, not `unadjusted_rows` |
 | `model_adjustment_descendant_rows … key_set=inherited ref_cols= key_owner= owner_cols= owner_rows= note=` (launcher, **WARNING**) | 2026-11-13 (ADR 0038 amendment): the driving edge's `ref_cols` are NOT the parent's declared PK — the parent INHERITED them from `key_owner` (`fk_edge_widened`), so it can hand out at most that table's landed distinct values of them, capped at its own rows. `parent_distinct_keys` is that bound, not the parent's PK count. The corp shape: TABLE_D driven by TABLE_B's inherited triple was asked 713,173,103 rows off TABLE_B's 20,005,378 distinct PKs, where the triple's owner TABLE_A landed 10M (max ≈356.5M). Without `key_set=` the line is the fix-H3 one above |
-| `row_projection_shortfall table= requested= valid_count= dlq_count= ratio= tolerance= status= note=` (worker, end of run, **WARNING**) | the table landed fewer than `tolerance` (0.9, `pipeline.ROW_SHORTFALL_TOLERANCE`) × its `num_rows_requested` valid rows. A warning, never a gate: `status=` is whatever the BLOCKER gate said, PASSED included. Read the launch's `row_projection` block and `model_adjustment_descendant_rows` for how the request was sized, and `dlq_by_rule` for the rows that diverted. On the 2026-11 corp launch b1 landed 12.6% of TABLE_D's request under PASSED with no line naming it |
-| `batch_start batch_id= keys= attempt= keys_digest=` / `batch_done batch_id= keys= rows= seconds= attempt= keys_digest=` (worker) | a key batch: parent keys in, children out (ADR 0036) — replaces `n=`/`rows=` for a driven child's batches. `attempt=` is `<DoFn instance>.<bundle>` (minted in `setup()`), `keys_digest=` the batch's key SET. Dataflow RE-EXECUTES a fused stage after a lease loss (control-plane 503s, a lost worker), so the raw sums of `keys=`/`rows=` overstate the work while the landed counts stay exact: the same `keys_digest` (or `batch_id`) under two `attempt=` values is one batch run twice, possibly under a new `batch_id` (a re-run Reshuffle regroups and `batch_id` hashes `keys[0]` only), and a start with no done for its `attempt=` is an abandoned attempt. Never sum these lines by hand: the probe's `batch_ledger` (`e2e_gcp_probe.py`) reports per table `batches`, `reexecuted_batches`, `unfinished_attempts`, and `keys_once`/`rows_once` next to the raw sums; check `truncated` first (the probe pages a bounded window). Logs from before these fields dedupe on `batch_id` (`dedupe_by=batch_id`) |
+| `row_projection_shortfall table= requested= planned= valid_count= dlq_count= ratio= tolerance= status= note=` (worker, end of run, **WARNING**) | the table landed fewer than `tolerance` (0.9, `pipeline.ROW_SHORTFALL_TOLERANCE`) × the valid rows it was to land. `planned=` is that number: for a driven child the rows its landed parent keys were DRAWN for (`fk_fanout_planned rows=`), for any other table its `num_rows_requested`; `requested=` stays the launch's projection (keys × the mean fan-out), so a child on an edge with a long tail shows `planned` far under `requested` and is not short for it (ADR 0039, *Revision*, 2026-12-17). A table that lands NONE of its planned rows is `FAILED_NO_ROWS` (`table_landed_no_rows`, ERROR); short of that this is a warning and `status=` is whatever the BLOCKER gate said. Read `dlq_by_rule` for the rows that diverted and the table's generation milestones for the rows its engine did not produce. On the 2026-11 corp launch b1 landed 12.6% of TABLE_D's request under PASSED with no line naming it |
+| `fk_fanout_planned table= child= keys= zero_keys= rows= projected_rows= max_key_rows= max_key_share= split_keys= rows_per_request= [drawn_share= note=]` (worker, once per driven child; **WARNING** when a key was cut) | ADR 0036 D7: what the child's keys were DRAWN for. `rows=` is the sum of every key's fan-out draw, `projected_rows=` the launcher's `keys x mean`; on a fan-out with a long tail they differ by tens of percent and `rows=` is the one the requests add up to. `max_key_rows=` / `max_key_share=` name the hottest key, `split_keys=` how many keys had more children than `rows_per_request=` (`generation.batch_size`) and were cut into requests of that size. A launch that is slow on one table: read this line first `drawn_share=` and its note appear when `rows` is under nine tenths of `projected_rows`: the mean is carried by a few source keys a draw rarely holds. `rows=` is what the child's `validation_runs` row is held to (ADR 0039, *Revision*) |
+| `batch_start batch_id= keys= expected_rows= attempt= keys_digest=` / `batch_done batch_id= keys= rows= seconds= attempt= keys_digest=` (worker) | a key batch: parent keys in, children out (ADR 0036) — replaces `n=`/`rows=` for a driven child's batches. `expected_rows=` is what the batch's keys were drawn for (about one `generation.batch_size`, ADR 0036 D7); a hot key is several batches with the same key, each for a slice of its children, and their `keys_digest` differ because it includes where each slice starts. `attempt=` is `<DoFn instance>.<bundle>` (minted in `setup()`), `keys_digest=` the batch's key SET. Dataflow RE-EXECUTES a fused stage after a lease loss (control-plane 503s, a lost worker), so the raw sums of `keys=`/`rows=` overstate the work while the landed counts stay exact: the same `keys_digest` (or `batch_id`) under two `attempt=` values is one batch run twice, possibly under a new `batch_id` (a re-run Reshuffle regroups and `batch_id` hashes `keys[0]` only), and a start with no done for its `attempt=` is an abandoned attempt. Never sum these lines by hand: the probe's `batch_ledger` (`e2e_gcp_probe.py`) reports per table `batches`, `reexecuted_batches`, `unfinished_attempts`, and `keys_once`/`rows_once` next to the raw sums; check `truncated` first (the probe pages a bounded window). Logs from before these fields dedupe on `batch_id` (`dedupe_by=batch_id`) |
 
 Whole-model launches ([ADR 0045](adr/0045-whole-model-launches.md), §9d):
 
@@ -2574,7 +2766,7 @@ Whole-model launches ([ADR 0045](adr/0045-whole-model-launches.md), §9d):
 | `relational_closure_no_enforced_edges note= tables=` (launcher, **WARNING**) | a job of several tables in which no enforced FK edge resolved. Expected for a whole-model batch of unrelated tables; otherwise read the `relationship_model` card (`..>` edges, `[DISABLED]` tables) |
 | `table_skipped reason= table=` (launcher, **ERROR**, one per skipped table) | a whole-model batch skipped this table before generation: its own preflight stop (`[preflight …]`), a value-free `<ExceptionType> during driver-side preflight (traceback in the launcher log)` for any other error, or `component member <X> failed preflight: …` when another table of its component failed. Its `validation_runs` row reads `FAILED_PREFLIGHT` with the same reason; the batch runs on (ADR 0045 D6) |
 | `model_batch_partial skipped= skipped_tables= tables=` (launcher, **WARNING**, once per batch that skipped tables) | the batch launches `tables` minus `skipped` tables; `skipped_tables` names them. `launch_config` still lists them: it was logged before any table was prepared |
-| `blocker_gate_recorded blocker_count= gate= observed= run_id= table=` (worker, **ERROR**) | a whole-model batch's table tripped the BLOCKER gate: its row reads `FAILED_BLOCKER` with the gate's sentence in `status_reason`, and the job runs on to DONE instead of failing. The Composer run fails from the row (`fail_if_a_table_failed`) |
+| `blocker_gate_recorded blocker_count= gate= observed= run_id= status= table=` (worker, **ERROR**) | a whole-model batch's table tripped the BLOCKER gate, or landed none of its rows (`status=FAILED_NO_ROWS`): its row reads that status with the reason in `status_reason`, and the job runs on to DONE instead of failing. The Composer run fails from the row (`fail_if_a_table_failed`) |
 | `status_reason_unsupported note= reason= table=` (launcher, **WARNING**) | the `validation_runs` table has no `status_reason` column (`reason=missing_column`) or its schema could not be read (`reason=schema_unreadable`): the rows are written without a reason, which stays in the launcher log. §2d step 1's `bq update` adds the column. Silent when no `validation_runs_table` is named |
 
 ---

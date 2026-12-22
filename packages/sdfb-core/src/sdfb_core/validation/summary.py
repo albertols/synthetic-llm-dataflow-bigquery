@@ -24,7 +24,7 @@ instead (ADR 0045, revised 2026-10-31)
 REF: .claude/skills/validation-mode-a.md
 
 Design: docs/DESIGN.md §4 Relational generation
-(ADR 0038, 0045).
+(ADR 0038, 0039, 0045).
 """
 
 from __future__ import annotations
@@ -68,6 +68,11 @@ BLOCKER_RULE_IDS = frozenset({
 STATUS_PASSED = "PASSED"
 STATUS_FAILED_BLOCKER = "FAILED_BLOCKER"
 STATUS_FAILED_PREFLIGHT = "FAILED_PREFLIGHT"
+# The table was to land rows and landed none (ADR 0039, 2026-12-17). The
+# BLOCKER ratio cannot say it: with no valid row and no DLQ row it is 0/0.
+STATUS_FAILED_NO_ROWS = "FAILED_NO_ROWS"
+# The statuses the pipeline's gate fails a job for.
+GATE_FAILED_STATUSES = frozenset({STATUS_FAILED_BLOCKER, STATUS_FAILED_NO_ROWS})
 # Column budget for `status_reason`: a preflight stop can be a long
 # multi-line explanation; the row keeps its first STATUS_REASON_MAX chars.
 STATUS_REASON_MAX = 1000
@@ -76,6 +81,11 @@ STATUS_REASON_MAX = 1000
 class BlockerThresholdExceeded(  # noqa: N818 — name fixed by validation-mode-a skill
     RuntimeError):
   """Raised to FAIL the Dataflow job when the BLOCKER gate trips."""
+
+
+class TableLandedNoRows(RuntimeError):  # noqa: N818 — named for what happened
+  """Raised to FAIL the Dataflow job when a table that was to land rows
+    landed none."""
 
 
 class RunSummary(BaseModel):
@@ -110,8 +120,9 @@ class RunSummary(BaseModel):
   landing_repeat_share: float | None = None
   repeat_share_delta: float | None = None
   repeat_share_within_tolerance: bool | None = None
-  # Why `status` is not PASSED: the BLOCKER gate's sentence, or the
-  # preflight stop that skipped the table. None on PASSED rows.
+  # Why `status` is not PASSED: the BLOCKER gate's sentence, the preflight
+  # stop that skipped the table, or `no_rows:` / `parent_empty:` and what
+  # the table was to land. None on PASSED rows.
   status_reason: str | None = None
 
   def to_bq_row(self, *, with_status_reason: bool = True) -> dict:
@@ -174,8 +185,18 @@ def build_run_summary(
     source_repeat_share: float | None = None,
     repeat_share_tolerance: float = DEFAULT_CONFIG.guardrails
     .repeat_share_tolerance,
+    rows_planned: int | None = None,
+    empty_parent: str = "",
 ) -> RunSummary:
   """Fold counts + thresholds into a :class:`RunSummary` with a status.
+
+    ``rows_planned`` is what the table was to land: the rows its parent
+    keys were drawn for when it is a driven child (`fk_fanout_planned`),
+    and ``num_rows_requested`` when not given. A table that was to land
+    rows and landed none is `FAILED_NO_ROWS`, whatever the BLOCKER tier,
+    and so is one with no row whose driving parent failed with none
+    (``empty_parent``, the parent's landing table). A driven child whose
+    keys all drew no child had nothing to land, and passes with nothing.
 
     ``excluded_blocker_rules`` (ADR 0038) drops rule_ids from the gate's
     NUMERATOR only — they stay in ``dlq_by_rule`` and ``dlq_count``, so
@@ -234,7 +255,30 @@ def build_run_summary(
   if status == STATUS_FAILED_BLOCKER:
     return summary.model_copy(
         update={"status_reason": blocker_gate_reason(summary)})
+  planned = num_rows_requested if rows_planned is None else rows_planned
+  reason = _no_rows_reason(summary, planned, empty_parent)
+  if reason:
+    return summary.model_copy(update={
+        "status": STATUS_FAILED_NO_ROWS,
+        "status_reason": reason
+    })
   return summary
+
+
+def _no_rows_reason(summary: RunSummary, planned: int,
+                    empty_parent: str) -> str:
+  """Why a summary with no valid row is a failed table, or "" when it is
+    not one: it has rows, or it had none to land."""
+  if summary.valid_count > 0:
+    return ""
+  if empty_parent:
+    return (f"parent_empty: {empty_parent} landed no row, so this table "
+            "had no parent key to generate from")
+  if planned <= 0:
+    return ""
+  return (f"no_rows: none of the {planned} rows this table was to land is "
+          f"valid ({summary.dlq_count} went to the DLQ); read the table's "
+          "generation milestones for why its engine produced none")
 
 
 def preflight_failed_summary(
@@ -292,6 +336,9 @@ def blocker_gate_reason(summary: RunSummary) -> str:
 
 
 def evaluate_blocker_gate(summary: RunSummary) -> None:
-  """Raise :class:`BlockerThresholdExceeded` if the summary failed the gate."""
+  """Raise :class:`BlockerThresholdExceeded` if the summary failed the gate,
+    and :class:`TableLandedNoRows` if its table landed none of its rows."""
   if summary.status == STATUS_FAILED_BLOCKER:
     raise BlockerThresholdExceeded(blocker_gate_reason(summary))
+  if summary.status == STATUS_FAILED_NO_ROWS:
+    raise TableLandedNoRows(summary.status_reason or "no_rows")

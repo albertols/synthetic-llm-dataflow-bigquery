@@ -95,12 +95,23 @@ make an accidental Hub call fail fast. Layout: [`docs/MODEL_LAYOUT.md`](../../do
 
 ## dtype and VRAM
 
+- What a model can be served with is the compatibility registry's
+  (`sdfb_core/compatibility/registry.yaml`, ADR 0055): a rule about a GPU, a
+  dtype or a context is written there, never in the client. The launcher and
+  the Composer DAG replace a GPU or dtype the model cannot run with before a
+  worker starts (`serving_adjusted`); the checks below are the last line.
 - Qwen ships bf16 checkpoints; a T4 (compute capability 7.5) needs
   `vllm_dtype=float16`. The client refuses float16 for Gemma-family checkpoints
   (fp16 Gemma emits empty output) and refuses bf16 on a GPU below 8.0.
-- `gpu-memory-utilization` is derived from **free** VRAM at spawn, and
+- `max-model-len` is first capped at the checkpoint's own context (vLLM refuses
+  a longer one: `vllm_max_model_len_capped`), on every path. Then
+  `gpu-memory-utilization` is derived from **free** VRAM at spawn, and
   `max-model-len` is clamped to what the KV cache can hold. An unfittable length
   raises a transient error so the engine's retry ladder waits (ADR 0033).
+- A server that exits is logged with its own reason at ERROR
+  (`vllm_server_exited`): its output passes through `tee` into a file
+  (`_start_server`), never through a pipe read by a thread, because the server
+  may outlive the process that started it.
 
 ## Testing
 

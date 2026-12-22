@@ -38,6 +38,8 @@ gs://{bucket}/synthetic/models/
 │       └── model.safetensors    # AWQ-quantized; may be sharded depending on packer
 ├── qwen2.5/7b-it/v1/            # Optional cross-family check (Apache-2.0)
 │   └── … (same layout)
+├── smollm3/3b/v1/               # Base model of b5_nemo_safe_synthesizer (ADR 0054)
+│   └── … (same layout, plus chat_template.jinja)
 └── embedders/
     └── bge-small-en-v1.5/v1/    # For B.1 RAG
         ├── config.json
@@ -51,6 +53,7 @@ Rules:
 - The addressable unit is the **`{family}/{model}/{version}/` triple**. The pipeline flag is `--model_uri=gs://{bucket}/synthetic/models/gemma4/e4b-it/v1/`.
 - Version directories are **immutable**. New version = new directory. Never overwrite `v1/` — bump to `v2/`.
 - Worker `setup()` runs **one** `gsutil -m cp -r {model_uri}/ /local-ssd/model/` per worker lifetime; vLLM loads from the local-SSD path.
+- **A base model that `b5_nemo_safe_synthesizer` fine-tunes names its family in its path** ([ADR 0054](adr/0054-b5-nemo-safe-synthesizer.md)): NeMo Safe Synthesizer picks the prompt template and the special tokens by finding `smollm3`, `qwen`, `mistral`, `tinyllama`, `llama32`, `smollm2`, `nemotron` or `granite` in `serving.model_uri`, and a launch whose path holds none is stopped before a worker starts. The same directory is fine-tuned by the fit stage and served by vLLM; the adapters it produces are not weights of this layout, they live under `nemo.adapters_uri`.
 
 ## Local layout on the M4
 
@@ -104,6 +107,8 @@ The non-HuggingFace source for Gemma is **Kaggle** (Google-hosted, license-clean
    ```
 
 For Qwen (not on Kaggle), download from ModelScope: `modelscope download --model Qwen/Qwen3-4B-Instruct-2507 --local_dir models/qwen3/4b-instruct-2507/v1` (same for `Qwen/Qwen2.5-7B-Instruct` → `models/qwen2.5/7b-instruct/v1`). The local path MUST mirror the registry `gcs_uri` suffix — `scripts/deployment_prerequisites.py` step 3 checks `models/{family}/{model}/{version}` derived from that URI.
+
+**A model staged for the first time gets an entry in the compatibility registry** ([`compatibility/registry.yaml`](../packages/sdfb-core/src/sdfb_core/compatibility/registry.yaml), [ADR 0055](adr/0055-serving-compatibility-registry.md)): its path, its context (the smaller of `max_position_embeddings` in `config.json` and `model_max_length` in `tokenizer_config.json`), the size of its weight files and its KV-cache cost per token. A launch reads from it which GPU profile, dtype and context the model can be served with. Without an entry the model is served on what its own files say and no GPU is chosen for it. After an edit, `uv run python scripts/composer/sync_compatibility.py --fix` rewrites the Composer DAG's copy.
 
 ## File-level checklist
 

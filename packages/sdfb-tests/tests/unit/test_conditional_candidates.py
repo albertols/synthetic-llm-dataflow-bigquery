@@ -22,7 +22,7 @@ candidates per shared value with a seeded Top-M, and CoGroupByKeys them
 onto the driving keys before batching.
 
 Design: docs/DESIGN.md §4 Relational generation
-(ADR 0037).
+(ADR 0036, 0037).
 """
 
 # Test module: pytest fixtures and white-box access are intentional.
@@ -43,6 +43,17 @@ from sdfb_beam.pipeline import (
 
 # `(T, R) -> right`: T is shared with the driving edge `(T, L) -> left`,
 # so `rest` is R alone and the edge id is the child-column list.
+# A driven child's recipe whose every key has two children: what the
+# request stream reads each key's rows from (ADR 0036 D7).
+_TWO_CHILDREN = {
+    "driving_cols": ["T", "L"],
+    "histogram": {
+        "2": 1
+    },
+    "cells": None,
+    "exact_cells": False,
+}
+
 _EDGE = FkEdgeSpec(
     child_cols=("T", "R"),
     ref_cols=("T", "R"),
@@ -167,7 +178,7 @@ def test_requests_carry_each_key_its_own_candidates(tmp_path):
         left,
         driving,
         "child/",
-        2.0,
+        _TWO_CHILDREN,
         conditional=((1, _EDGE, right),),
         run_id="run-a",
     )
@@ -338,7 +349,7 @@ def test_a_multi_column_overlap_joins_by_position_not_by_declaration_order(
         left,
         driving,
         "ordered/",
-        2.0,
+        _TWO_CHILDREN,
         conditional=((1, conditional, right),),
         run_id="run-a",
     )

@@ -127,6 +127,7 @@ exclude:
   - packages/sdfb-tests/tests/unit/scripts/test_local_*.py
   - packages/sdfb-tests/tests/integration/test_local_stack.py
   - packages/sdfb-tests/tests/unit/scripts/test_make_release_*.py
+  - packages/sdfb-tests/tests/unit/scripts/test_nemo_bases.py
   - packages/sdfb-tests/tests/unit/scripts/test_redact*.py
   - packages/sdfb-tests/tests/unit/scripts/test_redaction.py
   - packages/sdfb-tests/tests/unit/scripts/test_run_model.py

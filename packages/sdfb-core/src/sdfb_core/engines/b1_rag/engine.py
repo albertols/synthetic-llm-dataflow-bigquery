@@ -99,7 +99,7 @@ from sdfb_core.engines.candidate_keys import (
     apply_candidate_keys,
     bind_candidate_keys,
 )
-from sdfb_core.engines.fanout import FanoutPlan, expand_keys
+from sdfb_core.engines.fanout import FanoutPlan, expand_keys, span_starts
 from sdfb_core.engines.fk_keys import bind_fk_key_pools
 from sdfb_core.engines.generation_plan import (
     build_constraints_detail as _build_constraints_detail,)
@@ -890,6 +890,7 @@ class B1RagEngine(GenerationEngine):
       keys: Sequence[tuple],
       cfg: GenerationConfig,
       matches: Mapping[str, Sequence[Sequence[Sequence]]] | None = None,
+      spans: Sequence[Sequence[int]] | None = None,
   ) -> Iterator[GeneratedRecord]:
     if not self._ready or self._record_model is None or self._samplers is None:
       raise RuntimeError("B1RagEngine.generate_for_keys called before setup()")
@@ -916,7 +917,7 @@ class B1RagEngine(GenerationEngine):
         matches,
         table=self._ctx.landing_table or self._ctx.log_table_prefix,
     )
-    child_index: dict[tuple, int] = {}
+    child_index: dict[tuple, int] = span_starts(keys, spans)
     for chunk_index, chunk in enumerate(
         expand_keys(
             plan,
@@ -924,6 +925,7 @@ class B1RagEngine(GenerationEngine):
             run_id,
             chunk_rows,
             draws=draws if plan.conditional else None,
+            spans=spans,
         )):
       # Chunks must not replay each other's "rest" columns: cfg.seed
       # held constant would re-seed _sample_columns/_sample_free_text

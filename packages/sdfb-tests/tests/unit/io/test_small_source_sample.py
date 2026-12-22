@@ -200,16 +200,16 @@ def test_a_launch_on_a_37_row_source_lands_rows(reads, monkeypatch, capsys,
   assert spec.freetext_pools_store is None and spec.rag_chunks_sink is None
   rows, run = _land(tmp_path, spec)
   # Every one of the 1000 requested rows is accounted for, none lost to a
-  # crash, and the gate is not tripped. How many LAND is the fake model
-  # client's: it draws the key from the 37-value sample, so most batches
-  # repeat one and go to the DLQ as schema.batch (not a BLOCKER rule).
-  # This PASSED pins today's gate, which passes a run even when it lands
-  # zero rows (Ruling R11). docs/ROADMAP.md records the follow-up: a run with
-  # valid_count == 0 and num_rows_requested > 0 should read FAILED (or WARN);
-  # change this assertion with that fix.
-  assert run["status"] == "PASSED"
-  assert run["valid_count"] == len(rows)
+  # crash. How many LAND is the fake model client's: it draws the key from
+  # the 37-value sample, so every batch repeats one and goes to the DLQ as
+  # schema.batch (not a BLOCKER rule). The BLOCKER ratio is therefore 0 and
+  # the run read PASSED with no row (Ruling R11, found 2026-10-26); a table
+  # that lands none of the rows it was to land is FAILED_NO_ROWS since ADR
+  # 0039's revision of 2026-12-17.
+  assert run["valid_count"] == len(rows) == 0
   assert run["valid_count"] + run["dlq_count"] == 1000
+  assert run["status"] == "FAILED_NO_ROWS"
+  assert run["blocker_count"] == 0
 
 
 def test_a_small_source_with_a_small_launch_lands_rows(reads, tmp_path):
@@ -228,7 +228,9 @@ def test_explicit_and_all_launches_agree_on_a_small_source(reads, tmp_path):
   assert all(q.endswith(f"LIMIT {_LIMIT}") for q in reads.client.queries)
   first, run_a = _land(tmp_path / "a", explicit)
   second, run_b = _land(tmp_path / "b", whole)
-  assert run_a["status"] == run_b["status"] == "PASSED"
+  # Neither lands a row of this 37-key source (the fake client repeats a
+  # key in every batch): both say so, the same way.
+  assert run_a["status"] == run_b["status"] == "FAILED_NO_ROWS"
   assert run_a["num_rows_requested"] == run_b["num_rows_requested"] == 1000
   assert (run_a["valid_count"], run_a["dlq_count"]) == (run_b["valid_count"],
                                                         run_b["dlq_count"])
