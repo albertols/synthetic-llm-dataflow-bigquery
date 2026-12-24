@@ -84,7 +84,7 @@ Python is **Google style, 2-space indent** (yapf `--style yapf`, pylint with
 `uv run yapf -i -r --style yapf <paths>`; add a pylint pragma only for an
 intentional pattern, on the reported line, with a reason.
 
-Full machine setup: [`docs/M4_SETUP.md`](docs/M4_SETUP.md).
+Full machine setup: [`MAC_SETUP_FROM_SCRATCH.md`](MAC_SETUP_FROM_SCRATCH.md).
 
 ## Package map
 
@@ -155,7 +155,7 @@ Full milestone table: [`docs/ROADMAP.md`](docs/ROADMAP.md). Snapshot of M1:
 - ✅ §1 Bootstrap · ✅ §2 Contracts · ✅ §3 DDL extractor · ✅ §4 Fake client · ✅ §5 Engine ABC · ✅ §6 B.2 engine · ✅ §7 B.1 engine · ✅ §8 Beam DAG · ✅ §9 vLLM `ModelClient` (mock-tested) · ✅ §10 `docker/Dockerfile` + CI workflows · ✅ §12 thresholds gate + `validation_runs` writer
 - ✅ §11 E2E Dataflow run — done, including a five-table relational launch where every table succeeded (2026-09-13), which is the acceptance ADRs 0036–0038 were waiting on
 
-M1 is complete end to end, laptop and Dataflow. The work since has been relational: ADRs 0035-0038 and the five-table launch that proved them. See [`docs/M4_SETUP.md`](docs/M4_SETUP.md) for onboarding.
+M1 is complete end to end, laptop and Dataflow. The work since has been relational: ADRs 0035-0038 and the five-table launch that proved them. See [`MAC_SETUP_FROM_SCRATCH.md`](MAC_SETUP_FROM_SCRATCH.md) for onboarding.
 
 ## Anti-patterns — do not do these
 

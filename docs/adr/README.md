@@ -35,7 +35,7 @@ Aim for 500 words. Follow the [documentation skill](../../.claude/skills/visual-
 
 ## Index
 
-Read the ADR for which part a later one changed. Numbers 0049, 0052, 0053 and 0056 are not in use.
+Read the ADR for which part a later one changed. Numbers 0049, 0052, 0053 and 0056 belong to open pull requests.
 
 | ADR | Decision | Status |
 | :-- | :-- | :-- |

@@ -89,9 +89,12 @@ include:
   - docs/assets/diagrams/architecture-overview.*
   - docs/assets/diagrams/b5-fit-stage.svg
   - docs/assets/diagrams/batch-verdicts.svg
+  - docs/assets/diagrams/constraint-routes.svg
+  - docs/assets/diagrams/constraint-source.svg
   - docs/assets/diagrams/engines-overview.svg
   - docs/assets/diagrams/evaluation-job.svg
   - docs/assets/diagrams/gui-read-path.svg
+  - docs/assets/diagrams/package-map.svg
   - docs/assets/diagrams/pool-loop.svg
   - docs/assets/diagrams/relationship-shapes.svg
   - docs/assets/diagrams/validation-lines.svg

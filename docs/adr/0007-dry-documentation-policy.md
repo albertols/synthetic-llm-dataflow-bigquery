@@ -11,7 +11,7 @@ The same fact can appear in `CLAUDE.md`, `docs/`, the skills and the docstrings.
 
 Each fact has **one home**. Other places link to it.
 
-- **Documents:** the "Cross-doc map" in [`M4_SETUP.md`](../M4_SETUP.md#cross-doc-map) names the home of each concern.
+- **Documents:** the tables of the [`README.md`](../../README.md#find-your-way) and "When in doubt" in [`CLAUDE.md`](../../CLAUDE.md) name the home of each concern.
 - **Skills:** a recipe links to the production code, which stays the source of truth.
 - **Code:** one type map (`sdfb_core/codegen/types.py`), one place for each pinned version, one engine registry and one file for default values ([ADR 0043](0043-generator-config.md)).
 

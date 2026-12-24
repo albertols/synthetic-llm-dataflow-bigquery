@@ -34,7 +34,7 @@ The runs used Qwen on a T4, on a personal project with a cost cap ([ADR 0016](ad
 | Several parents, and a model that a launch corrects | v0.3.0 | [0037](adr/0037-multi-parent-children.md), [0038](adr/0038-measured-conflicts-adjust-the-model.md) | yes, the same launch |
 | The evaluator, `sdfb-evaluation` | v0.6.0 | [0041](adr/0041-evaluation-standalone-package.md) | open: criteria 5 to 14 of its [design](designs/2026-07-07-evaluation-framework-design.md) |
 | The GUI, on a laptop or on Cloud Run | v0.6.0 | [0042](adr/0042-self-hosted-platform-gui.md) | not a Dataflow job |
-| One config file, the generation record, whole-model launches | v0.7.0 | [0043](adr/0043-generator-config.md), [0044](adr/0044-generation-record.md), [0045](adr/0045-whole-model-launches.md) | open: [`RUN_PLAYBOOK.md`](RUN_PLAYBOOK.md) §2d to §2f |
+| One config file, the generation record, whole-model launches | v0.7.0 | [0043](adr/0043-generator-config.md), [0044](adr/0044-generation-record.md), [0045](adr/0045-whole-model-launches.md) | open: [`UPGRADE_ACCEPTANCE.md`](UPGRADE_ACCEPTANCE.md) |
 | Driving keys as candidate keys | v0.7.0 | [0046](adr/0046-driving-key-candidate-keys.md) | open |
 | The local stack and its loop, on a Mac | v0.8.0, v0.9.0 | [0047](adr/0047-local-macos-inference-and-emulators.md) | not for Dataflow |
 | Rows that keep the ties between columns | v0.11.0 | [0048](adr/0048-row-coherent-sampling.md) | open: it decides if the default stays |
@@ -52,7 +52,7 @@ The runs used Qwen on a T4, on a personal project with a cost cap ([ADR 0016](ad
 - **`b5_nemo_safe_synthesizer`:** compare how much its text copies with the text pools, and decide if `b2_library` should keep columns that look like identifiers.
 - **Privacy metrics for small sources.** Below 2 × `reference_rows_limit`, the source has too few rows for a holdout beside the reference sample. The metrics then read `not_evaluated`, with the reason. Deferred on 2026-10-26.
 - **Very small sources.** A launch that lands few rows, but not none, still reads `PASSED`. `row_projection_shortfall` is its only sign.
-- **Launch again only the tables that failed.** The `TABLE VERDICTS` banner names them. To run them again is a manual recipe today ([`RUN_PLAYBOOK.md`](RUN_PLAYBOOK.md) §2e).
+- **Launch again only the tables that failed.** The `TABLE VERDICTS` banner names them. To run them again is a manual recipe today ([`RUN_PLAYBOOK.md`](RUN_PLAYBOOK.md#9d-whole-model-launch--every-enabled-table-of-one-model) §9d).
 - **Mode B validation:** a GX 1.x checkpoint and a Soda Core scan for structural quality, with results in `synthetic_data_quality.*`. In CI, a failed checkpoint blocks a merge. Fidelity and privacy belong to the evaluator.
 - **A fallback for guided JSON:** `outlines` or `lm-format-enforcer`, for schemas that vLLM cannot guide.
 - **A reference snapshot:** a cached Parquet sample in Cloud Storage, as a repeatable alternative to the live `SELECT`.

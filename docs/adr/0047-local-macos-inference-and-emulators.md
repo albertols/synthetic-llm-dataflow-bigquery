@@ -17,6 +17,8 @@ Two facts made a faithful local stack possible. vLLM has an official Metal backe
 
 The local run uses the production pipeline, launcher and model client. Three things around them change:
 
+![run_local.py runs the unchanged pipeline in one process against a local vllm-metal server and two emulators](../assets/diagrams/local-stack.svg)
+
 | | Dataflow | Mac |
 |---|---|---|
 | Model server | vLLM on CUDA | vllm-metal, in its own Python |

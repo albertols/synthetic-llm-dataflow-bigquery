@@ -108,6 +108,8 @@ per key column would have orphaned at least 97 % (a computed bound):
 
 ## Find your way
 
+![Only sdfb-beam and the tests import sdfb-core; the fine-tuning runtime, the evaluator and the GUI meet them through files and BigQuery tables](docs/assets/diagrams/package-map.svg)
+
 | Path | What it holds |
 | :-- | :-- |
 | `packages/sdfb-core/` | pure-Python contracts, codegen, engines, prompt templates (no Beam/GCP/torch) |

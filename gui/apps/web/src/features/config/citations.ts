@@ -28,7 +28,7 @@ export const CITES = {
     excerpt: "observed = (blocker_count / total)",
   },
   adr0033D2: {
-    source: "docs/adr/0033-pool-ladder-integrity-at-scale.md:58",
+    source: "docs/adr/0033-pool-ladder-integrity-at-scale.md:24",
     excerpt: "**D2 — The source filter's cardinality sizes the pool target",
   },
   poolTarget: {

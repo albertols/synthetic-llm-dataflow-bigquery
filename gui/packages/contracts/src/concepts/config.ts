@@ -375,7 +375,7 @@ const statsConcepts: Concept[] = [
       adr("0022"),
       {
         label: "ADR 0033 D2 — the pool target's distinct count",
-        url: blob("docs/adr/0033-pool-ladder-integrity-at-scale.md", 58),
+        url: blob("docs/adr/0033-pool-ladder-integrity-at-scale.md", 24),
         kind: "adr",
       },
       code("_pool_target (b1 engine)", "packages/sdfb-core/src/sdfb_core/engines/b1_rag/engine.py", 1803),
