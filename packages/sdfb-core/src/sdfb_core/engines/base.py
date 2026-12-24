@@ -25,8 +25,8 @@ REF: https://beam.apache.org/releases/pydoc/current/apache_beam.ml.inference.bas
 Design: docs/DESIGN.md §2 Engines; §3 Serving; §4 Relational generation;
 §5 Fidelity; §7 Validation and the dead-letter queue; §8 Configuration;
 §11 Evaluation (sdfb-evaluation)
-(ADR 0011, 0014, 0018, 0021, 0022, 0023, 0024, 0028, 0030, 0031, 0032, 0033,
-0036, 0037, 0043, 0044, 0046, 0051, 0054).
+(ADR 0011, 0014, 0018, 0021, 0022, 0023, 0024, 0026, 0028, 0030, 0031, 0032,
+0033, 0036, 0037, 0043, 0044, 0046, 0051, 0054).
 """
 
 from __future__ import annotations

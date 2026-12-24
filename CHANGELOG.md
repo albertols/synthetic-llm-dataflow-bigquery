@@ -29,6 +29,7 @@ Measured numbers behind these releases live in [`docs/releases/`](docs/releases/
 - Statements that the code contradicts are corrected. The generation job has no gate for copied source rows: post-run probes and the evaluation measure them. `fk.orphan` rows go to the DLQ, but the blocker gate does not count them. `b1_rag` samples numbers through the whole sorted sample, and only `b2_library` through 11 deciles.
 - The [`visual-first-documentation`](.claude/skills/visual-first-documentation/SKILL.md) skill now covers draw.io, D2, icons, word limits and how to shorten a document.
 - **Every ADR, the articles, the local-stack, GUI, evaluator, NeMo and DSG pages, the skills and the agents follow the same rules.** No decision changes. A long ADR links to its full text at tag `v0.14.0`.
+- **`freetext_expansion=all` is described as it works.** On prose it repeats source texts, because a shape seen once is the text itself. The help texts said that it changes digits in pool draws. Use it for codes only. The default, `identifiers`, is not affected.
 - The GUI and the `validation-mode-a` skill no longer describe a reject output of the BigQuery load: the pipeline has none.
 
 ## [v0.14.0] — 2026-12-22

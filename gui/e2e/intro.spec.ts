@@ -123,10 +123,10 @@ test("How it works quotes DESIGN.md with figures that load and carry provenance"
   const cards = page.getByRole("list", { name: "DESIGN.md sections" }).getByRole("article");
   await expect(cards).toHaveCount(12);
   await expect(cards.first()).toContainText(
-    "one Dataflow job reads a bounded sample, touches the GPU a bounded number of times, and writes validated rows; nothing leaves the project.",
+    "one Dataflow job reads a bounded sample, calls the GPU a bounded number of times and writes validated rows. Nothing leaves the project.",
   );
   await expect(page.locator("article[data-section='11']")).toContainText(
-    "evaluation is a separate CPU job, after generation, that scores each unit of the synthetic data against the full source",
+    "a separate CPU job scores the landed tables against the full source. It never fails the generation run.",
   );
 
   await renderEverything(page);
