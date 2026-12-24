@@ -93,10 +93,12 @@ include:
   - docs/assets/diagrams/constraint-source.svg
   - docs/assets/diagrams/engines-overview.svg
   - docs/assets/diagrams/evaluation-job.svg
+  - docs/assets/diagrams/evaluation-launch.svg
   - docs/assets/diagrams/gui-read-path.svg
   - docs/assets/diagrams/package-map.svg
   - docs/assets/diagrams/pool-loop.svg
   - docs/assets/diagrams/relationship-shapes.svg
+  - docs/assets/diagrams/thelook-tables.svg
   - docs/assets/diagrams/validation-lines.svg
   - docs/assets/diagrams/vllm-start-sequence.svg
   - docs/DDL_CONTRACT_GUIDE.md

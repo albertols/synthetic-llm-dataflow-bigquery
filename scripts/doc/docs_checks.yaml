@@ -17,9 +17,35 @@
 # Documents that scripts/doc/check_docs.py --english blocks on. A document
 # joins the list in the change that rewrites it.
 plain_english:
+  - .claude/agents/b1-rag-engineer.md
+  - .claude/agents/b2-library-engineer.md
+  - .claude/agents/beam-pipeline-author.md
+  - .claude/agents/ddl-codegen-agent.md
+  - .claude/agents/e2e-interpreter.md
+  - .claude/agents/evaluation-interpreter.md
+  - .claude/agents/gcp-deploy-runner.md
+  - .claude/agents/gcp-po-auditor.md
+  - .claude/agents/gpu-image-builder.md
+  - .claude/commands/dsg-sync.md
+  - .claude/skills/beam-dofn.md
+  - .claude/skills/ddl-codegen.md
+  - .claude/skills/dsg-sync/SKILL.md
+  - .claude/skills/engine-contract.md
+  - .claude/skills/evaluation-framework/SKILL.md
+  - .claude/skills/gcp-cost-audit.md
+  - .claude/skills/gcp-e2e-run.md
+  - .claude/skills/gcp-project-ops.md
+  - .claude/skills/gpu-dockerfile.md
+  - .claude/skills/model-handler.md
+  - .claude/skills/nemo-engine.md
+  - .claude/skills/refactor-cleanup.md
+  - .claude/skills/reference-data.md
+  - .claude/skills/release-report/SKILL.md
+  - .claude/skills/validation-mode-a.md
   - .claude/skills/visual-first-documentation/SKILL.md
   - .claude/skills/visual-first-documentation/references/charts.md
   - .claude/skills/visual-first-documentation/references/diagrams.md
+  - CLAUDE.md
   - MAC_SETUP_FROM_SCRATCH.md
   - README.md
   - config/relationships/README.md
@@ -95,20 +121,29 @@ plain_english:
   - docs/articles/03-common-runtime-cpu-gpu-vllm.md
   - docs/articles/04-b1-rag-deep-dive.md
   - docs/articles/README.md
+  - dsg/PR_TEMPLATE.md
+  - dsg/pipeline/README.header.md
+  - dsg/terraform/README.md
+  - dsg/use_cases/Synthetic_Data_Generation.md
   - gui/BRANDING.md
   - gui/README.md
   - gui/docs/ARCHITECTURE.md
   - gui/docs/DATA_CONTRACTS.md
   - gui/docs/UX.md
   - gui/docs/assets/README.md
+  - packages/sdfb-evaluation/GUI.md
+  - packages/sdfb-evaluation/README.md
+  - packages/sdfb-evaluation/docs/CLI.md
+  - packages/sdfb-evaluation/docs/COMPOSER.md
+  - packages/sdfb-evaluation/docs/DATAFLOW.md
+  - packages/sdfb-evaluation/docs/RESULTS.md
+  - packages/sdfb-nemo/README.md
+  - public_cloud/deploy/gcp/README.md
   - scripts/README.md
 
 # Mermaid blocks still to be redrawn, per file. `--fix` lowers a count after
 # a block is gone; nothing raises one.
 mermaid_allowed:
-  .claude/skills/model-handler.md: 1
-  .claude/skills/nemo-engine.md: 1
-  docs/adr/0041-evaluation-standalone-package.md: 5
   docs/designs/2026-07-07-evaluation-framework-design.md: 33
   docs/designs/2026-07-07-rag-layer-design.md: 3
   docs/designs/2026-07-24-reference-sample-scaling.md: 3
@@ -137,14 +172,4 @@ mermaid_allowed:
   docs/designs/2026-12-04-open-data-for-the-loop.md: 3
   docs/designs/2026-12-08-engines-compared.md: 1
   docs/designs/2026-12-11-b5-nemo-safe-synthesizer.md: 1
-  dsg/pipeline/README.header.md: 1
-  dsg/terraform/README.md: 5
-  dsg/use_cases/Synthetic_Data_Generation.md: 1
   packages/sdfb-core/src/sdfb_core/engines/b2_library/README.md: 1
-  packages/sdfb-evaluation/GUI.md: 1
-  packages/sdfb-evaluation/README.md: 2
-  packages/sdfb-evaluation/docs/CLI.md: 1
-  packages/sdfb-evaluation/docs/COMPOSER.md: 2
-  packages/sdfb-evaluation/docs/DATAFLOW.md: 2
-  packages/sdfb-evaluation/docs/RESULTS.md: 1
-  packages/sdfb-nemo/README.md: 1

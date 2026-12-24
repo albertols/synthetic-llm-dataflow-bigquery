@@ -17,11 +17,11 @@ export const CITES = {
     source: "packages/sdfb-beam/src/sdfb_beam/dofns/validate_record.py:66",
     excerpt: "# Load-safety bound",
   },
-  article1LineThree: {
+  article1LoadRefusal: {
     source: "docs/articles/01-building-banking-synthetic-data-intro.md:103",
     excerpt: "BigQuery itself refuses at load time",
   },
-  skillLineThree: { source: ".claude/skills/validation-mode-a.md:37", excerpt: "## Line 3 — BigQueryIO `FailedRows`" },
+  skillLoadNoDlq: { source: ".claude/skills/validation-mode-a.md:44", excerpt: "## The load itself has no DLQ" },
   designUniqueness: { source: "docs/DESIGN.md:307", excerpt: "4. **Uniqueness.**" },
   gateRatio: {
     source: "packages/sdfb-core/src/sdfb_core/validation/summary.py:227",

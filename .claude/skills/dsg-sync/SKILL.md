@@ -6,11 +6,10 @@ description: Use when replicating a tag or branch of this repository into Google
 # DSG sync — golden source → Dataflow Solution Guides
 
 This repository is the **golden source** ([ADR 0040](../../../docs/adr/0040-dsg-donation-golden-source-sync.md)).
-The DSG copy under `pipelines/`, `terraform/` and `use_cases/` is generated
-by `scripts/dsg/sync.py` from one ref, and is **never edited by hand**. If a
-DSG reviewer asks for a change, make it here, release, and re-sync **onto the
-PR under review** (`--onto-branch`, step 4), so their threads and any commits
-they pushed survive.
+`scripts/dsg/sync.py` generates the DSG copy under `pipelines/`, `terraform/` and
+`use_cases/` from one ref. **Never edit that copy by hand.** If a DSG reviewer asks
+for a change, make it here, release, and re-sync **onto the PR under review**
+(`--onto-branch`, step 4). Their threads and pushed commits then survive.
 
 ```
 ref ─ git archive ─▶ precheck ─▶ manifest select + dsg/ overlays + requirements from uv.lock
@@ -61,9 +60,8 @@ version: `albertols:sync/synthetic-llm-dataflow-bigquery-v0.5.1`.
 3. **Review the diff** in the DSG checkout (`git -C … status`, `git -C … diff --stat`). Look for:
    - files outside the owned paths and index files → a manifest bug, stop;
    - anything under `docs/` you would not publish → tighten `include`;
-   - a figure you did not expect, or an old one: the pages follow the
-     [`visual-first-documentation`](../visual-first-documentation/SKILL.md) skill. Fix them in the source;
-   - `requirements.txt` changes you cannot trace to `uv.lock` → stop.
+   - `requirements.txt` changes you cannot trace to `uv.lock` → stop;
+   - a figure you did not expect, or an old one → fix the page in the source (see "Figures and pages").
 4. **Commit, push and open or update the PR.** The dry run left the DSG
    checkout dirty, and the sync refuses a dirty checkout, so discard it first:
    ```bash
@@ -84,31 +82,50 @@ version: `albertols:sync/synthetic-llm-dataflow-bigquery-v0.5.1`.
    | :-- | :-- |
    | No open PR for this branch | Opens one from `<you>:<branch>` |
    | Re-sync of the same REF | Force-pushes the branch, updates the PR title and body |
-   | **A sync PR is under review** (comments, or commits a reviewer pushed to its branch) | Add `--onto-branch <that PR's head branch>`: the sync starts from the fork branch's tip, lands REF as **one commit on top**, pushes **without force**, and edits that PR's title and body. The PR keeps its number and threads; the branch keeps its old version in its name. Never combine with a rebuild: a force-push erases the reviewer's commits and detaches every thread |
+   | **A sync PR is under review** (comments, or commits a reviewer pushed to its branch) | Add `--onto-branch <that PR's head branch>`. The sync starts from the fork branch's tip, lands REF as **one commit on top** and pushes **without force**. It edits that PR's title and body. The PR keeps its number and threads, and the branch keeps its old version in its name. **Never combine this with a rebuild:** a force-push erases the reviewer's commits and detaches every thread |
    | Older sync PRs still open (earlier versions, or the unversioned `sync/synthetic-llm-dataflow-bigquery`) | Comments "Superseded by <new PR>", closes them and deletes their fork branches |
 
    Only PRs from your fork whose head matches the prefix are closed, never
    anyone else's. Check the output for `closed … (superseded)` lines.
 
    With `--onto-branch`, discard a dry run with
-   `git -C … reset --hard origin/<branch> && git -C … clean -fd` (not
-   `switch -f main`), and read the diff against the PR's current tip: it is
-   exactly what the reviewer will see as "changes since last review".
+   `git -C … reset --hard origin/<branch> && git -C … clean -fd`, not with
+   `switch -f main`. Read the diff against the PR's current tip: the reviewer
+   sees exactly that as "changes since last review".
 5. **Watch DSG CI**: `gh pr checks <url> --watch`. Fix any red check **in the
    source**: add a gate to `sync.py` if CI caught something the gates missed,
    then release and re-sync. Never push a fix to the DSG branch by hand.
 6. Report the PR URL, the gate table, and whether a live Dataflow run backs
    this ref. If none does, the PR body already says so; don't overstate it.
 
+## Figures and pages
+
+**A page that ships must ship its figures.** The sync stops with `a figure that does not ship` when one is missing.
+
+- Add each `.svg` a shipped page shows to `include` in `dsg/manifest.yaml`, next to the other `docs/assets/diagrams/*.svg` lines.
+- DSG pages contain **no mermaid**. Draw with D2 or draw.io as the skill `visual-first-documentation` says, or use a table.
+- `scripts/doc/check_docs.py` skips the links of the pages in `dsg/`, because their paths are those of the DSG tree. Check them by hand.
+
+What `rewrite_links` in `scripts/dsg/sync.py` does with a relative link of a staged page:
+
+| The target | Result |
+| :-- | :-- |
+| ships, or exists in the DSG checkout | the link stays |
+| is an image that does not ship | `SyncError`: a figure that does not ship |
+| is another file of this repository that does not ship | the link becomes `<source repo>/blob/<sha>/<path>` |
+| exists nowhere | `SyncError`: broken links |
+
+**The function does not read an HTML `<img src>`.** Use the Markdown form `![text](path)` in every page that ships.
+
 ## Stop conditions
 
 - The precheck finds anything, in the source or in the staged tree.
-- `SyncError`: an inconsistent manifest (a shipped test loads an unshipped
-  script), a patch whose target and replacement are both missing (the DSG
-  file changed; revisit `patches`), a missing index anchor (the DSG index changed; update
-  `index_rows`), broken links, or a dirty DSG checkout.
-- `a figure that does not ship`: a shipped page shows an image that
-  `include` leaves out. Add the `.svg` or `.png` to `dsg/manifest.yaml` (the `.d2` source is not needed).
+- `SyncError`, for one of these reasons:
+  - an inconsistent manifest: a shipped test loads an unshipped script;
+  - a patch whose target and replacement are both missing: the DSG file changed, revisit `patches`;
+  - a missing index anchor: the DSG index changed, update `index_rows`;
+  - `a figure that does not ship`: a shipped page shows an image that `include` leaves out;
+  - broken links, or a dirty DSG checkout.
 - `pylintrc-parity` fails: DSG changed `pipelines/pylintrc`. Re-vendor it to
   `dsg/pylintrc`, re-lint the source, release, and re-sync.
 - `origin/<branch> moved since the sync fetched it`: someone pushed to the PR
@@ -138,5 +155,6 @@ version: `albertols:sync/synthetic-llm-dataflow-bigquery-v0.5.1`.
 | Licence header (this repository's holder here, `Google LLC` in the copy, same lines) | `scripts/dsg/headers.py`; staging calls `retitle` |
 | The one design document that ships, and its ADR map (decision records do not ship) | `docs/DESIGN.md`, `scripts/doc/sync_design_refs.py` |
 | The Python version (single source; the `python-version` gate compares every pin with it) | `.python-version` |
+| Link rewriting for the pages that ship | `rewrite_links` in `scripts/dsg/sync.py` |
 | PR body | `dsg/PR_TEMPLATE.md` |
 | Engine | `scripts/dsg/sync.py`, `scripts/dsg/precheck.py` (+ tests in `packages/sdfb-tests/tests/unit/scripts/test_dsg_*.py`) |

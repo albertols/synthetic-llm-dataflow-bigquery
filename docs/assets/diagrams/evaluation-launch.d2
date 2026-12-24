@@ -1,0 +1,25 @@
+# Claim: everything before the submission runs on the launcher VM inside 12
+# minutes; the job then writes its own rows and its own last row.
+# Code: sdfb_evaluation/cli/driver.py; sdfb_evaluation/beam/pipeline.py
+...@_style
+direction: down
+
+launcher: "Launcher VM, 12 minutes in all" {
+  class: [gcp; group]
+  direction: right
+  pull: "Pull the image" {class: gcp}
+  plan: "Plan\nscan 8 tables at once" {class: code}
+  row: "Write RUNNING\nprepare the tables" {class: code}
+  graph: "Build the graph\nstage the panel" {class: code}
+  submit: "Submit" {class: gcp}
+  pull -> plan -> row -> graph -> submit: {class: flow}
+}
+job: "Dataflow job, CPU workers" {
+  class: [beam; group]
+  direction: right
+  read: "Read both sides\nand the panel" {class: beam}
+  metrics: "Compute metrics\nprofiles, row flags" {class: beam}
+  final: "Write FINAL\nafter the loads" {class: beam}
+  read -> metrics -> final: {class: flow}
+}
+launcher -> job: "job graph" {class: flow}

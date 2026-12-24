@@ -5,7 +5,7 @@ description: Recipe for the Pydantic ↔ Pandera ↔ BigQuery DDL codegen chain.
 
 # Skill — DDL codegen
 
-The `_ddl.json` (produced by `bigquery_ddl_metadata.py`) feeds into a Pydantic model. Pandera schemas and BigQuery DDL are **derived** from the Pydantic model — never hand-written. This kills schema drift between validation layers.
+The extractor (`scripts/extract_ddl.py`) writes `_ddl.json`, which feeds a Pydantic model. Pandera schemas and BigQuery DDL are **derived** from that model, never written by hand, so the validation layers cannot drift apart.
 
 ```
 _ddl.json (BQ INFORMATION_SCHEMA dump)
@@ -15,9 +15,9 @@ TableSchema (Pydantic — sdfb_core/contracts/schema.py)
     │
     ├──> dynamic GeneratedRecord model (pydantic.create_model) ─> ValidateRecordDoFn
     │
-    ├──> Pandera DataFrameSchema (codegen/derive_pandera.py)   ─> PanderaValidateBatchDoFn
+    ├──> Pandera DataFrameSchema (sdfb_beam/codegen/derive_pandera.py) ─> PanderaValidateBatchDoFn
     │
-    └──> BigQuery TableSchema dict (codegen/derive_bq_ddl.py)  ─> WriteToBigQuery(schema=...)
+    └──> BigQuery TableSchema dict (sdfb_core/codegen/derive_bq_ddl.py) ─> WriteToBigQuery(schema=...)
 ```
 
 ## BQ → Pydantic type map
@@ -64,9 +64,9 @@ In `packages/sdfb-tests/tests/unit/codegen/`:
 3. **Nested structs** — a `STRUCT` of `ARRAY` of `STRUCT` round-trips correctly.
 4. **All BQ types** — every type in the map above has a positive and negative test case.
 
-## When the source-of-truth shifts
+## Which side is the source of truth
 
-The Pydantic model is the source of truth at code-generation time. The `_ddl.json` is the source of truth at runtime for *which tables exist*, but the Pydantic model is regenerated from it. Never hand-edit the derived Pandera or BQ DDL.
+At runtime `_ddl.json` says which tables and columns exist, and the Pydantic model is regenerated from it. Every other schema comes from the Pydantic model. **Never hand-edit the derived Pandera or BigQuery DDL.**
 
 ## Current implementation
 
@@ -84,7 +84,5 @@ Property test wiring the chain together: `tests/unit/codegen/test_property_pydan
 
 ## References
 
-- BigQuery JSON schema file: https://docs.cloud.google.com/bigquery/docs/schemas#creating_a_JSON_schema_file
-- BigQuery PK/FK: https://docs.cloud.google.com/bigquery/docs/primary-foreign-keys
 - Pydantic v2 dynamic models: https://docs.pydantic.dev/latest/concepts/models/#dynamic-model-creation
 - Pandera DataFrameSchema: https://pandera.readthedocs.io/en/stable/

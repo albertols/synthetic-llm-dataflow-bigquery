@@ -126,7 +126,7 @@ Status and open work: [`docs/ROADMAP.md`](docs/ROADMAP.md).
 - Do not catch `ValidationError` and silently drop. Route to a tagged DLQ output with full error context.
 - Do not import `nemo_safe_synthesizer`, or anything of `packages/sdfb-nemo`, into `sdfb-core` or `sdfb-beam`: it pins another pandas, torch and transformers and replaces the root logger's handlers. The two sides meet in a job file and a manifest (ADR 0054).
 - Do not fit a model in an engine's `setup()`: an engine is built once per SDK process. A fit is a stage of the DAG (`FitAdapterDoFn`), gated ahead of generation.
-- Do not write a model's context, a GPU's machine type or a "this model needs that GPU" rule anywhere but the compatibility registry, and do not hand-edit its mirror in `composer/sdfb_batches.py` (ADR 0055).
+- Do not write a model's context, a GPU's machine type or a "this model needs that GPU" rule anywhere but the compatibility registry. Do not hand-edit its mirror in `composer/sdfb_batches.py` (ADR 0055).
 - Do not add feature flags or abstractions for hypothetical future cases. Three similar lines beat a premature abstraction.
 - Do not propose Vertex AI, Dataplex, Looker/Looker Studio or any other managed dashboard service, OpenLineage, Marquez, Dagster, or external LLM APIs. Out of scope.
 

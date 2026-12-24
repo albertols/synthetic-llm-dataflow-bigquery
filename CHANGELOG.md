@@ -9,6 +9,7 @@ Measured numbers behind these releases live in [`docs/releases/`](docs/releases/
 ## [Unreleased]
 
 ### 🚀 Added
+- **The DSG sync refuses a page whose figure does not ship** ([ADR 0040](docs/adr/0040-dsg-donation-golden-source-sync.md)). Before, it turned the figure into a link to a web page, and the shipped document showed nothing.
 
 ### 🔧 Changed
 
@@ -17,6 +18,7 @@ Measured numbers behind these releases live in [`docs/releases/`](docs/releases/
 ### 🐛 Fixed
 
 ### 🗑️ Removed
+- The GUI no longer depends on `mermaid`. Its package map is a D2 figure, and the `lodash-es` override goes with the package.
 
 ### 📗 Docs
 - **Diagrams are draw.io or D2 files with official icons** ([ADR 0057](docs/adr/0057-diagrams-and-plain-english.md)), rendered to SVG by [`scripts/doc/render_diagrams.py`](scripts/doc/render_diagrams.py). Three CI gates are new: stale diagrams and unlisted icons, broken links and new mermaid blocks, and Vale on the rewritten documents.
@@ -26,6 +28,8 @@ Measured numbers behind these releases live in [`docs/releases/`](docs/releases/
 - The playbook no longer teaches keys in table descriptions, which nothing reads since ADR 0032, and `DEPLOYMENT_PREREQUISITES.md` lists the two worker roles it left out (`dataflow.worker`, `artifactregistry.reader`).
 - Statements that the code contradicts are corrected. The generation job has no gate for copied source rows: post-run probes and the evaluation measure them. `fk.orphan` rows go to the DLQ, but the blocker gate does not count them. `b1_rag` samples numbers through the whole sorted sample, and only `b2_library` through 11 deciles.
 - The [`visual-first-documentation`](.claude/skills/visual-first-documentation/SKILL.md) skill now covers draw.io, D2, icons, word limits and how to shorten a document.
+- **Every ADR, the articles, the local-stack, GUI, evaluator, NeMo and DSG pages, the skills and the agents follow the same rules.** No decision changes. A long ADR links to its full text at tag `v0.14.0`.
+- The GUI and the `validation-mode-a` skill no longer describe a reject output of the BigQuery load: the pipeline has none.
 
 ## [v0.14.0] — 2026-12-22
 
