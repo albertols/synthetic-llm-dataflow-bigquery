@@ -34,7 +34,7 @@ name: NeMo runtime
 #              methods `backend.py` overrides
 #
 # What is NOT here: a fit on a GPU, and the real base image. Those are the
-# deployment's build (docs/RUN_PLAYBOOK.md §0c) and the Dataflow run.
+# deployment's build (docs/DEPLOY_WORKFLOWS.md) and the Dataflow run.
 # The generator's side of the contract (the manifest schema, the constants
 # both sides hold) is in the default gate: tests/unit/nemo/.
 

@@ -1,0 +1,25 @@
+# Claim: three workflows, in order: images, template, DAG files. The DAG
+# itself is never edited; only the overlay is filled.
+# Code: docker/Dockerfile, docker/nemo/Dockerfile,
+#       docker/flex_template_metadata.json,
+#       composer/sdfb_batches.py::load_layers
+...@_style
+direction: down
+
+w1: "Workflow 1\nbuild the image" {class: code}
+w2: "Workflow 2\nbuild the template" {class: code}
+w3: "Workflow 3\nfill the overlay, import the DAG" {class: code}
+image: "Worker image\nlauncher and workers" {class: gcp}
+nemo: "NeMo worker image\nonly for b5" {class: nvidia}
+template: "Flex Template\nCloud Storage" {
+  class: [gcp; with-icon]
+  width: 240
+  icon: ../icons/Cloud_Storage-512-color.svg
+}
+dags: "Composer DAGs folder\nDAG, helpers, 2 YAML files" {class: gcp}
+w1 -> image: {class: flow}
+image -> nemo: "base image" {class: flow}
+image -> w2: {class: flow}
+w2 -> template: {class: flow}
+template -> w3: "must exist first" {class: wait}
+w3 -> dags: {class: flow}
