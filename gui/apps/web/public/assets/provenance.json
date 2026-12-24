@@ -13,7 +13,7 @@
     {
       "file": "gui-read-path.svg",
       "source": "docs/assets/diagrams/gui-read-path.svg",
-      "sha256": "9f0b70ed3806886c06e663171715a8c45a50d2157f058efd463ac30eb69ad1eb",
+      "sha256": "f83fd7a353aa131e57f5ef33d880e8743268b9b06fed91a590d41f944070eb39",
       "bytes": 66083,
       "generator": "docs/assets/diagrams/gui-read-path.d2",
       "documentedIn": "docs/DESIGN.md",
@@ -22,8 +22,8 @@
     {
       "file": "package-map.svg",
       "source": "docs/assets/diagrams/package-map.svg",
-      "sha256": "75e4d0ac7f6c1cfd748ce0caba2d95dc5087be71cf035faeb9ca0104fc4ab9a4",
-      "bytes": 15211,
+      "sha256": "17e01488c67bad652ba18f841b6f357f4f1a5d5a7190e9e8ed999ca8f50a719b",
+      "bytes": 71783,
       "generator": "docs/assets/diagrams/package-map.d2",
       "documentedIn": null,
       "attribution": "draw.io or D2 diagram that may embed the Apache Beam firefly mascot (© The Apache Software Foundation), the vLLM logo and Google Cloud product icons; see docs/assets/icons/icons.yaml and gui/ATTRIBUTION.md."
@@ -31,7 +31,7 @@
     {
       "file": "engines-overview.svg",
       "source": "docs/assets/diagrams/engines-overview.svg",
-      "sha256": "89155ba4b3542bf1efc014824a280ea3d4c25f02c53a2b7556653c592d5e1689",
+      "sha256": "c4fb13cd99dc0aa935117d9dcf821c5096f33a7e32c7fa8cffd68a9f33243bc2",
       "bytes": 68274,
       "generator": "docs/assets/diagrams/engines-overview.d2",
       "documentedIn": "docs/DESIGN.md",
@@ -40,7 +40,7 @@
     {
       "file": "vllm-start-sequence.svg",
       "source": "docs/assets/diagrams/vllm-start-sequence.svg",
-      "sha256": "c42b02e1fbde5a8be7743b19ddd594fadba623a251ecdf205e4fa17d9459fa95",
+      "sha256": "127ad22ae91e009ac6371e8f11713f3f9ac15f745ec2f163c49d87f8b463349c",
       "bytes": 90961,
       "generator": "docs/assets/diagrams/vllm-start-sequence.d2",
       "documentedIn": "docs/DESIGN.md",
@@ -49,7 +49,7 @@
     {
       "file": "validation-lines.svg",
       "source": "docs/assets/diagrams/validation-lines.svg",
-      "sha256": "5f72a2f3dd90635ce88773672e6e65f19eebf764681482f058784dbc4c8e7b80",
+      "sha256": "5bf1b3d41d9f88b4b7c1455610cb0955688ba6a516730839fab6a73bfc8a3dd0",
       "bytes": 19899,
       "generator": "docs/assets/diagrams/validation-lines.d2",
       "documentedIn": "docs/DESIGN.md",
@@ -299,7 +299,7 @@
     {
       "file": "rag-branches.svg",
       "source": "docs/assets/diagrams/rag-branches.svg",
-      "sha256": "deea6f99cc93881b9437a4f89ab24b0e57cf0dfbcf15f7ec0be98c0725f2313b",
+      "sha256": "4232f1db1305bca4ed38adc8554394ac114dd75389dc82130a180aa13c66b5aa",
       "bytes": 17323,
       "generator": "docs/assets/diagrams/rag-branches.d2",
       "documentedIn": "docs/articles/04-b1-rag-deep-dive.md",
@@ -308,7 +308,7 @@
     {
       "file": "seed-retrieval.svg",
       "source": "docs/assets/diagrams/seed-retrieval.svg",
-      "sha256": "a9c38f2d9187bebe69a541beb42a5a0b69eeb6cfc0e65019f5e98de0bb253b30",
+      "sha256": "05b73e98141eee6e239acee9acc122faafbf0cab50d697c376535cf64720ddce",
       "bytes": 32368,
       "generator": "docs/assets/diagrams/seed-retrieval.d2",
       "documentedIn": "docs/articles/04-b1-rag-deep-dive.md",
@@ -317,7 +317,7 @@
     {
       "file": "sample-digest-keys.svg",
       "source": "docs/assets/diagrams/sample-digest-keys.svg",
-      "sha256": "a47d4c7e4b010cec0ba86dbbff7e2ce9a62196cec9cfcf1e54abb7ba66060b37",
+      "sha256": "336be9765e925617a4afddcfafa8ba1ebbe75115445f23c18446f680382d2c3e",
       "bytes": 33867,
       "generator": "docs/assets/diagrams/sample-digest-keys.d2",
       "documentedIn": "docs/articles/04-b1-rag-deep-dive.md",
@@ -326,8 +326,8 @@
     {
       "file": "column-routes.svg",
       "source": "docs/assets/diagrams/column-routes.svg",
-      "sha256": "7576de784fc2e5cdd579e732441aca9a47306cf144b6cf387219a5394436eb3e",
-      "bytes": 28292,
+      "sha256": "be6b56e40742dca7c3bc7fd64fce878bd86dd6672b592fd301efc55aa7f540dd",
+      "bytes": 33091,
       "generator": "docs/assets/diagrams/column-routes.d2",
       "documentedIn": "docs/articles/01-building-banking-synthetic-data-intro.md",
       "attribution": "draw.io or D2 diagram that may embed the Apache Beam firefly mascot (© The Apache Software Foundation), the vLLM logo and Google Cloud product icons; see docs/assets/icons/icons.yaml and gui/ATTRIBUTION.md."
@@ -335,7 +335,7 @@
     {
       "file": "pool-loop.svg",
       "source": "docs/assets/diagrams/pool-loop.svg",
-      "sha256": "7ecf1d258137d0fef774c6f156d3929ac5fc720f90642cc812fc276dbb474328",
+      "sha256": "48de64e90bfc9a8a7a9d552b70c2a5a213058012d78d3923740b436a2bbb49f8",
       "bytes": 33084,
       "generator": "docs/assets/diagrams/pool-loop.d2",
       "documentedIn": "docs/DESIGN.md",
@@ -344,7 +344,7 @@
     {
       "file": "worker-pool.svg",
       "source": "docs/assets/diagrams/worker-pool.svg",
-      "sha256": "98edb453f111ab9e29d657b16c9be767f671ad7127f5b198097ec5cb3db1110a",
+      "sha256": "2e8cec0999f1a670d69426601b9b74894988506bbe06adba87a117b125b8afd0",
       "bytes": 86756,
       "generator": "docs/assets/diagrams/worker-pool.d2",
       "documentedIn": "docs/articles/03-common-runtime-cpu-gpu-vllm.md",
@@ -353,7 +353,7 @@
     {
       "file": "run-sequence.svg",
       "source": "docs/assets/diagrams/run-sequence.svg",
-      "sha256": "787022198e47c93f82feb2de0fc18f434744b2c701b897710c2a91ee69a361f0",
+      "sha256": "f99bb30896d0010b42827d9983027ba80bab2ca0f67b1f4f2048d793f43557c7",
       "bytes": 75169,
       "generator": "docs/assets/diagrams/run-sequence.d2",
       "documentedIn": "docs/articles/03-common-runtime-cpu-gpu-vllm.md",
