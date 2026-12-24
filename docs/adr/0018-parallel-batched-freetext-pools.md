@@ -1,76 +1,35 @@
-# 0018 — Batched, parallel, cached free-text pool builds (B.1)
+# ADR 0018 — Batched, parallel, cached free-text pool builds (B.1)
 
-Date: 2026-07-25
-Status: accepted
-Figures: pool-build cost anatomy and seed strategies in
-[`2026-07-26-ws5-generation-throughput.md`](../designs/2026-07-26-ws5-generation-throughput.md);
-the prefix-cache prompt anatomy this ADR's byte-identical-prefix rule
-protects is drawn in
-[`2026-08-05-source-table-stats.md`](../designs/2026-08-05-source-table-stats.md).
+**Status:** ACCEPTED (2026-07-25).
+**Amended by:** [ADR 0020](0020-freetext-pools-as-persisted-artifact.md) (pools are stored), [ADR 0033](0033-pool-ladder-integrity-at-scale.md) (pool size, failures) and [ADR 0050](0050-llm-requests-sized-and-observable.md) (request size).
+**Full text:** [v0.14.0](https://github.com/albertols/synthetic-llm-dataflow-bigquery/blob/v0.14.0/docs/adr/0018-parallel-batched-freetext-pools.md)
 
 ## Context
 
-WS2 §4b.2 scaled B.1's free-text pool target from 32 to
-`min(num_rows, distinct, 512)`, which multiplied sequential vLLM calls per
-column by up to 32x (20-48 s/call on T4/float16). The 2026-07-24 12:46 E2E
-spent 1552 s (49% of wall clock) building 3 pools; the 16:35 run tripled
-its setup because one echo-saturated column (`COL_053`) raised
-`FreeTextEmptyYieldError` out of `DoFn.setup()` twice, and Dataflow's
-silent bundle retries rebuilt every sibling pool from scratch — invisible
-in `validation_runs`.
+Free-text pools grew from 32 values to as many as 512. In the 2026-07-24 run, three pools took 1,552 s, 49 % of the job. In a second run one column failed `setup()` twice, and each Dataflow retry rebuilt every other pool.
 
 ## Decision
 
-1. **Batched sampling**: each pool HTTP round trip requests
-   `n=_POOL_PARALLEL_CHOICES=4` independent array-completions (vLLM
-   parallel sampling, unseeded) and de-dupes across choices; the attempt
-   budget scales down by the same factor. Requests for one column keep a
-   byte-identical prompt across attempts (only sampling params vary).
-2. **Column-parallel ladders**: independent per-column ladders run on a
-   `ThreadPoolExecutor` (≤4 workers) — vLLM continuous batching absorbs
-   the concurrency. Embedder work (seed-example retrieval) completes
-   sequentially first: HF fast tokenizers are not thread-safe.
-3. **Shape fallback parity + top-up**: B.1 adopts B.2's relaxed-template
-   fallback for copy-saturated builds and additionally tops up undersized
-   pools with verified-novel template values, so identifier-ish columns
-   can no longer fail `setup()` or land 31-distinct pools.
-4. **Process-level pool cache**: completed pools cache on
-   `(reference_digest, model_uri, column, target)` and survive bundle
-   retries within a worker process (precedent: `_SERVER_REFS` vLLM server
-   reuse). All columns complete before a strict failure re-raises.
-5. **Retry observability**: re-entrant `setup()` after an in-process
-   failure emits `dofn_setup_retry` (WARNING) and increments the
-   `generation/setup_retries` Beam counter.
+1. **Several answers per request.** A request asks for `n` independent answers, without a seed. The engine removes duplicates between them.
+2. **Columns in parallel.** Up to `free_text.pool_build_max_workers` (4) columns build at once in a thread pool. The embedder runs first and alone, because its tokenizer is not thread-safe.
+3. **Fallback for hard columns.** When the model only copies its examples, the engine builds values from the column's shapes. It also tops up a short pool this way (`freetext_pool_shape_topup`).
+4. **Cache per process.** Finished pools survive a retry. The key is the reference digest, model, column, target and a hash of the settings that shape a pool ([ADR 0043](0043-generator-config.md)). Every column finishes before an error is raised.
+5. **Visible retries.** A repeated `setup()` logs `dofn_setup_retry` and adds to the `generation/setup_retries` counter.
+
+**One rule for prompts:** every round of a column sends the same prompt text, and only the sampling values change. This lets vLLM reuse its [prefix cache](https://docs.vllm.ai/en/latest/features/automatic_prefix_caching.html).
 
 ## Consequences
 
-- Worst-case pool build for 3 columns drops from ~26 min sequential to
-  roughly the slowest single column's scaled ladder (~3-7 min expected on
-  T4); a retried setup pays only the failed column.
-- `n=4` with up to 4 concurrent ladders means up to ~16 in-flight
-  sequences; vLLM queues what the T4's KV cache cannot admit — graceful
-  degradation, no config change needed.
-- New milestones (`freetext_pool_shape_topup`, `freetext_pool_cache_hit`,
-  `dofn_setup_retry`) are additive; existing probe-mined names unchanged.
-- RAG embed/index phases are deliberately untouched: the persisted
-  chunk-store read path (ADR 0017) already reduced re-embedding to a
-  ~29 s fetch (vs 283 s fresh embed, verified 2026-07-24 16:35), and the
-  1024-vector flat index builds in 0.2 s.
+- A build takes about as long as its slowest column. A retry pays only for the column that failed.
+- vLLM queues the requests that the KV cache cannot hold.
 
 ## Compatibility with planned explorations
 
-- **LMCache** (KV-cache layer for vLLM): a server-side deployment change
-  only — enable via vLLM connector flags/env in `docker/Dockerfile` and
-  `VLLMModelClient`'s server spawn args. No engine change: the pool
-  builder already keeps prompts prefix-stable per column, which is the
-  property prefix/KV reuse (vLLM APC today, LMCache later) rewards. The
-  `ModelClient` Protocol stays transport-agnostic.
-- **turbovec** (TurboQuant ANN index, Rust/Python): the swap point is the
-  `sdfb_core.rag.index.build_index()` / `ExactIPIndex` seam
-  (`search(query, k)` / `release()`), which nothing outside
-  `rag/index.py` bypasses. Caveats for a future adapter: turbovec is
-  quantized/approximate — the M1 acceptance criterion is *deterministic
-  exact* top-k at ≤10k vectors, so FAISS `IndexFlatIP` stays the default;
-  gate any turbovec backend behind explicit config and revisit at the
-  >50k-vector scale where ANN pays. Vectors must be float32 numpy 2-D
-  (our seam's `list[list[float]]` converts losslessly).
+Neither is adopted.
+
+- **LMCache:** a change of server flags only, because prompts already share their prefix.
+- **turbovec** (approximate index): it would replace `build_index()` in `sdfb_core/rag/index.py`. The exact index stays the default, because results must repeat. Look again above about 50,000 vectors.
+
+## Related
+
+- Figures: [cost of a pool build](../designs/2026-07-26-ws5-generation-throughput.md) and [prompt parts](../designs/2026-08-05-source-table-stats.md).

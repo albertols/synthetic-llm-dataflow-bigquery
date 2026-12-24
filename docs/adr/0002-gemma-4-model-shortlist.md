@@ -1,28 +1,30 @@
 # ADR 0002 — Gemma 4 family as the M1 model shortlist
 
-- **Status**: accepted (2026-05-18, supersedes the pre-2026-04-02 Gemma 2 / Phi-3 / Qwen 2.5 shortlist)
+**Status:** ACCEPTED (2026-05-18). It replaced an earlier shortlist of Gemma 2, Phi-3 and Qwen 2.5.
+**See also:** [ADR 0055](0055-serving-compatibility-registry.md): which GPU, dtype and context can serve each model.
 
 ## Context
 
-The brief originally suggested Gemma 2 / Qwen 2.5 / Phi-3 Mini. On 2026-04-02 Google released Gemma 4 under Apache 2.0 with materially different architecture: native JSON-schema function calling trained into pretraining (not patched), 256K context on the larger variants, MoE option (26B A4B activating ~3.8B/token) sized to fit on a single L4 24GB at Q4-AWQ, and Multi-Token Prediction speculative decoding built in.
-
-The user's pain point — incomplete fields, broken timestamps, repetitive rows from Gemma-2-2B raw prompting — is exactly what guided JSON + native function-calling targets. Gemma 4 obsoletes the prior shortlist on every axis that matters for structured tabular synthesis.
+Google released Gemma 4 on 2026-04-02 under Apache 2.0. It is trained for JSON-schema function calling, and its larger variants have a 256K context. The 26B A4B variant is a mixture of experts that fits one 24 GB L4 at Q4-AWQ. The earlier test with Gemma 2 2B gave incomplete fields, broken timestamps and repeated rows.
 
 ## Decision
 
-M1 production target is **Gemma 4 26B A4B MoE, Q4-AWQ** (primary). Dev / cost-floor is **Gemma 4 E4B**. Optional cross-family check: **Qwen 2.5 7B Instruct** (Apache-2.0). Weights pulled from **Kaggle** (Google-hosted, license-clean), staged to `gs://{project}-models/{family}/{model}/{version}/`. No HuggingFace Hub at runtime (`HF_HUB_OFFLINE=1`).
+| Role | Model |
+| :-- | :-- |
+| M1 production target | Gemma 4 26B A4B, Q4-AWQ |
+| Development and lowest cost | Gemma 4 E4B, `-it` variant (the base model has no chat template) |
+| Optional check with another family | Qwen 2.5 7B Instruct (Apache 2.0) |
 
-Dropped from the shortlist: Gemma 2 family (superseded), Phi-3 Mini (superseded by Gemma 4 E4B), Gemma 4 31B Dense + Llama 70B (no headroom on single L4 — A100 lane is M3+).
-
-> **Amendment (2026-05-21):** the GCS layout convention above evolved to `gs://{bucket}/synthetic/models/{family}/{model}/{version}/` (shared bucket + `synthetic/` app-prefix) to match the deploy workflows; the `{project}-models` path is superseded. Also: the dev model is the **`-it`** (instruction-tuned) variant — the base ships no chat template. The model *selection* (this ADR's decision) is unchanged; see `docs/MODEL_LAYOUT.md` + `config/models.yml` for the current layout.
+- Weights are staged once to `gs://{bucket}/synthetic/models/{family}/{model}/{version}/`. The first source is Kaggle.
+- No Hugging Face Hub at run time (`HF_HUB_OFFLINE=1`).
+- Not on the list: Gemma 2, Phi-3 Mini, and models too large for one L4 (Gemma 4 31B, Llama 70B).
 
 ## Consequences
 
-- **Enables**: schema-conformant generation with much less prompt engineering; the 256K context unlocks RAG-with-many-exemplars for B.1.
-- **Costs**: dependency on Kaggle for the Gemma 4 download path (no Hub fallback); user must accept the Gemma license once per model.
-- **Forbids**: silently bumping to Hub-only models. New model entries land in `config/models.yml` with their GCS URI, license, and download hint.
+- Rows that match the schema need less prompt work.
+- The user must accept the Gemma licence once per model.
+- A new model gets an entry in [`config/models.yml`](../../config/models.yml) with its GCS URI, licence and download source. The catalogue now also lists Qwen3 4B Instruct, which a T4 can serve, and SmolLM3 3B, the base model of `b5_nemo_safe_synthesizer` ([ADR 0054](0054-b5-nemo-safe-synthesizer.md)).
 
 ## Related
 
-- `docs/MODEL_LAYOUT.md` for storage layout and the Kaggle download procedure.
-- `config/models.yml` for the registry of models with their vLLM args.
+- [`MODEL_LAYOUT.md`](../MODEL_LAYOUT.md): storage layout and download steps.

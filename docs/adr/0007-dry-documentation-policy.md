@@ -1,27 +1,24 @@
 # ADR 0007 — DRY across documentation and code
 
-- **Status**: accepted (2026-05-19)
+**Status:** ACCEPTED (2026-05-19).
+**Amended by:** [ADR 0057](0057-diagrams-and-plain-english.md), which sets the rules for diagrams and English.
 
 ## Context
 
-The repo carries three layers of documentation (`CLAUDE.md`, `docs/*.md`, `.claude/skills/*.md`) plus per-session memory and code-level docstrings. As content gets added, the same information naturally appears in multiple places (e.g. the GPU image layout in `MODEL_LAYOUT.md` *and* `GPU_CONTAINER.md` *and* a skill recipe). Each copy is a chance for drift. The user flagged this explicitly on 2026-05-19.
+The same fact can appear in `CLAUDE.md`, `docs/`, the skills and the docstrings. Each copy can become wrong when the others change.
 
 ## Decision
 
-Single source of truth per concern, links between docs/code, never re-stating. Applies to:
+Each fact has **one home**. Other places link to it.
 
-- **Documentation** — `M4_SETUP.md` carries the "Cross-doc map" that points at the authoritative home of each concern. Other docs link there, don't restate.
-- **Skills** — recipes link to the production code; production code stays as the source of truth for "how this is implemented today."
-- **Code** — type maps live once (`sdfb_core/codegen/types.py`); pinned versions in one place (Dockerfile *or* `pyproject.toml`, not both); engine names register through `ENGINE_REGISTRY`; config values flow through `config/*.yml`, not duplicated into scripts.
+- **Documents:** the "Cross-doc map" in [`M4_SETUP.md`](../M4_SETUP.md#cross-doc-map) names the home of each concern.
+- **Skills:** a recipe links to the production code, which stays the source of truth.
+- **Code:** one type map (`sdfb_core/codegen/types.py`), one place for each pinned version, one engine registry and one file for default values ([ADR 0043](0043-generator-config.md)).
 
-When duplication is unavoidable (a value must appear in both a Dockerfile and a Python script), a comment in *both* points at the canonical source so the next editor updates both.
+If a value must appear twice, put a comment in both places that names the source.
 
 ## Consequences
 
-- **Enables**: future edits don't have to find every parallel copy of a fact. New docs link instead of re-stating. Reviewers can spot DRY violations easily.
-- **Costs**: more inter-doc navigation. Reading a single doc gives less of the full picture than a self-contained one would; the Cross-doc map exists to mitigate.
-- **Forbids**: composing docs by copy-paste. When the same content seems needed twice, link or table-row it. When two docs cover overlapping ground, one wins and the other defers.
-
-## Related
-
-- Live example: `docs/M4_SETUP.md` defers to `docs/MODEL_LAYOUT.md` and the ADRs instead of restating.
+- An edit has one place to change.
+- A reader follows more links.
+- Do not build a document by copying another one. When two documents overlap, one wins and the other links to it.

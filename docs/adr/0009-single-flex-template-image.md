@@ -1,35 +1,31 @@
 # ADR 0009 — Single image for Flex Template launcher AND Dataflow workers
 
-- **Status**: accepted (2026-05-19)
+**Status:** ACCEPTED (2026-05-19), corrected 2026-06-30.
 
 ## Context
 
-Dataflow has two distinct runtime contracts:
-1. **Flex Template launcher containers** expect `ENTRYPOINT = /opt/google/dataflow/python_template_launcher`. The launcher reads `FLEX_TEMPLATE_PYTHON_PY_FILE` and submits the pipeline.
-2. **Dataflow worker containers** (custom container path) expect `/opt/apache/beam/boot` as their entrypoint.
-
-Naive read: two contracts → two images. That doubles registry storage, CI time, and creates drift risk.
-
-Less-naive read: both roles can share one image because `/opt/apache/beam/boot` and `/opt/google/dataflow/python_template_launcher` can both be present.
-
-> **Correction (2026-06-30):** an earlier version of this ADR claimed Dataflow starts workers with an explicit `--entrypoint=/opt/apache/beam/boot` override, making the image ENTRYPOINT irrelevant. **That is wrong.** Dataflow runs the image's ENTRYPOINT for *both* roles and merely *appends* args; for workers it appends the Beam FnAPI boot flags (`--id`, `--logging_endpoint`, `--control_endpoint`, `--artifact_endpoint`, `--provision_endpoint`). With `ENTRYPOINT = python_template_launcher`, the worker launched the launcher binary with those flags and crash-looped (`flag provided but not defined: -logging_endpoint`). The fix is a **dispatch ENTRYPOINT** (`docker/entrypoint.sh`) that execs `boot` when any FnAPI `*_endpoint`/`--id` flag is present, else the launcher. See https://cloud.google.com/dataflow/docs/guides/build-container-image.
+Dataflow starts two kinds of container. The Flex Template launcher runs `/opt/google/dataflow/python_template_launcher`. A worker runs `/opt/apache/beam/boot`. Two images would double the build time and could drift apart.
 
 ## Decision
 
-**One image** (`sdfb-python`) serves both contracts:
-- `ENTRYPOINT` is a dispatch script (`docker/entrypoint.sh`) that inspects the appended args: FnAPI `*_endpoint`/`--id` flags present → exec `/opt/apache/beam/boot` (worker); otherwise → exec `/opt/google/dataflow/python_template_launcher` (Flex Template launcher).
-- Both binaries are present at their canonical paths, pulled from official Google base images (`apache/beam_python3.11_sdk:2.73.0` and `gcr.io/dataflow-templates-base/python311-template-launcher-base`) via multi-stage `COPY --from`.
+**One image** serves both roles. Its `ENTRYPOINT` is `docker/entrypoint.sh`, which reads the arguments that Dataflow appends:
 
-> **Note (2026-10-13):** the two base images named above are the ones of the day this was decided. The decision does not depend on their versions. The pins live in `docker/Dockerfile` (`BEAM_SDK_IMAGE`, `LAUNCHER_IMAGE`) and follow `.python-version`: `apache/beam_python3.14_sdk:2.76.0` and `python314-template-launcher-base` since [ADR 0040](0040-dsg-donation-golden-source-sync.md), A6. The same image also carries the evaluator, whose own pins are held equal to these ([ADR 0041](0041-evaluation-standalone-package.md), amendment of 2026-10-13).
+| Arguments | Role | Program started |
+| :-- | :-- | :-- |
+| `--id` or a Fn API endpoint flag (`--logging_endpoint`, `--control_endpoint`, `--artifact_endpoint`, `--provision_endpoint`) | Worker | `/opt/apache/beam/boot` |
+| Anything else | Launcher | `python_template_launcher` |
+
+Both programs come from the official base images. Their pins are `BEAM_SDK_IMAGE` and `LAUNCHER_IMAGE` in `docker/Dockerfile`.
+
+> **Dataflow does not replace the `ENTRYPOINT` for workers.** It runs yours and [appends flags](https://cloud.google.com/dataflow/docs/guides/build-container-image). With the launcher as `ENTRYPOINT`, workers stopped in a loop with `flag provided but not defined: -logging_endpoint`.
 
 ## Consequences
 
-- **Enables**: one registry tag per release, no chained-build CI dependency, single cache layer. Workers and launcher share the exact same Python deps and source — zero drift.
-- **Costs**: the image is slightly larger (one extra `/opt/google/dataflow/python_template_launcher` binary, ~tens of MB on top of the CUDA + uv-synced workspace).
-- **Forbids**: assuming Dataflow overrides the image `ENTRYPOINT` for workers (it does not — it appends FnAPI flags to *your* entrypoint). The dispatch script is load-bearing; anyone editing it must preserve the FnAPI-flag discriminator. The Dockerfile comment block makes this explicit.
+- Workers and launcher share the same dependencies and source.
+- The image grows by one launcher program, some tens of MB.
+- Keep the flag check when you edit `docker/entrypoint.sh`: a worker cannot start without it.
+- The image also carries the evaluator, with equal pins ([ADR 0041](0041-evaluation-standalone-package.md)). `b5_nemo_safe_synthesizer` workers use their own image ([ADR 0054](0054-b5-nemo-safe-synthesizer.md)).
 
 ## Related
 
-- `docker/Dockerfile` — implementation.
-- [ADR 0015](0015-worker-image-via-artifact-registry.md) — where this image is pushed and pulled from; [`public_cloud/deploy/gcp/README.md`](../../public_cloud/deploy/gcp/README.md) — a runnable build/deploy path.
-- [ADR 0008](0008-ci-driven-builds.md) — where the build runs.
+- [ADR 0008](0008-ci-driven-builds.md): where the build runs. [ADR 0015](0015-worker-image-via-artifact-registry.md): where the image is stored.

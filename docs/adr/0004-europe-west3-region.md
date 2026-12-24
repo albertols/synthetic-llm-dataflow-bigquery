@@ -1,22 +1,29 @@
 # ADR 0004 — europe-west3 (Frankfurt) as the M1 Dataflow region
 
-- **Status**: accepted (2026-05-19)
+**Status:** ACCEPTED (2026-05-19).
 
 ## Context
 
-L4 GPUs and `g2-standard-*` machine types are not available in every region. The reference BigQuery data sits in the EU, so keeping workers in an EU region keeps reads and egress to googleapis.com in-region. Frankfurt is the closest GCP region with broad L4 availability and matches an EU data-residency posture.
+Only some regions have L4 GPUs and `g2-standard-*` machines. The reference data is in the EU, so EU workers keep the reads in the region. Frankfurt is the closest region with L4 capacity.
 
 ## Decision
 
-M1 Dataflow jobs run in **`europe-west3`** with worker zone **`europe-west3-b`** by default. Both encoded in `.envrc` as `GCP_REGION` / `GCP_ZONE`; consumed by the launch tooling (the Composer DAG and the `public_cloud/deploy/gcp/` run driver).
+- M1 Dataflow jobs run in **`europe-west3`**.
+- The region is a launch setting. It is never written in Python sources of the packages or in a Dockerfile.
+
+## Where the region is set today
+
+| Launch path | Source of the region |
+| :-- | :-- |
+| Composer DAG | Airflow Variable `REGION`. Dataflow chooses the zone. |
+| Personal project | `REGION` in `public_cloud/deploy/gcp/env.sh` (`us-central1`, for T4 capacity) |
 
 ## Consequences
 
-- **Enables**: same-region image pulls (once an AR fallback exists), same-region BQ reads, EU-data-residency alignment.
-- **Costs**: ties the M1 deliverable to a single region. M3 will add at least `us-central1` parity (see `docs/ROADMAP.md`).
-- **Forbids**: hardcoding the region into Python sources or Dockerfiles. All region-dependent flags come from env vars or argparse.
+- Image pulls and BigQuery reads stay in the EU.
+- M1 is tested in one production region. Parity with `us-central1` is on the [roadmap](../ROADMAP.md).
+- When L4 capacity runs out, follow [`RUN_PLAYBOOK.md`](../RUN_PLAYBOOK.md) section 4.
 
 ## Related
 
-- [ADR 0015](0015-worker-image-via-artifact-registry.md) — worker image in a same-region Artifact Registry repo.
-- L4 quota check: `gcloud compute project-info describe --flatten='quotas[]' | grep NVIDIA_L4_GPUS`.
+- [ADR 0015](0015-worker-image-via-artifact-registry.md): the worker image in a same-region repository.

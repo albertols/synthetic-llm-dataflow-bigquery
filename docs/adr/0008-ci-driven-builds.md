@@ -1,31 +1,29 @@
 # ADR 0008 — Container image builds happen in CI, not on developer laptops
 
-- **Status**: accepted (2026-05-19)
-- **Supersedes**: nothing; refines [ADR 0003](0003-jfrog-image-registry.md) (since withdrawn — the registry decision is now [ADR 0015](0015-worker-image-via-artifact-registry.md)) on the *where* of the build.
+**Status:** ACCEPTED (2026-05-19). [ADR 0016](0016-personal-gcp-cloud-build.md) lets Cloud Build play the CI role on a personal project.
 
 ## Context
 
-[ADR 0003](0003-jfrog-image-registry.md) locked the **registry** but left the **build location** undefined. Earlier iteration assumed M4-local docker build → `gsutil` push, with `scripts/build_gpu_image.sh` and `scripts/push_gpu_image.sh` as the laptop-side workflow.
+An image built on a laptop has three problems in a regulated environment:
 
-That approach has three real problems in a regulated environment:
-1. **Provenance**: developer-local builds bypass the audit trail. Production images must trace to a CI workflow run, with the commit SHA in the image tag and the change record linked to that run.
-2. **Determinism**: M4 Apple-Silicon emulating `linux/amd64` produces images bit-different from real Linux runners; reproducibility suffers.
-3. **Speed**: full CUDA + cuDNN + uv-sync rebuild on M4 takes 15–25 minutes; on CI runners with a registry layer cache (`cache-from`), under 5 minutes.
+1. **Provenance:** nothing links the image to an audited run and a commit.
+2. **Determinism:** an Apple Silicon Mac that emulates `linux/amd64` does not produce the image of a Linux runner.
+3. **Speed:** a full rebuild took 15 to 25 minutes on the Mac, against under 5 minutes in CI with a registry layer cache.
 
 ## Decision
 
-**All container builds and pushes happen in CI workflows.** CI authenticates to Google Cloud with short-lived federated credentials, and any registry credentials stay in CI — developers never hold them. The two scripts (`build_gpu_image.sh`, `push_gpu_image.sh`) are removed; developers cannot push images directly.
-
-Launch tooling submits Dataflow jobs using an image already pushed by CI (`--sdk_container_image=<registry>/...:<sha>`); nothing on the launch path builds anything. On a personal project, Cloud Build plays the CI role ([ADR 0016](0016-personal-gcp-cloud-build.md)).
+- **CI builds and pushes every container image.** The tag carries the commit SHA.
+- CI signs in to Google Cloud with short-lived federated credentials. Developers hold no registry credentials.
+- A launch uses an image that CI already pushed. No launch step builds an image.
 
 ## Consequences
 
-- **Enables**: audited provenance (workflow run + SHA in image tag), reproducible builds across machines, faster iteration via the registry layer cache, CI-held registry credentials (devs never see them).
-- **Costs**: no fully-offline dev loop — a fresh image requires a workflow_dispatch. Smoke testing against a real model on M4 falls back to MLX (see [ADR 0010](0010-m4-local-smoke-mlx.md)); since [ADR 0047](0047-local-macos-inference-and-emulators.md) it is the local stack instead, vllm-metal behind the production client, and the MLX client is removed.
-- **Forbids**: committing `docker build` or `docker push` shell scripts; bypassing CI to publish images; treating manually-built images as deployable.
+- Each production image traces to a workflow run.
+- A new image needs a CI run, so there is no offline image build.
+- Do not commit scripts that run `docker build` or `docker push` on a laptop. Do not deploy an image built by hand.
+- A test with a real model on a Mac uses the local stack instead ([ADR 0047](0047-local-macos-inference-and-emulators.md)).
 
 ## Related
 
-- `public_cloud/deploy/gcp/06_build_image.sh` / `07_build_flex_template.sh` — the Cloud Build implementation shipped in this repository ([`public_cloud/deploy/gcp/README.md`](../../public_cloud/deploy/gcp/README.md)).
-- [ADR 0015](0015-worker-image-via-artifact-registry.md) — where the image is pushed and pulled from.
-- [ADR 0009](0009-single-flex-template-image.md) — what the image actually contains.
+- This repository ships the Cloud Build scripts: `06_build_image.sh`, `06b_build_nemo_image.sh` and `07_build_flex_template.sh` in [`public_cloud/deploy/gcp/`](../../public_cloud/deploy/gcp/README.md). The deployment workflows of an organization are not published here.
+- [ADR 0009](0009-single-flex-template-image.md): what the image holds. [ADR 0015](0015-worker-image-via-artifact-registry.md): where it goes.

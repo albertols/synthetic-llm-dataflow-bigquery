@@ -1,83 +1,54 @@
 # ADR 0017 — Custom RAG layer instead of `apache_beam.ml.rag`
 
-- **Status**: accepted (2026-07-24)
-- **Figures**: the retrieval geometry this layer implements (centroid top-k
-  cones, k-center coverage, conditioning trade-offs) is drawn in
-  [`2026-07-25-rag-retrieval-geometry-roadmap.md`](../designs/2026-07-25-rag-retrieval-geometry-roadmap.md).
+**Status:** ACCEPTED (2026-07-24).
+**Amended by:** [ADR 0019](0019-rag-population-scoped-to-consumers.md) (what is embedded).
+**Full text:** [v0.14.0](https://github.com/albertols/synthetic-llm-dataflow-bigquery/blob/v0.14.0/docs/adr/0017-custom-rag-layer-over-beam-ml-rag.md)
 
 ## Context
 
-Beam ships a first-party RAG toolkit, [`apache_beam.ml.rag`](https://beam.apache.org/releases/pydoc/current/apache_beam.ml.rag.html)
-(chunking → embedding → vector-store ingestion → enrichment), and it is
-"Beam ready": `LangChainChunker`, `HuggingfaceTextEmbeddings` /
-`VertexAITextEmbeddings` under `MLTransform`, writers for BigQuery vector
-search, AlloyDB, Spanner, Milvus, Qdrant, and typed `Chunk`/`Embedding`
-carriers. A fair question is why WS2 built `sdfb_core.rag.*` +
-`sdfb_beam.rag.*` by hand instead of adopting it.
+Beam ships a RAG toolkit, [`apache_beam.ml.rag`](https://beam.apache.org/releases/pydoc/current/apache_beam.ml.rag.html). It splits documents, embeds them and writes to a vector store. `b1_rag` needs something else: a few example values per column, read once per worker.
 
 ## Decision
 
-Keep the custom RAG layer. `apache_beam.ml.rag` is built for a different
-problem shape — document RAG over a text corpus feeding a vector store /
-LLM enrichment — and adopting it would violate two hard constraints and
-re-introduce exactly the coupling our seams exist to prevent:
+Keep our own layer, in `sdfb_core/rag/` and `sdfb_beam/rag/`. Four reasons:
 
-1. **Its embedding handlers violate the self-hosting contract.**
-   `HuggingfaceTextEmbeddings` wraps `sentence-transformers` and resolves a
-   `model_name` through Hugging Face Hub machinery — forbidden at runtime
-   (hard constraint #2, [ADR 0001](0001-no-managed-gcp-services.md));
-   `VertexAITextEmbeddings` is Vertex in the serving path (hard constraint
-   #1). Using the package therefore means writing a custom offline
-   `EmbeddingsManager` anyway — at which point the "free" part of the
-   toolkit is gone, and what remains is `MLTransform`'s artifact-location
-   lifecycle wrapped around the same `BgeEmbedder` we already have.
+1. **Self-hosting.** Beam's embedding handlers use the Hugging Face Hub or Vertex AI, and [ADR 0001](0001-no-managed-gcp-services.md) forbids both.
+2. **Our chunks are records, not split text.** A row must give the same text at write and at read, so that a stored vector is valid. Each chunk also carries its provenance.
+3. **We read once.** The engine retrieves in `setup()`, not per element.
+4. **Import direction.** Engines live in `sdfb-core`, which imports no Beam.
 
-2. **Our chunks are structured provenance records, not split documents.**
-   `LangChainChunker` splits free text. Our chunks are canonical
-   GReaT-style row serializations that must stay **byte-identical** to the
-   engine's serialization (that identity is what lets generation reuse
-   stored vectors instead of re-embedding), and each chunk carries
-   provenance the ml.rag `Chunk` type does not model: `row_digest`,
-   `reference_digest`, source PK, `embedder_id`/`embedder_version`, chunk
-   kind. The `rag_chunks` BQ schema is preflight-checked DDL
-   (deploy step 9), not a writer-owned default schema.
+## The `rag_chunks` contract
 
-3. **Retrieval shape is inverted.** ml.rag's read side is per-element
-   enrichment against a vector database service. B.1 retrieves **once per
-   worker in `setup()`** (centroid top-k exemplars into an in-worker FAISS
-   flat index, ≤1024 vectors) and then samples distributions vectorized —
-   per ADR 0013 there is deliberately no per-row retrieval on the hot
-   path, so a per-element enrichment transform has nothing to attach to.
+One table holds the chunks of every source ([schema](../../config/bq_schema/synthetic_rag/rag_chunks.schema.json)). Outside readers use it too, so **changes are only additive**.
 
-4. **Import direction.** Engines live in `sdfb-core` and must stay
-   Beam-free (strict `sdfb-beam` → `sdfb-core` dependency direction).
-   Chunking/embedding/retrieval types shared with ml.rag would drag
-   `apache_beam` into the engine layer; our own pure-stdlib `Chunk` and
-   `Embedder` Protocol keep the laptop test story intact.
+| Topic | Rule |
+| :-- | :-- |
+| Identity | `chunk_id` is a hash of the source table, `row_digest` and chunk index. `source_pk` and `row_digest` link a chunk to its row. |
+| Vector space | `embedder_id` and `embedder_version` are pinned. A reader must use the same embedder. |
+| Read | All or nothing. One missing row, or one vector of another size, and the engine embeds again. |
+| Similarity in generation | Exact FAISS inner product over normalized vectors, which equals cosine |
+| Similarity for outside readers | BigQuery `VECTOR_SEARCH` with an `IVF`, `COSINE` index |
+| First run of a sample | Always embeds, because this run's chunks land after `setup()` |
+| Clean-up | None. There is no TTL. |
 
-The Beam-side surface we do need — a DoFn with a setup()-built embedder,
-`BatchElements`, a BQ sink — is ~150 lines (`sdfb_beam/rag/population.py`)
-sharing one warm-pull and one lifecycle pattern with the generation path.
-That is smaller than the adapter layer ml.rag would require.
+## Which examples a prompt gets
 
-## Scope note (what gets chunked/embedded/indexed)
+For each free-text column, the first source that has values wins:
 
-The RAG layer processes the **driver-loaded reference sample** (default
-10k rows, `--reference_rows_limit`, deterministically
-FARM_FINGERPRINT-ordered — [ADR 0005](0005-live-select-reference-data.md)),
-never the full source table: the sample *is* the provenance unit
-(`reference_digest`), distribution inference needs representativeness
-rather than exhaustiveness, CPU embedding is the wall-clock bottleneck on
-T4-class workers, and every embedded row is bounded privacy exposure.
-Details in `sdfb_beam/rag/population.py`.
+1. Stored value chunks.
+2. The column's own values, embedded on the worker.
+3. The rows closest to the centroid.
+4. The examples in the column profile.
+
+The default takes the values closest to the centroid, so the examples are typical, not varied. The index is exact and the result is the same at each run. [ADR 0020](0020-freetext-pools-as-persisted-artifact.md#seed-strategies) lists the other strategies.
 
 ## Consequences
 
-- We own chunking/embedding/index code and its tests (today: pure-stdlib +
-  optional faiss/transformers extras, 600-test laptop suite covers it).
-- Revisit at M2+ if requirements change shape: streaming ingestion, a
-  managed vector store (AlloyDB/BQ vector search) instead of the
-  `rag_chunks` table, or per-element retrieval — those are the cases
-  `apache_beam.ml.rag` is actually built for. An offline
-  `EmbeddingsManager` contribution upstream would also change the calculus
-  for constraint #1 above.
+- We maintain the chunk, embedding and index code and its tests.
+- Only the reference sample is embedded, never the full table. This limits cost and exposed source data.
+- Look again at Beam's toolkit for streaming ingestion, per-element retrieval or a managed vector store.
+- **Not built:** column-profile chunks, hybrid search, reranking, an index of varied rows instead of the first ones, retrieval per batch and a separate population job.
+
+## Related
+
+- Figures: [retrieval geometry](../designs/2026-07-25-rag-retrieval-geometry-roadmap.md). Article: [B.1 in depth](../articles/04-b1-rag-deep-dive.md).
