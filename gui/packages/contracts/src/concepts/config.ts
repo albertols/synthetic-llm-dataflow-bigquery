@@ -554,7 +554,7 @@ const configConcepts: Concept[] = [
     interpretation: {
       tip: "The scenario shows the LLM service time the measured 1M-row run spent on its pool builds.",
     },
-    links: [adr("0020"), doc("WS5 generation throughput", "docs/designs/2026-07-26-ws5-generation-throughput.md", 40)],
+    links: [adr("0020")],
   },
   {
     id: "config:three-lines",

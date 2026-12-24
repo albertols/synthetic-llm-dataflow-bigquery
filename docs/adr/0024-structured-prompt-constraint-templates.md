@@ -58,4 +58,4 @@ Source values never reach the logs, except with `full`. The clause itself is wri
 
 ## Related
 
-- Evidence: [prompt-constraints design](../designs/2026-08-10-prompt-constraints.md).
+- Evidence: [prompt-constraints design](https://github.com/albertols/synthetic-llm-dataflow-bigquery/blob/v0.14.0/docs/designs/2026-08-10-prompt-constraints.md).

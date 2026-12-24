@@ -48,4 +48,4 @@ A column is code-like when its shapes have at least two varying positions and no
 
 ## Related
 
-- Evidence: [design](../designs/2026-08-20-measurement-and-mask-integrity-wave4.md).
+- Evidence: [design](https://github.com/albertols/synthetic-llm-dataflow-bigquery/blob/v0.14.0/docs/designs/2026-08-20-measurement-and-mask-integrity-wave4.md).

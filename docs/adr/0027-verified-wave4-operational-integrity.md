@@ -50,4 +50,4 @@ When the landing table cannot be read, a live launch has no descriptions (`targe
 
 ## Related
 
-- Evidence: [figure](../designs/assets/wave4-verified.png) and [design, section 6](../designs/2026-08-20-measurement-and-mask-integrity-wave4.md).
+- Evidence: [figure](../designs/assets/wave4-verified.png) and [design, section 6](https://github.com/albertols/synthetic-llm-dataflow-bigquery/blob/v0.14.0/docs/designs/2026-08-20-measurement-and-mask-integrity-wave4.md).

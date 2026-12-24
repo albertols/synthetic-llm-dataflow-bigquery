@@ -36,4 +36,4 @@
 
 ## Related
 
-- Evidence: [figure](../designs/assets/marginal-wave3-evidence.png) and [design](../designs/2026-08-20-marginal-fidelity-wave3.md).
+- Evidence: [figure](../designs/assets/marginal-wave3-evidence.png) and [design](https://github.com/albertols/synthetic-llm-dataflow-bigquery/blob/v0.14.0/docs/designs/2026-08-20-marginal-fidelity-wave3.md).

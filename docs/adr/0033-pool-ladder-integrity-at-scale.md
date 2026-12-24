@@ -42,4 +42,4 @@ A *ladder* is the loop that fills one free-text pool. Two relational runs, of 1M
 
 ## Related
 
-- Evidence: [figure](../designs/assets/r6-scale-where-time-went.png) and [design](../designs/2026-08-29-r6-scale-pool-ladder-integrity.md).
+- Evidence: [figure](../designs/assets/r6-scale-where-time-went.png) and [design](https://github.com/albertols/synthetic-llm-dataflow-bigquery/blob/v0.14.0/docs/designs/2026-08-29-r6-scale-pool-ladder-integrity.md).

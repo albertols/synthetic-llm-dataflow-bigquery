@@ -51,4 +51,4 @@ A UUID column with a `pattern` was also the table's identity column, and identit
 
 ## Related
 
-- Guide: [`DDL_CONTRACT_GUIDE.md`](../DDL_CONTRACT_GUIDE.md). Evidence: [figure](../designs/assets/constraint-router-outcomes.png) and [design](../designs/2026-08-22-constraint-router-scale.md).
+- Guide: [`DDL_CONTRACT_GUIDE.md`](../DDL_CONTRACT_GUIDE.md). Evidence: [figure](../designs/assets/constraint-router-outcomes.png) and [design](https://github.com/albertols/synthetic-llm-dataflow-bigquery/blob/v0.14.0/docs/designs/2026-08-22-constraint-router-scale.md).

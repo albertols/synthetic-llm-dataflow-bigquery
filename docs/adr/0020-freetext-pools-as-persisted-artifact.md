@@ -53,4 +53,4 @@ The key is the reference digest, model, column and target. The model part also c
 
 ## Related
 
-- Figures: [cost and seed strategies](../designs/2026-07-26-ws5-generation-throughput.md), [run timelines](../designs/2026-07-27-ws6-pipeline-shape.md).
+- Figures: [cost and seed strategies](https://github.com/albertols/synthetic-llm-dataflow-bigquery/blob/v0.14.0/docs/designs/2026-07-26-ws5-generation-throughput.md), [run timelines](https://github.com/albertols/synthetic-llm-dataflow-bigquery/blob/v0.14.0/docs/designs/2026-07-27-ws6-pipeline-shape.md).

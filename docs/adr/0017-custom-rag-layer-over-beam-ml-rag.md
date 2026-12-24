@@ -51,4 +51,4 @@ The default takes the values closest to the centroid, so the examples are typica
 
 ## Related
 
-- Figures: [retrieval geometry](../designs/2026-07-25-rag-retrieval-geometry-roadmap.md). Article: [B.1 in depth](../articles/04-b1-rag-deep-dive.md).
+- Figures: [retrieval geometry](https://github.com/albertols/synthetic-llm-dataflow-bigquery/blob/v0.14.0/docs/designs/2026-07-25-rag-retrieval-geometry-roadmap.md). Article: [B.1 in depth](../articles/04-b1-rag-deep-dive.md).

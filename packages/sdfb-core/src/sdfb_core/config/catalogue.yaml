@@ -204,7 +204,7 @@ settings:
     tip: Pass a value only to pin it; the default already scales.
     formula: b = \max\left(16,\ \left\lfloor M / 1000 \right\rfloor\right)
     docs:
-    - docs/designs/2026-07-26-ws5-generation-throughput.md
+    - docs/RUN_PLAYBOOK.md
   generation.temporal_max_age_years_b1:
     label: Temporal floor, b1 (now minus years)
     group: Temporal floor
@@ -502,8 +502,8 @@ settings:
     - kind: doc
       label: vLLM automatic prefix caching
       url: https://docs.vllm.ai/en/stable/design/prefix_caching/
-    docs:
-    - docs/designs/2026-07-25-rag-retrieval-geometry-roadmap.md
+    adrs:
+    - '0020'
   free_text.prompt_constraints:
     label: Prompt constraints
     group: Expansion and prompts
@@ -514,7 +514,7 @@ settings:
     adrs:
     - '0024'
     docs:
-    - docs/designs/2026-08-10-prompt-constraints.md
+    - docs/DDL_CONTRACT_GUIDE.md
   free_text.prompt_debug:
     label: Prompt debug logging
     group: Expansion and prompts
@@ -579,8 +579,8 @@ settings:
     down: Shorter prompts, less diversity to condition on.
     unit: values
     tip: Set it in a config file (--config_uri); a cache it shapes is rebuilt under the new value.
-    docs:
-    - docs/designs/2026-07-07-rag-layer-design.md
+    adrs:
+    - '0017'
     shapes_cache:
     - freetext_pools
   rag.bge_max_length:
@@ -783,7 +783,7 @@ settings:
     adrs:
     - '0032'
     docs:
-    - docs/designs/2026-08-24-relationships-as-config.md
+    - config/relationships/README.md
   relational.multi_table_mode:
     label: Multi-table mode
     group: Model
@@ -814,8 +814,6 @@ settings:
     formula: \text{keys per batch} \le \left\lfloor \frac{100{,}000}{M_{\text{cap}}} \right\rfloor
     adrs:
     - '0037'
-    docs:
-    - docs/designs/2026-09-11-multi-parent-children.md
   relational.fk_key_sample_floor:
     label: Parent keys sampled (floor)
     group: Keys

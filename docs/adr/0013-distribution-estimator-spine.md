@@ -34,7 +34,7 @@ The engines must produce about 1M rows per table at low cost, within the ranges 
 
 ## Related
 
-- [ADR 0017](0017-custom-rag-layer-over-beam-ml-rag.md): the retrieval layer of `b1_rag`. Figures: [RAG layer design](../designs/2026-07-07-rag-layer-design.md) and [retrieval geometry](../designs/2026-07-25-rag-retrieval-geometry-roadmap.md).
+- [ADR 0017](0017-custom-rag-layer-over-beam-ml-rag.md): the retrieval layer of `b1_rag`. Figures: [RAG layer design](https://github.com/albertols/synthetic-llm-dataflow-bigquery/blob/v0.14.0/docs/designs/2026-07-07-rag-layer-design.md) and [retrieval geometry](https://github.com/albertols/synthetic-llm-dataflow-bigquery/blob/v0.14.0/docs/designs/2026-07-25-rag-retrieval-geometry-roadmap.md).
 - [ADR 0022](0022-stats-driven-generation.md) and [ADR 0025](0025-marginal-fidelity-by-construction.md): the samplers. Figures: [source statistics design](../designs/2026-08-05-source-table-stats.md).
 - [ADR 0048](0048-row-coherent-sampling.md): columns that depend on each other.
 - [Library choice for B.2](../../packages/sdfb-core/src/sdfb_core/engines/b2_library/SPIKE_LIBRARY_CHOICE.md).

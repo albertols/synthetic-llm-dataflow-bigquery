@@ -351,7 +351,7 @@ free_text:
 
   # Pool seed strategy — How the 8 prompt seeds are chosen: centroid (densest
   # region), kcenter (spans the column's modes) or kcenter_rotate (re-seeded
-  # per attempt). [--pool_seed_strategy]
+  # per attempt). [--pool_seed_strategy · ADR 0020]
   # ↑ kcenter and kcenter_rotate widen coverage of rare modes; rotate
   # forfeits vLLM prefix caching by design. · ↓ centroid (control) keeps a
   # byte-identical prefix and conditions on the densest region.
@@ -521,7 +521,7 @@ rag:
   max_free_text_values_per_column: 1024
 
   # Exemplars per prompt (top-k) — Exemplars retrieved to seed each free-text
-  # pool prompt.
+  # pool prompt. [ADR 0017]
   # ↑ Longer prompts with more context; exemplar echoes become more likely. ·
   # ↓ Shorter prompts, less diversity to condition on.
   rag_top_k: 8

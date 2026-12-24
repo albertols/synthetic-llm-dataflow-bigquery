@@ -40,8 +40,8 @@ export const CITES = {
     excerpt: "**Pros and cons, honestly.**",
   },
   ws5PoolLlm: {
-    source: "docs/designs/2026-07-26-ws5-generation-throughput.md:40",
-    excerpt: "`freetext_pool_built` (LLM service time)",
+    source: "docs/adr/0020-freetext-pools-as-persisted-artifact.md:14",
+    excerpt: "| LLM service time | 68,805 s, about 19.1 GPU-hours |",
   },
 } as const satisfies Record<string, Citation>;
 

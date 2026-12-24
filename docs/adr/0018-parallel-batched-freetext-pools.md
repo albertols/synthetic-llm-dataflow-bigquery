@@ -32,4 +32,4 @@ Neither is adopted.
 
 ## Related
 
-- Figures: [cost of a pool build](../designs/2026-07-26-ws5-generation-throughput.md) and [prompt parts](../designs/2026-08-05-source-table-stats.md).
+- Figures: [cost of a pool build](https://github.com/albertols/synthetic-llm-dataflow-bigquery/blob/v0.14.0/docs/designs/2026-07-26-ws5-generation-throughput.md) and [prompt parts](../designs/2026-08-05-source-table-stats.md).
