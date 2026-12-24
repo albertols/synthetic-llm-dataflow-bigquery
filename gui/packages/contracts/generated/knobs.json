@@ -707,10 +707,12 @@
         "identifiers",
         "all"
       ],
-      "help": "Shape-preserving expander for free-text columns (2026-08-05 spec C3). off = pool draws only (distinct capped at pool size). identifiers (default) = code-like columns expand from their observed shape mix. all = every free-text column does: prose then repeats source texts, so use it for codes only. Never adds an LLM call. Mode-by-mode panels, guarantees and trade-offs: docs/designs/2026-08-05-freetext-expansion-modes.md",
+      "help": "Shape-preserving expander for free-text columns (ADR 0026). off = pool draws only (distinct capped at pool size). identifiers (default) = code-like columns expand from their observed shape mix. all = every free-text column does: prose then repeats source texts, so use it for codes only. Never adds an LLM call. Mode-by-mode panels, guarantees and trade-offs: docs/designs/2026-08-05-freetext-expansion-modes.md",
       "source": "packages/sdfb-core/src/sdfb_core/config/model.py:327",
       "source_token": "freetext_expansion",
-      "related_adrs": [],
+      "related_adrs": [
+        "0026"
+      ],
       "docs": [
         "docs/designs/2026-08-05-freetext-expansion-modes.md"
       ]
@@ -4066,7 +4068,7 @@
     }
   ],
   "exported_from": {
-    "commit": "d29a7b986d98d44ed52aa3f55a171d8e3a90fb3a",
+    "commit": "035dc582f7a4ba0ce17bbab5315977d86fbef6fc",
     "dirty": []
   }
 }
