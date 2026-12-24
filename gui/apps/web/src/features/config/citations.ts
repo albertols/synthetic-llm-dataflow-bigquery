@@ -18,7 +18,7 @@ export const CITES = {
     excerpt: "# Load-safety bound",
   },
   article1LoadRefusal: {
-    source: "docs/articles/01-building-banking-synthetic-data-intro.md:103",
+    source: "docs/articles/01-building-banking-synthetic-data-intro.md:154",
     excerpt: "BigQuery itself refuses at load time",
   },
   skillLoadNoDlq: { source: ".claude/skills/validation-mode-a.md:44", excerpt: "## The load itself has no DLQ" },
@@ -36,7 +36,7 @@ export const CITES = {
     excerpt: "def _pool_target(",
   },
   article2Honest: {
-    source: "docs/articles/02-type-system-freetext-resolution.md:170",
+    source: "docs/articles/02-type-system-freetext-resolution.md:262",
     excerpt: "**Pros and cons, honestly.**",
   },
   ws5PoolLlm: {
