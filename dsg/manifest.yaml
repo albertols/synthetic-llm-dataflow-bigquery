@@ -81,7 +81,11 @@ include:
   - docs/designs/assets/relationships-scenarios.png
   - docs/designs/assets/stats-inverse-cdf.png
   - docs/designs/assets/throughput-where-time-went.png
-  - docs/assets/architecture-overview.*
+  # The diagrams the shipped pages show (ADR 0057). A D2 source stays here:
+  # it needs the shared style and the icon folder.
+  - docs/assets/diagrams/architecture-overview.*
+  - docs/assets/diagrams/b5-fit-stage.svg
+  - docs/assets/diagrams/vllm-start-sequence.svg
   - docs/DDL_CONTRACT_GUIDE.md
   - docs/DEPLOYMENT_PREREQUISITES.md
   - docs/MODEL_LAYOUT.md
@@ -109,6 +113,7 @@ exclude:
   # sync itself). The sync fails if a shipped test loads an unshipped script.
   - packages/sdfb-tests/tests/unit/scripts/test_b1_rag_walkthrough.py
   - packages/sdfb-tests/tests/unit/scripts/test_bump_generator_version.py
+  - packages/sdfb-tests/tests/unit/scripts/test_check_docs.py
   # The gate runner reads .github/workflows/ci.yml, which stays here.
   - packages/sdfb-tests/tests/unit/scripts/test_ci_gates.py
   - packages/sdfb-tests/tests/unit/scripts/test_build_full_report.py
@@ -129,6 +134,7 @@ exclude:
   - packages/sdfb-tests/tests/unit/scripts/test_make_release_*.py
   - packages/sdfb-tests/tests/unit/scripts/test_nemo_bases.py
   - packages/sdfb-tests/tests/unit/scripts/test_redact*.py
+  - packages/sdfb-tests/tests/unit/scripts/test_render_diagrams.py
   - packages/sdfb-tests/tests/unit/scripts/test_redaction.py
   - packages/sdfb-tests/tests/unit/scripts/test_run_model.py
   # Renders the evaluator's metric catalogue (which ships) into its design

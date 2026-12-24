@@ -287,6 +287,12 @@ export const ADRS: readonly AdrRef[] = [
       "One compatibility registry decides what a launch serves with: the model stays, and the dtype, the context and the GPU give way",
     file: "0055-serving-compatibility-registry.md",
   },
+  {
+    number: "0057",
+    section: 10,
+    title: "Diagrams are draw.io or D2 with official icons, and documents are short plain English",
+    file: "0057-diagrams-and-plain-english.md",
+  },
 ];
 
 const BY_NUMBER = new Map(ADRS.map((adr) => [adr.number, adr]));

@@ -1,0 +1,96 @@
+#  Copyright 2026 The synthetic-llm-dataflow-bigquery Authors
+#
+#  Licensed under the Apache License, Version 2.0 (the "License");
+#  you may not use this file except in compliance with the License.
+#  You may obtain a copy of the License at
+#
+#      https://www.apache.org/licenses/LICENSE-2.0
+#
+#  Unless required by applicable law or agreed to in writing, software
+#  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#  See the License for the specific language governing permissions and
+#  limitations under the License.
+
+# What scripts/doc/check_docs.py lets pass today (ADR 0057).
+
+# Documents that scripts/doc/check_docs.py --english blocks on. A document
+# joins the list in the change that rewrites it.
+plain_english:
+  - docs/adr/0057-diagrams-and-plain-english.md
+
+# Mermaid blocks still to be redrawn, per file. `--fix` lowers a count after
+# a block is gone; nothing raises one.
+mermaid_allowed:
+  .claude/skills/model-handler.md: 1
+  .claude/skills/nemo-engine.md: 1
+  .github/prompts/end_to_end_evaluation_report_generation.prompt.md: 1
+  MAC_SETUP_FROM_SCRATCH.md: 2
+  README.md: 1
+  docs/DDL_CONTRACT_GUIDE.md: 2
+  docs/DEPLOYMENT_PREREQUISITES.md: 1
+  docs/DESIGN.md: 20
+  docs/LOCAL_STACK.md: 6
+  docs/MODEL_LAYOUT.md: 1
+  docs/RUN_PLAYBOOK.md: 10
+  docs/adr/0014-vllm-model-client-owns-server.md: 3
+  docs/adr/0023-source-domain-pool-rejection.md: 1
+  docs/adr/0034-generation-throughput-single-barrier-shared-engines.md: 1
+  docs/adr/0036-parent-driven-fanout-generation.md: 1
+  docs/adr/0038-measured-conflicts-adjust-the-model.md: 3
+  docs/adr/0039-row-projection-before-the-graph.md: 2
+  docs/adr/0040-dsg-donation-golden-source-sync.md: 2
+  docs/adr/0041-evaluation-standalone-package.md: 5
+  docs/adr/0043-generator-config.md: 12
+  docs/adr/0044-generation-record.md: 4
+  docs/adr/0045-whole-model-launches.md: 18
+  docs/adr/0046-driving-key-candidate-keys.md: 1
+  docs/adr/0047-local-macos-inference-and-emulators.md: 4
+  docs/adr/0048-row-coherent-sampling.md: 1
+  docs/adr/0051-column-routes-on-record.md: 2
+  docs/adr/0054-b5-nemo-safe-synthesizer.md: 5
+  docs/adr/0055-serving-compatibility-registry.md: 3
+  docs/designs/2026-07-07-evaluation-framework-design.md: 33
+  docs/designs/2026-07-07-rag-layer-design.md: 3
+  docs/designs/2026-07-24-reference-sample-scaling.md: 3
+  docs/designs/2026-07-25-rag-retrieval-geometry-roadmap.md: 4
+  docs/designs/2026-07-26-ws5-generation-throughput.md: 3
+  docs/designs/2026-07-27-ws6-pipeline-shape.md: 5
+  docs/designs/2026-08-05-freetext-expansion-modes.md: 5
+  docs/designs/2026-08-05-source-table-stats.md: 7
+  docs/designs/2026-08-10-prompt-constraints.md: 4
+  docs/designs/2026-08-20-marginal-fidelity-wave3.md: 2
+  docs/designs/2026-08-20-measurement-and-mask-integrity-wave4.md: 1
+  docs/designs/2026-08-22-constraint-router-scale.md: 5
+  docs/designs/2026-08-22-fk-model-generation-scenarios.md: 2
+  docs/designs/2026-08-23-referential-integrity-joint-fk-draws.md: 1
+  docs/designs/2026-08-24-relationships-as-config.md: 2
+  docs/designs/2026-08-29-r6-scale-pool-ladder-integrity.md: 3
+  docs/designs/2026-09-07-generation-throughput-where-time-goes.md: 4
+  docs/designs/2026-09-10-parent-driven-fanout-generation.md: 2
+  docs/designs/2026-09-11-multi-parent-children.md: 3
+  docs/designs/2026-11-16-b2-library-backend-assessment.md: 2
+  docs/designs/2026-12-01-local-llm-server-bakeoff.md: 1
+  docs/designs/2026-12-03-local-inner-loop-baseline.md: 1
+  docs/designs/2026-12-03-local-loop-at-scale.md: 4
+  docs/designs/2026-12-03-row-coherent-sampling.md: 1
+  docs/designs/2026-12-04-llm-requests-b1.md: 1
+  docs/designs/2026-12-04-open-data-for-the-loop.md: 3
+  docs/designs/2026-12-08-engines-compared.md: 1
+  docs/designs/2026-12-11-b5-nemo-safe-synthesizer.md: 1
+  dsg/pipeline/README.header.md: 1
+  dsg/terraform/README.md: 5
+  dsg/use_cases/Synthetic_Data_Generation.md: 1
+  gui/BRANDING.md: 2
+  gui/README.md: 3
+  gui/docs/ARCHITECTURE.md: 7
+  gui/docs/DATA_CONTRACTS.md: 4
+  gui/docs/UX.md: 4
+  packages/sdfb-core/src/sdfb_core/engines/b2_library/README.md: 1
+  packages/sdfb-evaluation/GUI.md: 1
+  packages/sdfb-evaluation/README.md: 2
+  packages/sdfb-evaluation/docs/CLI.md: 1
+  packages/sdfb-evaluation/docs/COMPOSER.md: 2
+  packages/sdfb-evaluation/docs/DATAFLOW.md: 2
+  packages/sdfb-evaluation/docs/RESULTS.md: 1
+  packages/sdfb-nemo/README.md: 1

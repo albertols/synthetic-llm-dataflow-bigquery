@@ -18,7 +18,7 @@
 **Claim: one Dataflow job reads a bounded sample, touches the GPU a bounded
 number of times, and writes validated rows; nothing leaves the project.**
 
-![Architecture overview](assets/architecture-overview.png)
+![One Dataflow job: a Beam pipeline, a vLLM server on the GPU, and BigQuery tables on both sides](assets/diagrams/architecture-overview.svg)
 
 ```mermaid
 flowchart LR
@@ -126,25 +126,7 @@ so a fit in `setup()` would train a table once per vCPU. Under b5 each table's
 fit is a branch with one trigger element, and every table's generation waits
 on all of them through a side input:
 
-```mermaid
-flowchart LR
-  classDef beam  fill:#eb6834,color:#fff,stroke:#b44f26
-  classDef gpu   fill:#7a3fd1,color:#fff,stroke:#5a2f9d
-  classDef store fill:#2a78d6,color:#fff,stroke:#1d5599
-
-  T1["🧺 orders trigger"]:::beam --> F1["🔀 orders/FitAdapter"]:::beam
-  T2["🧺 items trigger"]:::beam --> F2["🔀 items/FitAdapter"]:::beam
-  F1 --> N["🧠 fit process<br/>one at a time"]:::gpu
-  F2 --> N
-  N --> A[("🪣 adapter store")]:::store
-  F1 --> G["🔀 AdapterFits<br/>Flatten, no shuffle"]:::beam
-  F2 --> G
-  G -. "AsList gate" .-> W1["🔀 orders/Generate"]:::beam
-  G -. "AsList gate" .-> W2["🔀 items/Generate"]:::beam
-  A --> S["🧠 vLLM server<br/>base + adapters"]:::gpu
-  S <--> W1
-  S <--> W2
-```
+![Each table has one fit branch; generation waits for every fit, and the vLLM server loads the adapters from Cloud Storage](assets/diagrams/b5-fit-stage.svg)
 
 A fit is found again by the hash of what decides it (the reference digest, the
 columns the model writes, the base model, the served context, the `nemo` keys),
@@ -189,22 +171,7 @@ Code: [`sdfb_core/engines/base.py`](../packages/sdfb-core/src/sdfb_core/engines/
 **Claim: each worker runs one vLLM OpenAI-compatible server, started by the
 first model call and sized to the GPU it finds** ([ADR 0014](adr/0014-vllm-model-client-owns-server.md), amending [ADR 0011](adr/0011-adopt-beam-vllm-model-handler.md)).
 
-```mermaid
-sequenceDiagram
-  participant D as generation DoFn (engine)
-  participant C as VLLMModelClient
-  participant G as GCS weights
-  participant V as vLLM server (subprocess)
-  D->>C: generate_json(prompt, json_schema)
-  Note over C: first call only — lazy ignition, lock-serialized
-  C->>G: pull the model prefix to local disk
-  Note over C: check dtype against the GPU, fit memory and context to free VRAM
-  C->>V: spawn vllm.entrypoints.openai.api_server
-  C->>V: poll /v1/models until ready
-  C->>V: chat.completions (response_format = json_schema)
-  V-->>C: choices
-  C-->>D: list of dicts (unparseable choices dropped)
-```
+![The first model call copies the weights, starts the vLLM server and waits for it; later calls only send requests](assets/diagrams/vllm-start-sequence.svg)
 
 - **Weights come from GCS, never a model hub** at run time; the image sets
   `HF_HUB_OFFLINE=1`. The shortlist of open-weight models is [ADR 0002](adr/0002-gemma-4-model-shortlist.md); their
@@ -943,6 +910,7 @@ record; the section is where this document summarizes it.
 | 0051 | [§11 Evaluation (sdfb-evaluation)](#11-evaluation-sdfb-evaluation) | [A generation records how it produced each column, and the evaluation reads it](adr/0051-column-routes-on-record.md) |
 | 0054 | [§2 Engines](#2-engines-and-the-llm-as-a-distribution-estimator) | [NeMo Safe Synthesizer fine-tunes a base model once per table, inside the job, and the job's vLLM server writes the rows (`b5_nemo_safe_synthesizer`)](adr/0054-b5-nemo-safe-synthesizer.md) |
 | 0055 | [§3 Serving](#3-serving-a-vllm-server-owned-by-the-engine) | [One compatibility registry decides what a launch serves with: the model stays, and the dtype, the context and the GPU give way](adr/0055-serving-compatibility-registry.md) |
+| 0057 | [§10 Figure provenance](#10-figure-provenance) | [Diagrams are draw.io or D2 with official icons, and documents are short plain English](adr/0057-diagrams-and-plain-english.md) |
 <!-- adr-map:end -->
 
 ## 10. Figure provenance
@@ -955,7 +923,7 @@ measured number of its own. Regenerate with
 
 | Figure | Source | Kind |
 | :-- | :-- | :-- |
-| `assets/architecture-overview.png` | `assets/architecture-overview.drawio` (draw.io export) | architecture |
+| `assets/diagrams/*.svg` | the `.drawio` or `.d2` file of the same name, rendered by `scripts/doc/render_diagrams.py` ([ADR 0057](adr/0057-diagrams-and-plain-english.md)) | architecture, flow, sequence |
 | `designs/assets/fanout-generation.png` | `scripts/doc/make_fanout_figures.py` | concept, seeded |
 | `designs/assets/multi-parent-candidate-cap.png` | `scripts/doc/make_multi_parent_figures.py` | concept |
 | `designs/assets/fk-orphan-rate.png` | `scripts/doc/make_fk_integrity_figures.py` | evidence (`MEASURED` block) |

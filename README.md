@@ -52,11 +52,11 @@ This pipeline reads a table's DDL and a bounded reference sample (≤10k rows, d
 
 One Dataflow job generates parent and child tables with FK integrity by construction — and nothing leaves the project boundary:
 
-![Architecture overview](docs/assets/architecture-overview.png)
+![One Dataflow job in your Google Cloud project: a Beam pipeline plans, generates and validates rows, a vLLM server on the GPU answers it, and BigQuery receives the rows, the rejects and a summary](docs/assets/diagrams/architecture-overview.svg)
 
 Plain flow: `BigQuery (DDL + reference sample) → Dataflow GPU workers (GCS model weights warm-pulled; vLLM spawned in-worker; multi-threaded inference) → BigQuery (landing + DLQ + audit tables)`.
 
-The single-job relational shape (parents generated first, their landed keys reaching the children in the same job) is [ADR 0030](docs/adr/0030-single-job-relational-generation.md); since v0.3.0 a child is generated *from* those keys rather than sampling a key pool ([ADR 0036](docs/adr/0036-parent-driven-fanout-generation.md)) — see [Relational generation](#relational-generation-pkfk). The diagram source is [`docs/assets/architecture-overview.drawio`](docs/assets/architecture-overview.drawio).
+The single-job relational shape (parents generated first, their landed keys reaching the children in the same job) is [ADR 0030](docs/adr/0030-single-job-relational-generation.md); since v0.3.0 a child is generated *from* those keys rather than sampling a key pool ([ADR 0036](docs/adr/0036-parent-driven-fanout-generation.md)) — see [Relational generation](#relational-generation-pkfk). The diagram source is [`architecture-overview.drawio`](docs/assets/diagrams/architecture-overview.drawio).
 
 ## Generation engines
 
@@ -399,6 +399,6 @@ Apache-2.0.
 | Engine-owned vLLM server (not Beam RunInference) | [ADR 0014](docs/adr/0014-vllm-model-client-owns-server.md) |
 | Beam Summit 2025 acceptance | session *"Building Banking Synthetic Data for a Lakehouse with Gemma"* — [beamsummit.org](https://beamsummit.org) (accepted 2025-05-10) |
 | Stats glossary terms + primary-source citations (Shannon 1948, Devroye 1986, Heule et al. 2013) | [ADR 0022](docs/adr/0022-stats-driven-generation.md), [`docs/designs/2026-08-05-source-table-stats.md`](docs/designs/2026-08-05-source-table-stats.md) |
-| Architecture figure | [`docs/assets/architecture-overview.drawio`](docs/assets/architecture-overview.drawio) → `.png` (next-ai-drawio MCP export, 2026-08-31) |
+| Architecture figure | [`architecture-overview.drawio`](docs/assets/diagrams/architecture-overview.drawio) → `.svg` (`scripts/doc/render_diagrams.py`, [ADR 0057](docs/adr/0057-diagrams-and-plain-english.md)) |
 
 </details>

@@ -1,6 +1,6 @@
 # Architecture Decision Records
 
-Durable record of significant decisions taken on synthetic-dataflow-bigquery. Each ADR captures one decision in immutable form: once recorded, an ADR is amended only with a "Superseded by …" note pointing at a successor, never silently rewritten.
+Durable record of significant decisions taken on synthetic-dataflow-bigquery. Each ADR captures one decision. The decision itself never changes in place: a new ADR supersedes it, and the old one names its successor. The text around it may be shortened when the decision stays the same; the ADR then links its full text at the last tag that held it ([ADR 0057](0057-diagrams-and-plain-english.md)).
 
 ## When to write an ADR
 
@@ -85,3 +85,4 @@ Keep ADRs tight — half a page is plenty. Detail belongs in the code or in skil
 - [0051 — A generation records how it produced each column (`derived.generation_plan`, asked of the engine before the job), and the evaluation reads it: a column the engine asked a model for is scored as text, not as a closed list; rules within a row become evaluator metrics and the GUI shows the engine's route beside the evaluator's kind](0051-column-routes-on-record.md)
 - [0054 — `b5_nemo_safe_synthesizer`: NVIDIA NeMo Safe Synthesizer fine-tunes the launch's base model once per table, in a fit stage ahead of generation and in an environment of its own (`packages/sdfb-nemo`); the job's vLLM server is started with every table's LoRA adapter and writes the rows; keys stay with `b2_library`; a fit is found again by the hash of what decides it; opt-in](0054-b5-nemo-safe-synthesizer.md)
 - [0055 — One compatibility registry (`sdfb_core/compatibility/registry.yaml`) holds what is known about GPU profiles, model families and staged checkpoints, and one resolver decides what a launch serves with: the model stays, and a dtype, a context or a GPU it cannot run with gives way to the nearest that works, with a WARNING; the Composer DAG reads a generated mirror; the model client caps the context at the checkpoint's own and logs why a server exited](0055-serving-compatibility-registry.md)
+- [0057 — Diagrams are draw.io or D2 with official icons, colours name the technology, mermaid goes; documents are short plain English, checked by Vale; an ADR may be shortened when its decision stays](0057-diagrams-and-plain-english.md)

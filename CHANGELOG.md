@@ -19,6 +19,8 @@ Measured numbers behind these releases live in [`docs/releases/`](docs/releases/
 ### 🗑️ Removed
 
 ### 📗 Docs
+- **Diagrams are draw.io or D2 files with official icons** ([ADR 0057](docs/adr/0057-diagrams-and-plain-english.md)), rendered to SVG by [`scripts/doc/render_diagrams.py`](scripts/doc/render_diagrams.py). Three CI gates are new: stale diagrams and unlisted icons, broken links and new mermaid blocks, and Vale on the rewritten documents.
+- The README's architecture figure shows children generated from their parent's keys, as they are since ADR 0036.
 
 ## [v0.14.0] — 2026-12-22
 
