@@ -1,0 +1,39 @@
+# Claim: off caps the distinct values of a column at its pool; identifiers
+# lifts the cap for code-like columns, and all lifts it for every column.
+# Code: sdfb_core/engines/b1_rag/engine.py::_sample_free_text,
+#       _draws_from_expansion; b2_library/freetext.py::_generate_fill
+...@_style
+grid-columns: 1
+grid-gap: 24
+
+off: "off" {
+  class: [code; group]
+  direction: right
+  col: "Every free-text\ncolumn" {class: data}
+  pool: "Pool of model values\nat most 512" {class: vllm}
+  out: "Values repeat\ndistinct ≤ pool size" {class: data}
+  col -> pool: {class: flow}
+  pool -> out: "draw" {class: flow}
+}
+identifiers: "identifiers (default)" {
+  class: [code; group]
+  direction: right
+  col: "Code-like?" {class: data; shape: diamond}
+  mask: "Observed shape\nnew characters" {class: code}
+  pool: "Pool of model values\nat most 512" {class: vllm}
+  many: "Distinct grows\nwith the rows" {class: data}
+  few: "Values repeat\ndistinct ≤ pool size" {class: data}
+  col -> mask: "yes" {class: flow}
+  col -> pool: "no" {class: flow}
+  mask -> many: "fill" {class: flow}
+  pool -> few: "draw" {class: flow}
+}
+all: "all" {
+  class: [code; group]
+  direction: right
+  col: "Every free-text\ncolumn" {class: data}
+  mask: "Observed shape\nnew characters" {class: code}
+  out: "No model call. A shape seen\nonce repeats its source text" {class: data}
+  col -> mask: {class: flow}
+  mask -> out: "fill" {class: flow}
+}

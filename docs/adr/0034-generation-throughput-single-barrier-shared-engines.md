@@ -75,9 +75,9 @@ Launches of the same two tables, 10M rows each, all with `initial_workers` empty
 | | Before (R6 cold) | R7 `single` | R7 `multi` | `multi`, pools rebuilt | `multi` cold, CPU embeds (D8 rev. 1) |
 |---|---|---|---|---|---|
 | Wall time | 93.8 min | ≈ 76.5 min | ≈ 50.5 min | ≈ 52.5 min | 56.9 min |
-| Generation, child / parent | 23.5 / 19.2 min | 21.5 / 14.9 | 10.4 / 6.7 | 12.2 / 8.9 | ≈ 6 / ≈ 11 |
+| Generation, parent / child | 23.5 / 19.2 min | 21.5 / 14.9 | 10.4 / 6.7 | 12.2 / 8.9 | ≈ 6 / ≈ 11 |
 | Batch of 10,000 rows | 26–29 s | 26–29 s | 5.6–6.7 s | 6.6 s | not exported |
-| Dedup and load, child / parent | 14.0 / 12.2 min | 7.8 / 6.5 | 3.4 / 3.0 | 7.5 (both) | 8.2 (both) |
+| Dedup and load, parent / child | 14.0 / 12.2 min | 7.8 / 6.5 | 3.4 / 3.0 | 7.5 (both) | 8.2 (both) |
 | Population embed | — | — | 2.9 min | warm | 15.4 min |
 | vLLM start | 226 s | 190 s | 344 s | 183 s | 598.7 s |
 | Engine builds per table | 32 | 4 | one per process | one per process | one per process |

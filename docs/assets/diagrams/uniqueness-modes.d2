@@ -1,0 +1,45 @@
+# Claim: exact moves full rows through one shuffle, exact_chained through
+# three, and streaming through none: it counts duplicates and lands them.
+# Code: sdfb_beam/dofns/uniqueness.py::EnforceUniqueness;
+#       sdfb_beam/pipeline.py::_gate_inputs
+...@_style
+grid-columns: 1
+grid-gap: 24
+
+exact: "exact (default): one full-row shuffle" {
+  class: [beam; group]
+  direction: right
+  rows: "Rows" {class: data}
+  bar: "Group rows\nby digest" {class: beam}
+  keys: "Group digests\nby key" {class: beam}
+  res: "Keep one\nper key" {class: beam}
+  land: "Landing\ntable" {class: gcp}
+  dlq: "DLQ\nduplicates" {class: gcp}
+  rows -> bar: {class: flow}
+  rows -> keys: {class: flow}
+  bar -> res: {class: flow}
+  keys -> res: "side input" {class: wait}
+  res -> land: {class: flow}
+  res -> dlq: {class: flow}
+}
+chained: "exact_chained: three full-row shuffles" {
+  class: [beam; group]
+  direction: right
+  rows: "Rows" {class: data}
+  a: "Group rows\nby digest" {class: beam}
+  b: "Group rows\nby key" {class: beam}
+  c: "Group rows\nby identity" {class: beam}
+  land: "Landing\ntable" {class: gcp}
+  rows -> a -> b -> c -> land: {class: flow}
+}
+streaming: "streaming: no full-row shuffle, duplicates land" {
+  class: [beam; group]
+  direction: right
+  rows: "Rows" {class: data}
+  land: "Landing\ntable" {class: gcp}
+  count: "Count digests" {class: beam}
+  gate: "Blocker gate" {class: beam}
+  rows -> land: {class: flow}
+  rows -> count: {class: flow}
+  count -> gate: "duplicates" {class: flow}
+}

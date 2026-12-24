@@ -322,8 +322,9 @@ class GenerationContext(BaseModel):
   # Shape-preserving expander (2026-08-05 spec C3): "off" draws from the
   # bounded pool only (distinct capped at pool size — the 10M-run
   # diversity ceiling), "identifiers" (default) expands code-like columns
-  # from their observed shape mix, "all" also mutates digit runs inside
-  # texty pool draws. Never adds an LLM call on any setting.
+  # from their observed shape mix, "all" expands every free-text column:
+  # prose whose shape is unique then repeats the source text (ADR 0026).
+  # Never adds an LLM call on any setting.
   freetext_expansion: str = DEFAULT_CONFIG.free_text.freetext_expansion
   # Enforced FK edges → the parent's landed key TUPLES (ADR 0031):
   # ``[{"cols": [...], "keys": [[v, …], …]}, …]``. The tuple is the

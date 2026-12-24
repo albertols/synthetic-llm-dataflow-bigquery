@@ -30,14 +30,14 @@ A *mask* is the shape of a value: `A9` is one letter and one digit.
 | :-- | :-- | :-- |
 | `off` | Pool | Pool |
 | `identifiers` (default) | Observed shapes with new characters | Pool |
-| `all` | Same as `identifiers` | Pool, with new digits in each digit run |
+| `all` | Same as `identifiers` | Observed shapes. **Prose repeats source texts**, because a unique shape is the text itself |
 
 A column is code-like when its shapes have at least two varying positions and no varying position holds a space. No value adds an LLM call. [Details of each value](../designs/2026-08-05-freetext-expansion-modes.md).
 
 ## Consequences
 
 - For identifiers with almost unique masks, shape recall means nothing. ADR 0027 D5 gives the metric to read.
-- D2 and D4 are shared code, so `b2_library` has them. D5 and D6 exist only in `b1_rag`.
+- D2 and D4 are shared code. `b2_library` uses D2, but in a column that fills shapes it tries 3 times, and each try can pick another mask. D5 and D6 exist only in `b1_rag`.
 - Not done: stored pools are not checked again for format, and stores are not separated by source table.
 
 ## Alternatives

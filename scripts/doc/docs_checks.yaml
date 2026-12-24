@@ -121,6 +121,17 @@ plain_english:
   - docs/articles/03-common-runtime-cpu-gpu-vllm.md
   - docs/articles/04-b1-rag-deep-dive.md
   - docs/articles/README.md
+  - docs/designs/2026-07-24-reference-sample-scaling.md
+  - docs/designs/2026-08-05-freetext-expansion-modes.md
+  - docs/designs/2026-08-05-source-table-stats.md
+  - docs/designs/2026-09-07-generation-throughput-where-time-goes.md
+  - docs/designs/2026-12-01-local-llm-server-bakeoff.md
+  - docs/designs/2026-12-03-local-inner-loop-baseline.md
+  - docs/designs/2026-12-03-local-loop-at-scale.md
+  - docs/designs/2026-12-03-row-coherent-sampling.md
+  - docs/designs/2026-12-04-llm-requests-b1.md
+  - docs/designs/2026-12-04-open-data-for-the-loop.md
+  - docs/designs/2026-12-11-b5-nemo-safe-synthesizer.md
   - dsg/PR_TEMPLATE.md
   - dsg/pipeline/README.header.md
   - dsg/terraform/README.md
@@ -146,12 +157,9 @@ plain_english:
 mermaid_allowed:
   docs/designs/2026-07-07-evaluation-framework-design.md: 33
   docs/designs/2026-07-07-rag-layer-design.md: 3
-  docs/designs/2026-07-24-reference-sample-scaling.md: 3
   docs/designs/2026-07-25-rag-retrieval-geometry-roadmap.md: 4
   docs/designs/2026-07-26-ws5-generation-throughput.md: 3
   docs/designs/2026-07-27-ws6-pipeline-shape.md: 5
-  docs/designs/2026-08-05-freetext-expansion-modes.md: 5
-  docs/designs/2026-08-05-source-table-stats.md: 7
   docs/designs/2026-08-10-prompt-constraints.md: 4
   docs/designs/2026-08-20-marginal-fidelity-wave3.md: 2
   docs/designs/2026-08-20-measurement-and-mask-integrity-wave4.md: 1
@@ -160,16 +168,7 @@ mermaid_allowed:
   docs/designs/2026-08-23-referential-integrity-joint-fk-draws.md: 1
   docs/designs/2026-08-24-relationships-as-config.md: 2
   docs/designs/2026-08-29-r6-scale-pool-ladder-integrity.md: 3
-  docs/designs/2026-09-07-generation-throughput-where-time-goes.md: 4
   docs/designs/2026-09-10-parent-driven-fanout-generation.md: 2
   docs/designs/2026-09-11-multi-parent-children.md: 3
   docs/designs/2026-11-16-b2-library-backend-assessment.md: 2
-  docs/designs/2026-12-01-local-llm-server-bakeoff.md: 1
-  docs/designs/2026-12-03-local-inner-loop-baseline.md: 1
-  docs/designs/2026-12-03-local-loop-at-scale.md: 4
-  docs/designs/2026-12-03-row-coherent-sampling.md: 1
-  docs/designs/2026-12-04-llm-requests-b1.md: 1
-  docs/designs/2026-12-04-open-data-for-the-loop.md: 3
-  docs/designs/2026-12-08-engines-compared.md: 1
-  docs/designs/2026-12-11-b5-nemo-safe-synthesizer.md: 1
   packages/sdfb-core/src/sdfb_core/engines/b2_library/README.md: 1

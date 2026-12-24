@@ -857,8 +857,9 @@ default_dag_params = {
             "(default) = code-like columns (no whitespace, >=2 "
             "varying positions) draw fresh values from their "
             "observed shape mix — distinct scales with rows, shape "
-            "precision stays 1.0 by construction. all = additionally "
-            "mutates digit runs inside texty pool draws. Zero LLM "
+            "precision stays 1.0 by construction. all = every "
+            "free-text column does: prose then repeats source "
+            "texts, so use it for codes only. Zero LLM "
             "calls added on every setting.",
         ),
     "prompt_constraints":

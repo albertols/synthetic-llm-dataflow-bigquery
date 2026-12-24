@@ -288,9 +288,9 @@ This measurement led to three rules ([ADR 0034](adr/0034-generation-throughput-s
 
 - Exact uniqueness shuffles full rows **once**.
 - A worker process builds one engine per table, and every `DoFn` instance shares it.
-- A launch that names its worker count keeps it: autoscaling is off.
+- A launch that names its worker count keeps it: the autoscaler gets that number as both limits.
 
-Several SDK containers per worker are opt-in, because they compete for one GPU.
+`sdk_containers: multi`, the default, runs one Python process per vCPU. All of them share one vLLM server.
 
 Code: [`dofns/uniqueness.py`](../packages/sdfb-beam/src/sdfb_beam/dofns/uniqueness.py),
 [`dofns/generate.py::GenerateRecordsDoFn`](../packages/sdfb-beam/src/sdfb_beam/dofns/generate.py).
