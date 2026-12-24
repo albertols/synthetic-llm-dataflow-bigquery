@@ -61,6 +61,8 @@ version: `albertols:sync/synthetic-llm-dataflow-bigquery-v0.5.1`.
 3. **Review the diff** in the DSG checkout (`git -C … status`, `git -C … diff --stat`). Look for:
    - files outside the owned paths and index files → a manifest bug, stop;
    - anything under `docs/` you would not publish → tighten `include`;
+   - a figure you did not expect, or an old one: the pages follow the
+     [`visual-first-documentation`](../visual-first-documentation/SKILL.md) skill. Fix them in the source;
    - `requirements.txt` changes you cannot trace to `uv.lock` → stop.
 4. **Commit, push and open or update the PR.** The dry run left the DSG
    checkout dirty, and the sync refuses a dirty checkout, so discard it first:
@@ -105,6 +107,8 @@ version: `albertols:sync/synthetic-llm-dataflow-bigquery-v0.5.1`.
   script), a patch whose target and replacement are both missing (the DSG
   file changed; revisit `patches`), a missing index anchor (the DSG index changed; update
   `index_rows`), broken links, or a dirty DSG checkout.
+- `a figure that does not ship`: a shipped page shows an image that
+  `include` leaves out. Add the `.svg` or `.png` to `dsg/manifest.yaml` (the `.d2` source is not needed).
 - `pylintrc-parity` fails: DSG changed `pipelines/pylintrc`. Re-vendor it to
   `dsg/pylintrc`, re-lint the source, release, and re-sync.
 - `origin/<branch> moved since the sync fetched it`: someone pushed to the PR

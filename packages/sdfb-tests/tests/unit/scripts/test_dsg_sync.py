@@ -333,6 +333,28 @@ def test_rewrite_links_sees_the_target_behind_a_badge_image(tmp_path):
   assert broken == [f"{_PIPE}/README.md -> NOTICE"]
 
 
+def test_rewrite_links_refuses_a_figure_that_does_not_ship(tmp_path):
+  """A pinned URL opens a page, so the shipped document would show nothing."""
+  src = tmp_path / "src"
+  _write(src, "docs/a.svg")
+  _write(src, "docs/b.svg")
+  staging = tmp_path / "staging"
+  dsg = tmp_path / "dsg"
+  dsg.mkdir()
+  _write(staging, f"{_PIPE}/docs/b.svg")
+  _write(staging, f"{_PIPE}/README.md",
+         "![Shipped](docs/b.svg)\n![Not shipped](docs/a.svg)\n"
+         "[a link to it](docs/a.svg)\n")
+  broken = sync.rewrite_links(
+      staging, dsg, _manifest(), sha="d" * 40, export_root=src)
+  assert broken == [
+      f"{_PIPE}/README.md -> docs/a.svg (a figure that does not ship: "
+      "add it to dsg/manifest.yaml)"
+  ]
+  readme = (staging / _PIPE / "README.md").read_text(encoding="utf-8")
+  assert "[a link to it](https://github.com/acme/demo/blob/" in readme
+
+
 def test_rewrite_links_reports_links_broken_everywhere(tmp_path):
   staging = tmp_path / "staging"
   dsg = tmp_path / "dsg"

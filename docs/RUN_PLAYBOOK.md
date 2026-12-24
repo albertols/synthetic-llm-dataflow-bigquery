@@ -218,7 +218,7 @@ the digest that the new run will have.
 **Measured on two 10M-row tables** (2026-09-07): `single` took about 76.5 minutes and
 `multi` about 50.5. For 10M rows, use `multi`, `initial_workers=4` and `autoscaling=fixed`.
 
-![One Python process per worker against one per vCPU, both with a single vLLM server](designs/assets/sdk-containers-topology.png)
+![With single, one Python process holds one engine; with multi, there is one process per vCPU, each with its own engine; both use one vLLM server on the GPU](assets/diagrams/sdk-containers.svg)
 
 - **A fixed fleet** uses `THROUGHPUT_BASED` with equal minimum and maximum, not `NONE`. One
   job on `NONE` stayed *Running* for 20 minutes after its work ended
