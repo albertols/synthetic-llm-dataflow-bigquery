@@ -30,6 +30,12 @@ plain_english:
   - docs/RUN_PLAYBOOK.md
   - docs/UPGRADE_ACCEPTANCE.md
   - docs/adr/0057-diagrams-and-plain-english.md
+  - gui/BRANDING.md
+  - gui/README.md
+  - gui/docs/ARCHITECTURE.md
+  - gui/docs/DATA_CONTRACTS.md
+  - gui/docs/UX.md
+  - gui/docs/assets/README.md
 
 # Mermaid blocks still to be redrawn, per file. `--fix` lowers a count after
 # a block is gone; nothing raises one.
@@ -89,11 +95,6 @@ mermaid_allowed:
   dsg/pipeline/README.header.md: 1
   dsg/terraform/README.md: 5
   dsg/use_cases/Synthetic_Data_Generation.md: 1
-  gui/BRANDING.md: 2
-  gui/README.md: 3
-  gui/docs/ARCHITECTURE.md: 7
-  gui/docs/DATA_CONTRACTS.md: 4
-  gui/docs/UX.md: 4
   packages/sdfb-core/src/sdfb_core/engines/b2_library/README.md: 1
   packages/sdfb-evaluation/GUI.md: 1
   packages/sdfb-evaluation/README.md: 2
