@@ -5,7 +5,7 @@
 
 ## Context
 
-The same fact can appear in `CLAUDE.md`, `docs/`, the skills and the docstrings. Each copy can become wrong when the others change.
+The same fact can appear in `CLAUDE.md`, `docs/`, the skills and the docstrings. Each copy can become wrong when the others change. The layout of the GPU image, for example, was written in two documents and one skill.
 
 ## Decision
 
@@ -20,5 +20,6 @@ If a value must appear twice, put a comment in both places that names the source
 ## Consequences
 
 - An edit has one place to change.
-- A reader follows more links.
+- A reader follows more links, because one document alone gives less of the picture. The tables that name each home reduce that cost.
+- A reviewer can see a repeated fact and refuse it.
 - Do not build a document by copying another one. When two documents overlap, one wins and the other links to it.

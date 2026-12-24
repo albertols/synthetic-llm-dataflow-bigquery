@@ -31,7 +31,7 @@ The file is `docs/adr/NNNN-short-kebab-title.md`. Its sections are:
 | **Consequences** | What it gives, what it costs and what it forbids |
 | **Alternatives** | What we did not choose, and why (optional) |
 
-Aim for 500 words. Follow the [documentation skill](../../.claude/skills/visual-first-documentation/SKILL.md). Code cites decisions by number (`ADR 0027 D2`), so never renumber them.
+Keep it compact, and keep what you explored: options, measurements, dead ends and revisions. Follow the [documentation skill](../../.claude/skills/visual-first-documentation/SKILL.md). Code cites decisions by number (`ADR 0027 D2`), so never renumber them.
 
 ## Index
 
@@ -77,7 +77,7 @@ Read the ADR for which part a later one changed. Numbers 0049, 0052, 0053 and 00
 | [0036](0036-parent-driven-fanout-generation.md) | Children are generated from their parent's landed keys | Accepted, amended by 0037 and 0038 |
 | [0037](0037-multi-parent-children.md) | A child can have several parents | Accepted, amended by 0038 |
 | [0038](0038-measured-conflicts-adjust-the-model.md) | When the source contradicts the model, the launch adjusts the model and says so | Accepted |
-| [0039](0039-row-projection-before-the-graph.md) | A launch shows its row counts before it builds the graph | Proposed |
+| [0039](0039-row-projection-before-the-graph.md) | A launch shows its row counts before it builds the graph | Accepted |
 | [0040](0040-dsg-donation-golden-source-sync.md) | This repository is the source of the Dataflow Solution Guides copy | Accepted |
 | [0041](0041-evaluation-standalone-package.md) | Evaluation is a separate package and a separate job | Accepted |
 | [0042](0042-self-hosted-platform-gui.md) | A self-hosted GUI may read the project's tables | Accepted, extended by 0047 |

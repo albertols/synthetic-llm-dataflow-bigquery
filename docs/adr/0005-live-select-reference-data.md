@@ -4,11 +4,16 @@
 
 ## Context
 
-Both engines need real rows: `b1_rag` retrieves from them and `b2_library` fits on them. The rows can come from a live `SELECT` at each launch or from a parquet snapshot. A snapshot repeats exactly, but it needs a refresh job and a freshness rule.
+Both engines need real rows: `b1_rag` retrieves from them and `b2_library` fits on them. Fidelity and drift reports compare the result with them. Two shapes were possible:
+
+| | Live `SELECT` at each launch | Parquet snapshot in GCS |
+| :-- | :-- | :-- |
+| Repeats exactly | No: the source can change between two jobs | Yes, which a fidelity comparison needs |
+| Extra work | None | A refresh job, a freshness rule and snapshots to manage |
 
 ## Decision
 
-Each launch runs a **live `SELECT`**. The launcher takes `sampling.reference_rows_limit` rows (default 10,000), ordered by `FARM_FINGERPRINT` of the whole row. The same table contents give the same sample. A SHA-256 of the rows, `reference_digest`, goes to `validation_runs`.
+Each launch runs a **live `SELECT`**. The launcher takes `sampling.reference_rows_limit` rows (default 10,000), ordered by `FARM_FINGERPRINT` of the whole row. The same table contents give the same sample. A SHA-256 of the rows, `reference_digest`, goes to `validation_runs`. Each run can then be traced to the rows that it saw.
 
 ## How many rows
 
@@ -30,9 +35,9 @@ Each launch runs a **live `SELECT`**. The launcher takes `sampling.reference_row
 
 - There is no cache, refresh job or snapshot to manage.
 - The sample limits which source rows a run can expose, and the digest makes the set auditable.
-- When the source changes, the sample changes. Compare `reference_digest` before you compare two runs.
+- When the source changes, the sample changes, and so does the baseline of each fidelity score. Compare `reference_digest` before you compare two runs. No tool may assume a stable baseline.
 - Tests use a fixed fixture, never the live source.
-- A snapshot flag, a stratified sample and a sample registry were proposed and not built.
+- A snapshot flag for exact reruns, a stratified sample and a sample registry were proposed and not built. The snapshot is on the [roadmap](../ROADMAP.md).
 
 ## Related
 

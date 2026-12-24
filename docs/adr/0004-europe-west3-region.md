@@ -4,11 +4,11 @@
 
 ## Context
 
-Only some regions have L4 GPUs and `g2-standard-*` machines. The reference data is in the EU, so EU workers keep the reads in the region. Frankfurt is the closest region with L4 capacity.
+Only some regions have L4 GPUs and `g2-standard-*` machines. The reference data is in the EU, so EU workers keep the reads and the traffic to Google APIs in the region. That also fits an EU data-residency policy. Frankfurt is the closest region with broad L4 capacity.
 
 ## Decision
 
-- M1 Dataflow jobs run in **`europe-west3`**.
+- M1 Dataflow jobs run in **`europe-west3`**. The decision also set a default worker zone, `europe-west3-b`. No launch path sets a zone today.
 - The region is a launch setting. It is never written in Python sources of the packages or in a Dockerfile.
 
 ## Where the region is set today
