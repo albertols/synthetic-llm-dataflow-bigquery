@@ -480,7 +480,7 @@ export const knobs: KnobsFile = {
       "source_token": "batch_size",
       "related_adrs": [],
       "docs": [
-        "docs/designs/2026-07-26-ws5-generation-throughput.md"
+        "docs/RUN_PLAYBOOK.md"
       ]
     },
     {
@@ -884,10 +884,10 @@ export const knobs: KnobsFile = {
       "help": "How the 8 free-text prompt seeds are chosen. centroid = control (densest region, today). kcenter = seeds span the column's modes. kcenter_rotate = re-seeded per ladder attempt (forfeits vLLM prefix caching by design).",
       "source": "packages/sdfb-core/src/sdfb_core/config/model.py:329",
       "source_token": "pool_seed_strategy",
-      "related_adrs": [],
-      "docs": [
-        "docs/designs/2026-07-25-rag-retrieval-geometry-roadmap.md"
-      ]
+      "related_adrs": [
+        "0020"
+      ],
+      "docs": []
     },
     {
       "id": "prompt_constraints",
@@ -917,7 +917,7 @@ export const knobs: KnobsFile = {
         "0024"
       ],
       "docs": [
-        "docs/designs/2026-08-10-prompt-constraints.md"
+        "docs/DDL_CONTRACT_GUIDE.md"
       ]
     },
     {
@@ -1052,10 +1052,10 @@ export const knobs: KnobsFile = {
       "comment": "Top-k exemplars retrieved to condition the LLM's free-text inference.",
       "source": "packages/sdfb-core/src/sdfb_core/config/model.py:424",
       "source_token": "rag_top_k",
-      "related_adrs": [],
-      "docs": [
-        "docs/designs/2026-07-07-rag-layer-design.md"
-      ]
+      "related_adrs": [
+        "0017"
+      ],
+      "docs": []
     },
     {
       "id": "bge_max_length",
@@ -1489,7 +1489,7 @@ export const knobs: KnobsFile = {
         "0032"
       ],
       "docs": [
-        "docs/designs/2026-08-24-relationships-as-config.md"
+        "config/relationships/README.md"
       ]
     },
     {
@@ -1570,9 +1570,7 @@ export const knobs: KnobsFile = {
       "related_adrs": [
         "0037"
       ],
-      "docs": [
-        "docs/designs/2026-09-11-multi-parent-children.md"
-      ]
+      "docs": []
     },
     {
       "id": "fk_key_sample_floor",
@@ -4212,7 +4210,7 @@ export const knobs: KnobsFile = {
     }
   ],
   "exported_from": {
-    "commit": "bb8898120bec79efca068a9191a61ebc15ead039",
+    "commit": "fbbb2ed242dc65ec6e3778b25fd8dddadd76a462",
     "dirty": []
   }
 };
