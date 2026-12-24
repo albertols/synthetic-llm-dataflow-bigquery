@@ -1,111 +1,42 @@
-# ADR 0030 — Single-job relational generation: one Dataflow job, in-DAG FK key handoff
+# ADR 0030 — One Dataflow job generates a whole relational model
 
-**Status:** ACCEPTED (2026-08-22) — DirectRunner-proven (TDD, 1240+ tests); Dataflow run evidence pending (the scenario-2 R-series is the acceptance gate)
-**Design:** [`docs/designs/2026-08-22-fk-model-generation-scenarios.md`](../designs/2026-08-22-fk-model-generation-scenarios.md) §5 (now implemented)
-**Depends on:** [ADR 0029](0029-fk-model-scenarios-and-history-mappings.md) (scenario planner) · [ADR 0021](0021-relational-contract-in-descriptions.md) · [ADR 0028](0028-constraint-router-relational-plan.md)
-**Supersedes in part:** ADR 0029 D5's sequential-jobs execution — now the `sequential_jobs` fallback mode.
+**Status:** ACCEPTED (2026-08-22). On Dataflow: a two-table job at 10M rows ([ADR 0033](0033-pool-ladder-integrity-at-scale.md)) and a five-table job ([ADR 0037](0037-multi-parent-children.md)).
+**Supersedes:** the one-job-per-table runs of [ADR 0029](0029-fk-model-scenarios-and-history-mappings.md) D5.
+**Amends:** [ADR 0028](0028-constraint-router-relational-plan.md) P4: a composite primary key passes when one member has no bound.
+**Amended by:** [ADR 0031](0031-joint-fk-key-draws.md) (whole tuples) · [ADR 0035](0035-pk-capacity-fk-bound-members.md) (sample size) · [ADR 0036](0036-parent-driven-fanout-generation.md) (children follow parent keys) · [ADR 0045](0045-whole-model-launches.md) (batches).
+**More:** [full text](https://github.com/albertols/synthetic-llm-dataflow-bigquery/blob/v0.14.0/docs/adr/0030-single-job-relational-generation.md) · [design doc](https://github.com/albertols/synthetic-llm-dataflow-bigquery/blob/v0.14.0/docs/designs/2026-08-22-fk-model-generation-scenarios.md), both at v0.14.0
 
 ## Context
 
-Scenario 2 (one landing table whose contract chains a relational model)
-executed as N sequential Dataflow jobs, paying the measured **911 s
-launch+boot against 353 s of generation** (ADR 0028 figures,
-`make_constraint_router_figures.py::PHASES`) once PER TABLE — ~91 min of
-pure overhead on the 6-table model — and igniting a fresh vLLM fleet
-each time. The owner's directive: one Dataflow execution must carry the
-whole model (and multi-table independent sets), at
-dozens-to-hundreds-of-millions of rows, with generation, RAG chunking,
-free-text pools, validation and DLQ all per table — and the logs must
-make every configuration and every table's columns unambiguous.
+One job per table paid the start of the job, the workers and vLLM for each table. That start took 911 s, against 353 s of generation (`make_constraint_router_figures.py::PHASES`). A model of six tables would lose about 91 minutes.
 
 ## Decision
 
-**D1 — one pipeline, N label-namespaced subgraphs.**
-`build_relational_pipeline(p, [TableSpec…])` composes each table's FULL
-existing subgraph (pool branch, RAG branch, generate, record/Pandera
-validation, EnforceUniqueness, DLQ, BlockerGate, sinks) onto one Beam
-pipeline, every transform label prefixed by the landing table name.
-One worker fleet and ONE vLLM server per worker serve every table's
-LLM work (`VLLMModelClient` is port-idempotent per worker; the ADR 0028
-router already minimizes which columns need it).
+**D1. One pipeline holds one subgraph per table.** [`pipeline.py::build_relational_pipeline`](../../packages/sdfb-beam/src/sdfb_beam/pipeline.py) puts the landing table name in front of each Beam label. Pools, retrieval, validation, DLQ, gate and sinks stay separate per table. One fleet serves all tables, with one vLLM server per worker.
 
-**D2 — parent keys are an in-DAG side input.** A child's enforced FK
-edge consumes its parent's LANDED (post-EnforceUniqueness) rows:
-ref-column tuples → `Distinct` (skipped when the ref tuple IS the
-parent PK — already unique) → `Sample.FixedSizeGlobally(100 000)`
-(mirrors `io/fk_pools._DEFAULT_LIMIT`) → an `AsSingleton`
-`{child_col: (values…)}` side input
-([Beam side inputs](https://beam.apache.org/documentation/programming-guide/#side-inputs)).
-The side input is also the ordering barrier: the runner cannot schedule
-child generation before the parent's keys exist — parents-first without
-`Wait.on` or BQ round-trips, referential integrity by construction.
-Side inputs are process()-scoped, so the child's engine build defers to
-the first bundle (`GenerateRecordsDoFn.expect_fk_side`; the
-setup()-builds-engines rule is relaxed by exactly one hop, still
-once-per-instance). An EMPTY parent pool raises loudly — a child never
-silently degrades to marginals.
+**D2. A parent hands its landed keys to the child inside the job.** The keys arrive after the parent's uniqueness check, as a [side input](https://beam.apache.org/documentation/programming-guide/#side-inputs).
 
-**D3 — routing.** `--multi_table_mode=single_job` (default; CLI +
-Composer Param + Flex metadata) sends any multi-table plan — a
-scenario-2 closure or independent scenario-3 sets — through
-`_run_relational_job`; `sequential_jobs` keeps the ADR 0029 per-table
-loop as the fallback. Driver prep is one shared seam
-(`_prepare_table_spec`); in-set parents skip the BQ FK-pool load
-entirely (their keys are in-DAG), external parents keep the ADR 0021
-landed-read + loud empty check.
+- The side input also orders the work: the child cannot start before the parent keys exist.
+- A `Distinct` runs first, unless the columns contain the parent's primary key.
+- The side input holds a sample of the parent keys, not all of them.
+- An empty parent stops the run.
+- **This path now serves `independent` edges only.** A driving parent hands over its keys as requests (ADR 0036).
 
-**D4 — execution visibility.** (a) `launch_config`: ONE indent-2 block
-logging every arg plus the resolved plan (scenario, table order,
-run_ids, derived FK activation, warnings) — pasted `_full_report.md` /
-`worker_logs.jsonl` answer "what was enabled?" without arg
-archaeology. (b) Every engine/DoFn milestone in a multi-table run
-carries `table=<LANDING_NAME>` via a ContextVar scope (DoFn-set;
-propagated into pool-ladder threads by executor initializer). (c)
-Pretty payloads (`generation_plan_pretty`, `relational_e2e`) qualify
-column keys as `<LANDING_NAME>.<col>` when multiple tables run —
-mechanical oss/ replacements, zero ambiguity. (d) Per-table run_ids
-(`<base>-NN-<table>`) keep DLQ and `validation_runs` rows attributable
-with no schema change. `generation_plan` remains the per-table point of
-truth for what generates (numeric / temporal / categorical /
-shaped_identifier / freetext ± constraints), and
-`prompt_constraints_found` stays once-per-table-per-column under the
-existing once-guard.
+**D3. `--multi_table_mode` chooses the shape.** `single_job` is the default. `sequential_jobs` runs one job per table, parents first, and stops at the first failure.
 
-## Alternatives rejected
+**D4. The logs say what ran, per table.**
 
-- **Sequential jobs (status quo)**: N× the 911 s boot + N× vLLM
-  ignition; kept only as the fallback mode.
-- **`Wait.on` + BQ landed reads between stages in one job**: pays a
-  write-then-read round-trip per edge and couples stages to load-job
-  timing; the side input is strictly simpler and stronger.
-- **Joint FK tuple side inputs**: the in-DAG sampler sees aligned
-  tuples, so joint draws are now CHEAP to add — but engines draw
-  per-column today (recorded v1 semantics, `io/fk_pools.py`); changing
-  the draw math belongs to its own evidence-backed follow-up.
-- **Per-table Dataflow templates fan-out from the launcher**
-  (multi-job-from-one-launcher): unvalidated flex-launcher platform
-  behavior; the single pipeline avoids the question entirely.
+- `launch_config` holds each argument and the resolved plan in one block.
+- Engine and DoFn milestones carry `table=`.
+- Each table has its own run id, `<base>-NN-<table>`, in the DLQ and in `validation_runs`.
 
 ## Consequences
 
-- One boot, one ignition, shared prefix cache across every table's
-  pool builds; the wave parallelism of ADR 0029 becomes runner-level
-  parallelism inside one job.
-- **Shared fate**: any table's BlockerGate raise fails the whole job
-  (FILE_LOADS commits are per-load-job — partial landings possible on
-  failure, as today). Per-child cancellation needs Stage-3 work.
-- Composite FKs keep per-column independence (v1); single-column edges
-  are exact — the child samples only landed parent keys.
-- DirectRunner-proven end to end (child FK containment asserted against
-  disjoint reference values); T4/L4 Dataflow evidence is the acceptance
-  gate before this becomes the recommended production path.
-- `runs` interpreters gain three new anchors:
-  `launch_config`, `relational_single_job`, and `table=`-tagged
-  milestones.
-- **Amends ADR 0028 P4** (2026-08-22 first single-job launch evidence):
-  the PK capacity check is now TUPLE-product-aware and route-aware — a
-  composite PK passes when any member's generator is unbounded, and a
-  non-STRING member with a cosmetic clause (A_TABLE's numeric
-  `A_COL_002`, `examples=['20']`) no longer reads as a 512-value
-  pool; enum `values` clauses contribute their domain size. The
-  2026-08-21 single-capped-PK failure mode still stops identically.
+- The job pays one start and one vLLM start for all tables.
+- **An explicit launch shares its fate:** one table that fails its gate fails the job. Tables that already loaded stay loaded. A whole-model batch records the verdict instead (ADR 0045).
+- A landed parent outside the launch still gives its keys through a BigQuery read (ADR 0031).
+
+## Alternatives
+
+- **`Wait.on` and a BigQuery read between stages:** one write and one read per edge, and the stages would depend on load-job timing.
+- **Several jobs from one Flex launcher:** nobody had validated that behaviour.

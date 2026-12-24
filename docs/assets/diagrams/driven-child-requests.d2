@@ -1,0 +1,26 @@
+# Claim: a child is generated from the landed keys of its driving parent;
+# each other parent joins before the split, or feeds the engine a pool.
+# Code: sdfb_beam/pipeline.py::_driven_requests, ::_conditional_candidates;
+#       sdfb_core/engines/fanout.py::key_rows, ::spans_of
+...@_style
+direction: down
+
+driving: "Driving parent\nlanded rows" {class: data}
+cond: "Conditional parent\nlanded rows" {class: data}
+indep: "Independent parent\nlanded rows" {class: data}
+
+keys: "Distinct keys" {class: beam}
+cands: "Candidates per\nshared value, capped" {class: beam}
+rows: "Draw the row count\nof each key" {class: beam}
+slices: "Cut hot keys, spread,\npack by rows" {class: beam}
+gen: "Generate child rows\none request, one batch" {class: beam}
+pool: "Pool of whole keys\nside input" {class: beam}
+
+driving -> keys: {class: flow}
+cond -> cands: {class: flow}
+cands -> rows: "join by shared value" {class: flow}
+keys -> rows: {class: flow}
+rows -> slices: {class: flow}
+slices -> gen: {class: flow}
+indep -> pool: {class: flow}
+pool -> gen: {class: flow}

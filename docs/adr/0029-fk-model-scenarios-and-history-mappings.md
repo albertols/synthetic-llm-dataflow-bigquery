@@ -1,124 +1,54 @@
-# ADR 0029 — FK-model generation scenarios, visual relational logging, history mappings
+# ADR 0029 — Two inputs decide what a relational launch generates
 
-**Status:** ACCEPTED (2026-08-22, rev B same day) — Stage 1 implemented (TDD); rev B simplifies the launch UX after owner feedback (minimal inputs, derived activation); Stage 2 (single-job multi-table DAG) deferred to its own ADR after run evidence
-**Design:** [`docs/designs/2026-08-22-fk-model-generation-scenarios.md`](../designs/2026-08-22-fk-model-generation-scenarios.md)
-**Depends on:** [ADR 0021](0021-relational-contract-in-descriptions.md) · [ADR 0028](0028-constraint-router-relational-plan.md)
-**Scope note:** opens M2 multi-table territory on the owner's direction (CLAUDE.md constraint 5); Stage 1 stays on ADR 0021's parent-first mechanism.
+**Status:** ACCEPTED (2026-08-22).
+**Depends on:** [ADR 0021](0021-relational-contract-in-descriptions.md), [ADR 0028](0028-constraint-router-relational-plan.md).
+**Amended by:** [ADR 0030](0030-single-job-relational-generation.md) (D5: one job) · [ADR 0032](0032-relationships-as-config.md) (D2, D3: a YAML model) · [ADR 0045](0045-whole-model-launches.md) (whole models).
+**More:** [full text](https://github.com/albertols/synthetic-llm-dataflow-bigquery/blob/v0.14.0/docs/adr/0029-fk-model-scenarios-and-history-mappings.md) · [design doc](https://github.com/albertols/synthetic-llm-dataflow-bigquery/blob/v0.14.0/docs/designs/2026-08-22-fk-model-generation-scenarios.md), both at v0.14.0
 
 ## Context
 
-The first PK+FK run (ADR 0028 context) showed a declared FK silently
-inactive; the production-shaped target is a 6-table relational model
-(`docs/assets/fk_relationship_example.{png,tf}`, not published /
-gitignored: composite PK/FKs, one
-join key absent from every DDL) plus dozens of unrelated tables to
-follow. Three gaps: (1) no user-facing switch between relational and
-isolated generation, and no log surface showing the relationship model a
-run actually resolved; (2) multi-table orchestration was
-sequential-only, with the FK graph logic private to `run_tableset.py`
-and blind to landing-dataset-style refs; (3) report redaction invented
-fresh `COL_NNN` aliases per job, so cross-run comparisons and diagrams
-could not stay consistent, and every report re-derived the relationship
-drawing from scratch.
+The first run with a foreign key (FK) reported 0 orphans, but the FK was not active and no log line said so. An operator had no switch between related and isolated tables. Each report also invented new table aliases, so two reports could not be compared.
 
 ## Decision
 
-**D1 (rev B) — two inputs describe every scenario**: `landing_table`
-(one FQN or a comma-separated list) + `generate_fk_relationships`
-(default `true`); everything else derives. The scenarios:
+**D1. The landing table and `--generate_fk_relationships` (default `true`) decide the launch.** The launcher derives the rest and logs it as `launch_scenario`.
 
-1. *one table + `false`* — that table only; declared enforced edges
-   ignored LOUDLY (`fk_generation_disabled` + plan warning).
-2. *one table + `true`* — no declared relationships in its component ⇒
-   behaves exactly like 1, zero friction; relationships ⇒ the launcher
-   expands the launch to the table's whole connected component
-   (informational edges count for GROUPING, never for ORDER) and runs
-   it parents-first, per-table run_ids suffixed, one
-   `launch_scenario` milestone stating the plan.
-3. *many tables + `false`* — each independently, given order (the
-   dozens-of-unrelated-tables path). With `true`: union of components,
-   deduped, ordered.
+| Scenario | Landing tables | Flag | What the launch generates |
+| :-- | :-- | :-- | :-- |
+| 1 | one | `false` | That table alone. A WARNING names each enforced edge that it ignores. |
+| 2 | one | `true` | Its whole connected component, parents first. A table without relationships runs as in scenario 1. |
+| 3 | several | `false` | Each table on its own, in the given order. |
+| 3b | several | `true` | The union of their components, parents first. |
 
-**`fk_parent_landing` is no longer a user input**: parents land in the
-`landing_table`'s own dataset, so it derives
-(`derive_fk_parent_landing`); the CLI/Param stays as an EXPERT override
-for cross-dataset parents only. The P6 preflight refusal and the
-`skip` sentinel are REMOVED — activation is verified where pools load
-(`assert_fk_pools_nonempty`: an unlanded/empty parent is a loud,
-actionable stop naming the missing refs). Component membership comes
-from a landing-dataset contract scan (offline injectable via
-`--fk_contracts_json`); a scan failure degrades loudly
-(`fk_discovery_unavailable`) to single-target planning, never blocking
-a run that used to work.
+![What each scenario generates](../designs/assets/relationships-scenarios.png)
 
-**D2 — one FK-model definition.** `sdfb_core/contracts/fk_model.py`
-owns the graph (nodes, edges, external parents, parents-first levels,
-`model_sha12`, mermaid renderer); `run_tableset`, the launcher and the
-workers all render from it. Ref resolution falls back to unique
-table-name match (contracts name refs by the LANDING dataset; sets list
-SOURCE FQNs — the prior suffix-only match silently dropped such edges).
+*One model, four launches. The planner is `run_pipeline.py::plan_launch`.*
 
-**D3 — informational FK edges.** `ForeignKey.informational: true`
-declares a relationship whose join key is absent from the DDL
-(JOIN_KEY-class): drawn dashed in every diagram, excluded from P2/P3/P6,
-FK pools, orphan rules, and wave ordering. Visibility without
-unenforceable promises.
+- Parents land in the dataset of the landing table, so the launcher derives `fk_parent_landing`. The flag `--fk_parent_landing` stays for a parent in another dataset.
+- An empty parent stops the run where its keys load. The message names the missing parents.
 
-**D4 — the model is visible in Dataflow logs as mermaid.**
-`fk_model_pretty` (via `log_milestone_text`: greppable header carrying
-`model_sha12`, pasteable `flowchart` body) launcher-side after preflight
-and worker-side next to `relational_e2e`, under the once-per-plan guard.
+**D2. One module owns the graph.** The launcher, the workers and `scripts/run_tableset.py` read the same registry. Today it is [`relationships.py::RelationshipRegistry`](../../packages/sdfb-core/src/sdfb_core/contracts/relationships.py).
 
-**D5 — waves, not just order.** `run_tableset.py` plans parents-first
-waves from the model; `--max-parallel` runs a wave's FK-independent
-tables concurrently (bounded by quota), waves stay sequential, first
-failure aborts the remainder. `--emit-trigger-configs` writes the
-ordered Airflow confs for the Composer path (the DAG itself stays
-single-table). The set's model lands as
-`runs/fk_models/<sha12>.mmd`.
+**D3. An edge can be documented without being enforced.** It appears in the model and draws no keys. Use it when the schema lacks the join key. Today the flag is `enforced: false`. A documented edge still groups tables, but never orders them.
 
-**D6 — one persistent alias registry replaces per-job `mapping.json`.**
-`runs/history_mappings_replacement.json` (LOCAL-ONLY decode
-key; the tree is gitignored): prefixes `A…Z, AA, …` in first-arrival
-order, columns `<PREFIX>_COL_NNN` in DDL order, aliases immutable,
-out-of-DDL fields `retained`. `scripts/e2e/history_mappings.py` owns
-assignment; `e2e_bundle_export.py --history-mappings` presets the
-redaction mapping from it (presets win over role naming) and stops
-writing `mapping.json`. Reports embed `fk_models/<sha>.mmd` verbatim
-when the sha matches (prompt §5.5) — diagrams are recycled, never
-redrawn.
+**D4. The logs show the resolved model.** Today it is the `relationship_model` card, on the launcher and on the workers.
 
-## Alternatives rejected
+**D5. `run_tableset.py` runs one job per table, in parent-first waves.** `--max-parallel` bounds a wave, and the first failure stops the next waves. `--emit-trigger-configs` writes the ordered Airflow configurations. A normal launch now uses one job instead (ADR 0030).
 
-- **Single-job multi-table DAG now**: the biggest boot-amortization win
-  (911 s boot vs 353 s generation, measured), but a major DAG-shape
-  change with zero run evidence; ADR 0021 chose per-table jobs for
-  failure isolation. Staged: design sketch in the doc (§5), own ADR
-  after Stage-1 evidence.
-- **Enforcing JOIN_KEY-style edges via synthesized join columns**: the
-  column does not exist in the schema; inventing it would change the
-  landing contract. Documentation-only edges cover the need.
-- **Per-model mapping files (one registry per FK model)**: unrelated
-  tables arrive continuously; a single first-arrival sequence avoids
-  prefix collisions across models and keeps "dozens of new tables"
-  append-only.
-- **Rendering diagrams as PNGs in logs**: Cloud Logging is text;
-  mermaid source is diffable, greppable, and pasteable — and the report
-  layer already renders mermaid.
+**D6. One alias registry serves every report.** [`history_mappings.py`](../../scripts/e2e/history_mappings.py) gives each real table a prefix in order of arrival: A to Z, then AA. Columns become `<PREFIX>_COL_NNN` in DDL order.
+
+- An alias never changes. New columns go at the end.
+- A field outside the DDL is `retained`: redaction leaves it as it is.
+- The commands are `seed-example`, `adopt` and `assign`.
+- The registry holds real names, so it stays on the local disk. **Never commit it.**
 
 ## Consequences
 
-- Every run states its relational mode and shows its resolved model;
-  "0 orphans" can no longer be misread when FK generation was off.
-- The 6-table model runs as 3 waves (`[A,C] → [B,D,E] → [F]`) with up
-  to 3 parallel jobs mid-wave; trigger-conf emission gives Composer launches the
-  same order without new Composer machinery.
-- Report aliases become stable across all future runs; the exporter's
-  role-based `PK_COL`/`ID_COL` naming is legacy (still used without the
-  registry).
-- New surfaces tested laptop-side: fk_model graph/mermaid/levels,
-  informational enforcement skips, flag resolution, waves/abort,
-  trigger-conf emission, registry assignment/rollover/adopt, preset
-  redaction.
-- Stage 2 (side-input parent keys, one boot per model) is the recorded
-  follow-up, gated on Stage-1 run measurements.
+- Each run states its relational mode, so "0 orphans" cannot hide an inactive FK.
+- Aliases stay equal across reports, and diagrams can be reused.
+
+## Alternatives
+
+- **Synthesize the missing join column:** it would change the landing schema.
+- **One alias file per model:** prefixes would collide as new tables arrive.
+- **Diagrams as images in the logs:** Cloud Logging holds text.
