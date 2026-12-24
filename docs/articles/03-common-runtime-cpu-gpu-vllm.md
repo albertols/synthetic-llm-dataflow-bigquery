@@ -27,7 +27,7 @@ figures:
   - docs/designs/assets/vllm-serving-engine-stats.png
   - docs/designs/assets/vllm-serving-kv-budget.png
   - docs/assets/diagrams/pool-checks.svg
-  - docs/designs/assets/sdk-containers-topology.png
+  - docs/assets/diagrams/sdk-containers.svg
   - docs/designs/assets/throughput-gil-ceiling.png
   - docs/designs/assets/throughput-setup-cost.png
   - docs/designs/assets/throughput-evolution.png
@@ -250,7 +250,7 @@ start and embedding. That fixed the GPU and created a ceiling: eight threads on 
 *`single` runs one interpreter per worker. `multi` runs one per vCPU, and a port mutex lets
 one of them start the vLLM server that all of them share:*
 
-![sdk_containers topology](../designs/assets/sdk-containers-topology.png)
+![With single, one Python process holds one engine; with multi, there is one process per vCPU, each with its own engine; both use one vLLM server on the GPU](../assets/diagrams/sdk-containers.svg)
 
 *One interpreter per worker bounded generation. Eight measured 3× the fleet
 rate at four workers. The hatched bar is the linear 8× projection:*

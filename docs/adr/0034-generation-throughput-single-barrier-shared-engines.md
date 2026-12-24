@@ -45,7 +45,7 @@ A parent and a child table of 10M rows each took 93.8 minutes with cold stores a
 
 **D6 — `sdk_containers=multi` is safe.** One process per worker starts the vLLM server: the one that binds a loopback port (`vllm_spawn_lock_acquired`). The others wait, then use that server ([ADR 0014](0014-vllm-model-client-owns-server.md)). A process that ends leaves the server running (`vllm_server_kept_alive`), because it cannot see who else uses it.
 
-![Threads, engines and the vLLM server inside one worker, with one SDK process and with eight](../designs/assets/sdk-containers-topology.png)
+![With single, one Python process holds one engine; with multi, there is one process per vCPU, each with its own engine; both use one vLLM server on the GPU](../assets/diagrams/sdk-containers.svg)
 
 | `sdk_containers` | Default in |
 |---|---|

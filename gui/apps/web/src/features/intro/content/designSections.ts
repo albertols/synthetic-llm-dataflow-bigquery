@@ -80,8 +80,8 @@ export const DESIGN_SECTIONS: readonly DesignSection[] = [
     },
     visual: {
       kind: "image",
-      file: "generation-plan-routing.png",
-      alt: "generation_plan — how every column gets its synthesis strategy",
+      file: "engines-overview.svg",
+      alt: "b1_rag and b2_library build value pools and sample every row without the model; b5 fine-tunes once per table",
     },
     explore: { label: "Explore the RAG layer", target: { tab: "rag" } },
   },
@@ -103,8 +103,8 @@ export const DESIGN_SECTIONS: readonly DesignSection[] = [
     ],
     visual: {
       kind: "image",
-      file: "runtime-fleet-topology.png",
-      alt: "One worker pool, every stage — what Dataflow starts for a run, and what each GPU worker pulls",
+      file: "vllm-start-sequence.svg",
+      alt: "The first model call copies the weights and starts the vLLM server; later calls only send requests",
     },
     explore: {
       label: "Serving knobs",
@@ -184,8 +184,8 @@ export const DESIGN_SECTIONS: readonly DesignSection[] = [
     },
     visual: {
       kind: "image",
-      file: "validation-guardrails.png",
-      alt: "Three lines of defense — the guardrail between the LLM and the lakehouse",
+      file: "validation-lines.svg",
+      alt: "Valid rows land, rejected rows go to the DLQ, and the blocker gate runs after the load commits",
     },
     explore: {
       label: "Guardrail knobs",

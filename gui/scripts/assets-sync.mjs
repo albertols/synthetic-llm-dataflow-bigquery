@@ -25,6 +25,9 @@ export const ASSETS = [
   "docs/assets/diagrams/architecture-overview.svg",
   "docs/assets/diagrams/gui-read-path.svg",
   "docs/assets/diagrams/package-map.svg",
+  "docs/assets/diagrams/engines-overview.svg",
+  "docs/assets/diagrams/vllm-start-sequence.svg",
+  "docs/assets/diagrams/validation-lines.svg",
   "docs/designs/assets/fanout-generation.png",
   "docs/designs/assets/multi-parent-candidate-cap.png",
   "docs/designs/assets/fk-orphan-rate.png",
@@ -59,16 +62,15 @@ export const ASSETS = [
   // Evaluation (EVALUATION tab).
   "docs/designs/assets/eval-dcr-nndr.png",
   "docs/designs/assets/eval-ks-vs-wasserstein.png",
-  // Article diagrams (draw.io exports).
+  // Article diagrams (D2) and the mascot.
   "docs/articles/assets/beam-firefly-mascot.png",
-  "docs/articles/assets/rag-end-to-end-flow.png",
-  "docs/articles/assets/rag-faiss-data-path.png",
-  "docs/articles/assets/rag-chunk-identity.png",
-  "docs/articles/assets/validation-guardrails.png",
-  "docs/articles/assets/generation-plan-routing.png",
-  "docs/articles/assets/freetext-pool-ladder.png",
-  "docs/articles/assets/runtime-fleet-topology.png",
-  "docs/articles/assets/runtime-cpu-gpu-sequence.png",
+  "docs/assets/diagrams/rag-branches.svg",
+  "docs/assets/diagrams/seed-retrieval.svg",
+  "docs/assets/diagrams/sample-digest-keys.svg",
+  "docs/assets/diagrams/column-routes.svg",
+  "docs/assets/diagrams/pool-loop.svg",
+  "docs/assets/diagrams/worker-pool.svg",
+  "docs/assets/diagrams/run-sequence.svg",
 ];
 
 const MARKS_NOTE =
