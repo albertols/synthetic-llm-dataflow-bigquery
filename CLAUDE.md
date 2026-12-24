@@ -191,25 +191,19 @@ M1 is complete end to end, laptop and Dataflow. The work since has been relation
 
 ## Documentation convention — visual first
 
-Design docs are **visual documents**, not prose with optional pictures. Any doc
-covering geometry/math (embedding trigonometry, sampling distributions,
-quantile bounds), architecture/DAG shape, or a new config flag MUST carry
-rendered figures, inline mermaid, and a diagram per flag mode — a parameter
-table alone is not sufficient. A stale figure is worse than none.
+**Load the `visual-first-documentation` skill before you write, shorten or
+illustrate any document** ([ADR 0057](docs/adr/0057-diagrams-and-plain-english.md)).
+In short:
 
-**The method is owned by the `visual-first-documentation` skill**
-(`.claude/skills/visual-first-documentation/SKILL.md`): the source-of-truth
-chain (a measured number is typed exactly once, in a figure script's `MEASURED`
-block), the document contract, the form heuristic, and the claim-per-figure
-rule that lets milestone reports, decks, and articles be *assembled* from the
-same assets instead of redrawn. Load it before writing or updating such a doc.
+- **Figures first.** draw.io for the main architecture figures, D2 for modules,
+  flows and sequences, both in `docs/assets/diagrams/`. No new mermaid block.
+  A config flag gets one panel per value. A stale figure is worse than none.
+- **Colour names the technology:** orange Beam, blue Google Cloud, purple vLLM,
+  green NVIDIA, slate our Python. Icons come from `docs/assets/icons/` only.
+- **Short plain English:** at most 25 words in a sentence, active voice, one name
+  per thing, no hyperbole. Acronyms and common technical terms are welcome.
+- **A measured number is typed once,** in the `MEASURED` block of a figure script.
+- **Cite the primary source** (paper, vendor page) in the ADR or design document.
+  Code comments name the ADR, never the URL.
 
-Apply the same rule when *explaining* this work in conversation: lead with the
-diagram or worked geometry, then the prose.
-
-**Cite primary sources.** A design decision that leans on an external method
-(a paper, an algorithm, a vendor mechanism like vLLM prefix caching or BQ
-HLL++) links the primary source at the decision site — ADRs and design docs
-carry the links; code comments name the ADR, not the URL. First applied
-repo-wide in [ADR 0022](docs/adr/0022-stats-driven-generation.md). The rule
-lives in the `visual-first-documentation` skill (§ Citations).
+When you *explain* this work in conversation, lead with the figure too.

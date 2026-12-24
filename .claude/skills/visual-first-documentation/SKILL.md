@@ -1,254 +1,115 @@
 ---
 name: visual-first-documentation
-description: Use when writing or updating a design doc, ADR, milestone report, run postmortem, deck, or article that carries measured numbers, geometry/math, architecture, or a new config flag — and when a figure or diagram would carry the claim better than prose.
+description: Use when writing, updating or shortening any document of this repository (README, DESIGN.md, ADR, design doc, how-to, article, report, PR description with a figure), when drawing or redrawing an architecture, module, flow or sequence diagram, when replacing a mermaid block, and when adding a config flag that needs an explanation.
 ---
 
 # Visual-first documentation
 
-## Overview
+A reader gets the answer from the figure and the first sentence. The rest is
+detail, and it is short. Decision: ADR 0057.
 
-A technical document is a **derived artifact** of measured evidence and code —
-not prose that happens to quote numbers. Every quantitative claim traces to one
-regenerable source, every figure regenerates from a committed script, and the
-same asset set ladders from design doc → milestone report → deck/article
-without anything being redrawn.
+**Two sources of truth.** A measured number is typed once, in a figure script.
+A diagram is drawn once, in a `.drawio` or `.d2` file. Everything else shows them.
 
-**Core principle: a number is typed once, in one file, and everything
-downstream is generated from it.** A stale figure is worse than no figure.
+## Work in this order
 
-**REQUIRED SUB-SKILL:** Use `dataviz` before writing any chart code — it owns
-form choice, palette, marks, and the validator. Do not restate its rules here.
+1. **Read the code** that the document describes. Old text is a claim, not evidence.
+2. **Write the claim** of each figure in one sentence. No claim, no figure.
+3. **Choose the form** (next table) and draw it.
+4. **Write the text** around the figures, with the English rules below.
+5. **Look at every figure** you rendered, at the width a page gives it (900 px).
+6. **Run the checks** (last section).
 
-## The source-of-truth chain
+## Choose the form
 
-This is the whole skill in one table. Each layer is generated from the one
-above it; a measured number appears in exactly one place.
+| The reader asks | Use |
+| :-- | :-- |
+| What is this system and what is around it? | draw.io architecture figure |
+| Which modules or stages are there, and what goes between them? | D2, top-down or left to right |
+| Who calls whom, in what order? | D2 sequence |
+| Which case am I in? | table, or D2 decision tree from 4 cases up |
+| What does this flag change? | one D2 figure with one group per value |
+| How big, how fast, how distributed? | chart from `scripts/doc/make_<topic>_figures.py` |
+| What are the values, names or limits? | table |
+| Is it one number? | one sentence |
 
-| Layer | Lives in | Rule |
-|---|---|---|
-| Raw evidence | `runs/<JOB_ID>/` (local, gitignored); release-promoted copies in `docs/releases/<version>/evidence/<JOB_ID>/` | immutable; never edited |
-| Derived constants | `scripts/doc/make_<topic>_figures.py` → `MEASURED` block | **the only place a measured number is typed** |
-| Figures | `docs/designs/assets/<topic>-*.png` | generated only; never hand-edited |
-| Narrative | `docs/designs/<date>-<topic>.md` | cites figures; no orphan numbers |
-| Decision | `docs/adr/NNNN-*.md` | links the design doc; records decision + consequences only |
+**One level per figure** ([C4 model](https://c4model.com/diagrams)): context
+(the system and its neighbours), container (jobs, servers, stores), component
+(modules and stages in one job). Do not put a function name in a context figure.
 
-A superseding run is therefore a **one-place edit**: update `MEASURED`, re-run
-the script, and the doc is true again.
+Never add a mermaid block. CI counts the ones left, and the count only goes down.
 
-## Document contract
+## Draw
 
-Produce these parts, in this order. The contract is what makes the doc
-assemblable into a report or deck later.
+Read [`references/diagrams.md`](references/diagrams.md) before you draw: the D2
+skeleton, the classes, the icons, how to render and what goes wrong.
 
-1. **Status banner** — `DESIGN / ACCEPTED / SUPERSEDED`, plus companion links
-   (what this depends on, supersedes, or promotes).
-2. **Evidence** — what was measured, named run ID, and the figure that shows it.
-3. **Architecture or geometry** — mermaid for shape, PNG for math.
-4. **Each flag or knob** — *one panel per mode*. A parameter table alone does
-   not satisfy this; the reader must see what each value does.
-5. **Acceptance criteria** — falsifiable, keyed to milestones that already exist
-   in the code.
-6. **Figure provenance** — regeneration command, palette note, and a table of
-   figure → file → content.
+- **Colour names the technology:** orange Beam, blue Google Cloud, purple vLLM,
+  green NVIDIA, slate our Python, white plain data. Never use it for status.
+- **At most 9 boxes, 3 lines per box, 5 words per arrow.** More means two figures.
+- **Icons come from `docs/assets/icons/`** and always have a name beside them.
+  Not allowed: the NVIDIA logo, the Beam logo, an icon that is not in `icons.yaml`.
+- **Alt text says what the figure says**, not what it is ("Architecture diagram").
 
-## Concept figures — teaching the mechanism, not reporting a run
+For a chart, load the `dataviz` skill first. Then follow
+[`references/charts.md`](references/charts.md) for measured and concept figures.
 
-Evidence figures (above) carry measured numbers. A second class exists:
-**concept figures** demonstrate the *mathematics or mechanism* behind a
-design decision — entropy vs distinct-count, inverse-CDF geometry, DKW
-sampling error, retrieval cones. They make a design doc double as learning
-material (entry level through research level) and they are held to the same
-regeneration discipline:
+## Write
 
-- Generated by the same committed `scripts/doc/make_<topic>_figures.py`, from a
-  **`CONCEPT` block**: seeded, deterministic, parameters annotated with *why
-  those values illustrate the mechanism*. Never `Date.now()`-style
-  nondeterminism; re-running the script must reproduce the pixel-identical
-  figure. A concept figure carries NO measured numbers — if a run's number
-  belongs in it, it is an evidence figure and needs `MEASURED`.
-- **Reuse before redraw**: check `docs/designs/assets/` first — concept
-  figures are repo-wide shared assets (the DKW error curve, the retrieval
-  geometry set). Link the owning doc; never generate a second copy of a
-  concept the asset set already teaches.
-- **Two-audience caption**: one sentence of intuition (entry level), one
-  formal sentence with the definition/inequality and its primary-source
-  citation (research level, per § Citations).
-- **Code-linked**: the caption or surrounding prose names the exact code
-  site that implements the mechanism (`module.py::function`). A concept
-  figure with no implementing code named is decoration — cut it.
-- The claim-per-figure rule applies unchanged: write the one-sentence claim
-  before generating.
+The rules follow [ASD-STE100](https://www.asd-ste100.org/), adapted to software.
 
-## Choosing the form
+- One idea per sentence. At most **20 words** in an instruction, **25** elsewhere.
+- Active voice, present tense. Name the actor: "The launcher drops the key."
+- One name per thing. Do not alternate "job", "run" and "launch" for variety.
+- Acronyms and common GenAI, Big Data and full-stack terms are welcome.
+- No hyperbole, no filler, no history of how the text came to be.
+- State limits next to the claim: "proved on the local stack, not on a GPU".
+- Instructions are numbered steps that start with a verb. Facts are not steps.
+- Bold is for the words a reader scans for, not for whole paragraphs.
 
-| The claim is about… | Use | Why |
-|---|---|---|
-| Pipeline/DAG shape, control flow, decision tree | **inline mermaid** | diffable in git, no binary asset, renders everywhere |
-| Math, geometry, distributions, measured magnitudes | **generated PNG** | needs real axes and real numbers |
-| Cloud architecture with GCP services, audience-facing/Medium figures, any diagram mermaid renders cramped | **drawio → exported PNG** | official GCP icons, full layout control; Medium cannot render mermaid |
-| Enumerable facts with no magnitude relation | **table** | a chart would add nothing |
-| A single number that *is* the point | **one sentence** | resist charting one value |
+## Give each document one job
 
-## Mermaid house style — icons + node classes
+| Document | Its one job | Words, at most |
+| :-- | :-- | --: |
+| README | what it is, proof, first command, where to go next | 1,200 |
+| `docs/DESIGN.md` section | the claim, one figure, what follows from it, the code | 400 |
+| ADR | context, decision, consequences, alternatives | 500 |
+| Design doc | evidence and geometry behind one ADR | 1,500 |
+| How-to | one task from start to a checked result | 800 |
+| Reference | every value of one thing, in tables | no limit |
 
-Inline mermaid is diffable and renders on GitHub, but unstyled boxes make a
-Beam DAG, a BigQuery table and a plain value look identical. Every mermaid
-diagram in this repo uses ONE shared visual vocabulary so a reader who has
-seen one diagram can read them all. First applied:
-`docs/designs/2026-08-05-freetext-expansion-modes.md`.
+A document over its limit has two jobs. Split it, or link the page that owns the
+other one. Another page owns the fact? Link it, do not repeat it ([ADR 0007](../../../docs/adr/0007-dry-documentation-policy.md)).
 
-**Node classes** (declare the `classDef` block inline in EVERY diagram —
-GitHub renders each fence standalone; explicit `fill` + `color` keeps both
-light and dark themes legible):
+**A config flag** needs its default and a figure with one group per value. Name
+the log line or column that shows which value ran, and the code that reads it.
 
-```text
-classDef beam  fill:#eb6834,color:#fff,stroke:#b44f26
-classDef cpu   fill:#1baf7a,color:#fff,stroke:#127a55
-classDef gpu   fill:#7a3fd1,color:#fff,stroke:#5a2f9d
-classDef store fill:#2a78d6,color:#fff,stroke:#1d5599
-classDef data  fill:#6b7280,color:#fff,stroke:#4b5563
-```
+## Shorten a document
 
-| Class | Color | Means | Typical icons |
-|---|---|---|---|
-| `beam` | 🟠 orange (the repo palette's `#eb6834`) | **Apache Beam code** — DoFns, transforms, `PCollection`s, DAG stages | 🔀 transform/DoFn · 🧺 PCollection |
-| `store` | 🔵 blue `#2a78d6` | Persistent stores — BigQuery tables/datasets, GCS, files | 🗄️ BQ table · 🪣 GCS bucket · 📄 file/JSON artifact |
-| `gpu` | 🟣 purple `#7a3fd1` | GPU work — vLLM, LLM calls, CUDA-resident components | 🧠 LLM/vLLM · ⚡ ignition |
-| `cpu` | 🟢 aqua (palette `#1baf7a`) | Pure-Python/NumPy engine work on CPU workers | ⚙️ compute · 🎲 seeded draw · 🛡️ guard/gate |
-| `data` | ⚪ gray `#6b7280` | Plain values / in-memory data structures | ⚪ value · ∅ null/empty · 🐼 DataFrame |
+1. List its decisions, numbers, limits and warnings before you cut.
+2. Check each against the code. Report what is out of date; do not carry it over.
+3. Rewrite. Keep each item of the list, or name the page that now holds it.
+4. For an ADR, the decision must not change. Link the full text at the last tag
+   that held it: `https://github.com/albertols/synthetic-llm-dataflow-bigquery/blob/<tag>/docs/adr/<file>`.
+5. Find who links to or quotes the old text: headings are anchors, code cites
+   `DESIGN.md` sections, and GUI tests compare quotes word for word.
 
-Rules:
+## Cite
 
-- **Beam code is always orange** — the one non-negotiable mapping; it is
-  also Beam's brand color, so DAG shapes read instantly.
-- **Text must fit the box**: ≤3 short lines per node (`<br/>` breaks), no
-  parentheticals — detail belongs in the prose under the figure, not inside
-  the node. If a label needs a fourth line, split the node.
-- Stores use the cylinder shape where mermaid allows it: `[("🗄️ name")]`.
-- Icons are emoji, never FontAwesome (`fa:` classes need a stylesheet
-  GitHub does not load; emoji render everywhere).
-- One icon per node, leading the label; don't decorate every word.
-- Subgraphs mark lifecycle phases (e.g. `❄️ cold run` vs `🔥 every batch`),
-  not ownership — ownership is the node class.
+A decision that leans on an outside method links its primary source on the spot.
+That is the paper or the vendor's own page, not a blog. Code comments name the
+ADR, never a URL.
 
-## Draw.io diagrams — when mermaid is not enough
-
-Mermaid stays the default for anything a reader diffs on GitHub. Reach for
-drawio when the figure is one of these:
-
-- **GCP architecture** — the diagram shows cloud services (GCS, Dataflow,
-  BigQuery, Composer, Artifact Registry) and benefits from the official GCP
-  icon set; a box labeled "BigQuery" is not a BigQuery icon.
-- **Audience-facing** — Medium articles (which cannot render mermaid), decks,
-  or the README's flagship architecture figure.
-- **Mermaid renders it cramped** — more than ~12 nodes, crossing edges, or
-  labels that need a fourth line. If you are fighting mermaid's layouter,
-  stop fighting and switch.
-
-Convention:
-
-- The `.drawio` source and its exported `.png` are committed **side-by-side
-  in the same `assets/` dir with the same basename**
-  (`assets/<topic>-architecture.drawio` + `.png`). The PNG is what docs
-  embed; the `.drawio` is the regenerable source — a PNG with no committed
-  `.drawio` is a hand-made figure, same defect as an uncommitted script.
-- The figure-provenance row names the `.drawio` file as source and records
-  the export path (next-ai-drawio MCP plugin, or the drawio desktop app).
-- **The boundary is the destination, not taste**: GitHub-facing flow/DAG
-  diagrams stay inline mermaid (diffable); article-bound and architecture
-  diagrams are drawio+PNG. Never maintain the same diagram in both forms.
-- The color vocabulary carries over from the mermaid house style (Beam
-  orange `#eb6834`, stores blue `#2a78d6`, GPU purple `#7a3fd1`, CPU green
-  `#1baf7a`, plain data gray `#6b7280`) so drawio and mermaid figures read
-  as one system; GCP product icons keep their official colors.
-- The claim-per-figure rule applies unchanged — a drawio diagram with no
-  one-sentence claim is decoration.
-
-## Every figure carries a claim
-
-Write the one-sentence claim **before** generating the figure. If you cannot
-state it, the figure is decoration — cut it.
-
-> *"The last pool completed at t+64 of a 68-minute job."*
-
-This is the bridge to slides and articles: a deck is assembled from figure
-claims, and an article is those claims joined by prose. **If a figure has to be
-redrawn for the deck, it was authored wrong.** Author at dpi ≥ 160 and a
-slide-friendly aspect (single wide panel or two panels side by side).
-
-## The audience ladder
-
-Same figures, three framings — never a second set of assets.
-
-| Artifact | Adds | Drops |
-|---|---|---|
-| Design doc (engineers) | code refs, line numbers, contracts | — |
-| Milestone report (tech leads) | before/after deltas vs targets, risks, caveats | code internals |
-| Deck / article (leadership, Medium) | one claim per figure, narrative arc | code refs, provenance appendix |
-
-## Tracking progress visually
-
-Keep one **evolution figure** per long-running metric — the measured value
-across successive runs, with estimates hatched rather than solid (see
-`assets/embed-cost-evolution.png`). That figure *is* the progress record: it
-makes regression visible and stops the doc from becoming a snapshot of one
-lucky run.
-
-## Citations — link the primary source at the decision site
-
-A design decision that leans on an external method must link its **primary
-source** where the decision is recorded (first applied: ADR 0022):
-
-- **Papers** → the canonical archive page (arXiv abstract, publisher DOI),
-  never a blog summary. Name authors + venue + year in the link text.
-- **Vendor mechanisms** (vLLM automatic prefix caching, BigQuery HLL++ /
-  approximate aggregates) → the official docs page for the *version-stable*
-  concept, plus the underlying paper when one exists (e.g. Heule et al. 2013
-  behind `APPROX_COUNT_DISTINCT`).
-- **Where links live**: ADRs carry them in Decision/Alternatives (the
-  rejected alternative deserves its citation too); design docs carry them
-  inline where the mechanism is used and in the provenance section with a
-  retrieval date. **Code comments name the ADR, never the URL** — URLs rot
-  and code comments outlive them; the ADR is the indirection layer.
-- A claim of the form "X is the industry-standard way" with no link is an
-  orphan claim — same defect as an orphan number.
-
-## External images
-
-Default to a tailored PNG — anything about *your* system, measurements, or
-geometry must be generated, so it matches the palette and stays regenerable.
-
-Use a public internet image only for a canonical *external* concept (a
-published algorithm's standard diagram, a vendor architecture). When you do,
-the provenance table MUST carry **source URL, licence, and retrieval date**.
-Never embed an image you cannot attribute, and prefer redrawing it yourself.
-Never use decorative or stock imagery.
-
-## Quick reference
+## Check
 
 ```bash
-uv run --no-sync python3 scripts/doc/make_<topic>_figures.py   # regenerate + validate palette
+uv run python scripts/doc/render_diagrams.py --fix          # render what is stale
+uv run python scripts/doc/check_docs.py --fix               # links, mermaid counts, unused diagrams
+uv run python scripts/doc/check_docs.py --english <file>    # Vale; fix the errors, read the warnings
+uv run python scripts/doc/sync_design_refs.py               # after an edit of docs/DESIGN.md
 ```
 
-- Constants live in the script's `MEASURED` block, annotated with the milestone
-  and count they came from.
-- The script prints palette separation on every run — evidence, not assertion.
-- **Render and look at the output** before shipping; the validator checks
-  colour, not label collisions or overflow.
-
-## Common mistakes
-
-| Mistake | Fix |
-|---|---|
-| Measured numbers typed into prose | Move to `MEASURED`; the prose cites the figure |
-| Figure made once in a notebook, script not committed | Commit the generator; an unregenerable figure is already stale |
-| Parameter table used to explain a flag | One panel per mode |
-| Design doc restates the ADR | Link it; the ADR owns decision + consequences |
-| Figure kept after the code moved | Regenerate or delete — never leave both |
-| Claim written after the figure | Write the claim first; it decides whether the figure exists |
-
-## Status
-
-Structure follows `superpowers:writing-skills`. **Not yet baseline-tested with
-subagents** (RED phase outstanding) — validate against application scenarios
-before treating its guidance as proven.
+- Add a rewritten document to `plain_english` in `scripts/doc/docs_checks.yaml`.
+- A figure shown by a page that ships to the Dataflow Solution Guides must ship
+  too: add its `.svg` to `include` in `dsg/manifest.yaml`.
+- No private name in a figure, a caption or an example. `docs/` is public.

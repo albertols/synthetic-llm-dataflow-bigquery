@@ -17,6 +17,9 @@
 # Documents that scripts/doc/check_docs.py --english blocks on. A document
 # joins the list in the change that rewrites it.
 plain_english:
+  - .claude/skills/visual-first-documentation/SKILL.md
+  - .claude/skills/visual-first-documentation/references/charts.md
+  - .claude/skills/visual-first-documentation/references/diagrams.md
   - docs/adr/0057-diagrams-and-plain-english.md
 
 # Mermaid blocks still to be redrawn, per file. `--fix` lowers a count after
