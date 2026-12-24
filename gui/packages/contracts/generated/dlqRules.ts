@@ -290,7 +290,7 @@ export const dlqRules: DlqRulesFile = {
     }
   ],
   "exported_from": {
-    "commit": "204f337219eef0482b2e099b96f5d2eb2e697f8f",
+    "commit": "ea2401100af9eb187a183c1c8284b27f00f474b1",
     "dirty": []
   }
 };

@@ -851,7 +851,7 @@ export const knobs: KnobsFile = {
         "identifiers",
         "all"
       ],
-      "help": "Shape-preserving expander for free-text columns (2026-08-05 spec C3). off = pool draws only (distinct capped at pool size). identifiers (default) = code-like columns expand from their observed shape mix. all = also mutate digit runs inside texty pool draws. Never adds an LLM call. Mode-by-mode panels, guarantees and trade-offs: docs/designs/2026-08-05-freetext-expansion-modes.md",
+      "help": "Shape-preserving expander for free-text columns (2026-08-05 spec C3). off = pool draws only (distinct capped at pool size). identifiers (default) = code-like columns expand from their observed shape mix. all = every free-text column does: prose then repeats source texts, so use it for codes only. Never adds an LLM call. Mode-by-mode panels, guarantees and trade-offs: docs/designs/2026-08-05-freetext-expansion-modes.md",
       "source": "packages/sdfb-core/src/sdfb_core/config/model.py:327",
       "source_token": "freetext_expansion",
       "related_adrs": [],
@@ -4210,7 +4210,7 @@ export const knobs: KnobsFile = {
     }
   ],
   "exported_from": {
-    "commit": "204f337219eef0482b2e099b96f5d2eb2e697f8f",
+    "commit": "ea2401100af9eb187a183c1c8284b27f00f474b1",
     "dirty": []
   }
 };
