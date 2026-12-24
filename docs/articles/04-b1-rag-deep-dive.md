@@ -24,24 +24,24 @@ sources:
   - packages/sdfb-beam/src/sdfb_beam/dofns/generate.py
   - scripts/doc/b1_rag_walkthrough.py
 figures:
-  - docs/articles/assets/rag-end-to-end-flow.png
+  - docs/assets/diagrams/rag-branches.svg
   - docs/designs/assets/rag-great-serialization.png
   - docs/designs/assets/embed-cost-evolution.png
   - docs/designs/assets/embedding-geometry-topk.png
   - docs/designs/assets/rag-dense-vectors-3d.png
   - docs/designs/assets/rag-retrieval-sphere.gif
-  - docs/articles/assets/rag-faiss-data-path.png
+  - docs/assets/diagrams/seed-retrieval.svg
   - docs/designs/assets/rag-setup-cost.png
   - docs/designs/assets/rag-seed-pickers.png
   - docs/designs/assets/rag-seed-budget.png
   - docs/designs/assets/prefix-vs-kcenter-coverage.png
-  - docs/articles/assets/freetext-pool-ladder.png
+  - docs/assets/diagrams/pool-loop.svg
   - docs/designs/assets/rag-fidelity-originality.png
   - docs/designs/assets/rag-names-pes-map.png
   - docs/designs/assets/rag-names-pes-3d.gif
   - docs/designs/assets/centroid-vs-perquery.png
-  - docs/articles/assets/rag-chunk-identity.png
-  - docs/articles/assets/engine-attach-detach.png
+  - docs/assets/diagrams/sample-digest-keys.svg
+  - docs/assets/diagrams/engines-overview.svg
 medium_url: null
 status: Draft
 synced_at_commit: 0c15757
@@ -101,7 +101,7 @@ matters. Random examples hamper the model
 *Retrieval happens once per column, inside the `setup()` of the pool branch. The
 row path is NumPy, validation and a load job:*
 
-![Where retrieval sits](assets/rag-end-to-end-flow.png)
+![When nothing is stored for the sample, a population stage embeds rows and values, and a pool stage retrieves eight examples and calls vLLM; the generate stage uses NumPy only](../assets/diagrams/rag-branches.svg)
 
 The **launcher** draws the reference sample and hashes it into the `reference_digest`. It
 then asks whether that digest already has chunks and pools. The answers decide which branches the
@@ -251,7 +251,7 @@ moves to the CPU before vLLM measures the free memory.
 *The index is a matrix of at most 1.5 MB. Persistence, identity and privacy live
 in the chunks, not in FAISS:*
 
-![What FAISS holds](assets/rag-faiss-data-path.png)
+![The distinct values of a column become vectors in a FAISS matrix, which picks the eight strings nearest to the centroid for the prompt; text and vectors are stored in rag_chunks](../assets/diagrams/seed-retrieval.svg)
 
 [FAISS](https://github.com/facebookresearch/faiss) can search a billion vectors on GPUs
 ([Johnson et al. 2017](https://arxiv.org/abs/1702.08734)). Here it holds a thousand, on a CPU. We chose it for
@@ -383,7 +383,7 @@ Column constraint: format=short store name as printed on a till receipt; length=
 The engine builds that prompt once and sends it in every round. Part 2 owns the ladder, so here is only its
 figure:
 
-![The pool ladder](assets/freetext-pool-ladder.png)
+![The answer of each vLLM call goes through the checks; a pool that is not full asks again at the next sampling level, and a full pool is stored and feeds the rows](../assets/diagrams/pool-loop.svg)
 
 Give the real checks a scripted reply, and they account for every candidate:
 
@@ -571,10 +571,10 @@ well-shaped package. If your corpus is prose, your ingestion is continuous, and 
 neighbors, use it. This pipeline kept a few hundred lines of its own
 ([ADR 0017](https://github.com/albertols/synthetic-llm-dataflow-bigquery/blob/master/docs/adr/0017-custom-rag-layer-over-beam-ml-rag.md)), for reasons of *shape*:
 
-*A document chunk is text with a label. A structured chunk is an address, and every cache in
-this pipeline uses one as its key:*
+*A document chunk is text with a label. A structured chunk is an address. The same sample gives
+the same digest, which is the key of both stores, and the same prompt:*
 
-![Chunk identity](assets/rag-chunk-identity.png)
+![The digest of the sample is part of the key of rag_chunks and freetext_pools; the same sample also gives the same eight examples and prompt, so vLLM reuses its prefix](../assets/diagrams/sample-digest-keys.svg)
 
 1. **The chunk is another type.** Its `id` defaults to a random UUID. Here a *worker* must recompute the id
    from the row and find its vector.
@@ -590,10 +590,10 @@ the index is exact.
 
 ## Attaching and detaching an engine
 
-*Another engine changes what `setup()` builds and what a batch draws from. It does not change the
-checks or the sinks:*
+*Every engine prepares once and then writes many rows. Only the opt-in `b5` calls the model for each
+row. The checks and the sinks after them do not change:*
 
-![One seam, two engines](assets/engine-attach-detach.png)
+![b1_rag embeds, builds value pools and samples; b2_library fits a sampler, builds value pools and samples; b5 fine-tunes once per table and the model writes every row](../assets/diagrams/engines-overview.svg)
 
 One string selects the engine. `--engine=b1_rag` resolves to a class with three methods: `setup`,
 `generate_batch` and `teardown`. An optional one, `generate_for_keys`, serves child tables. The Beam

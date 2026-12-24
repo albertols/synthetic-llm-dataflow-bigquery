@@ -19,18 +19,18 @@ sources:
   - docs/designs/2026-07-24-reference-sample-scaling.md
   - docs/designs/2026-08-05-source-table-stats.md
 figures:
-  - docs/articles/assets/generation-plan-routing.png
+  - docs/assets/diagrams/column-routes.svg
   - docs/designs/assets/sampling-error-dkw.png
-  - docs/articles/assets/freetext-resolution-flow.png
+  - docs/assets/diagrams/freetext-exits.svg
   - docs/designs/assets/constraint-router-pk-blocker.png
   - docs/designs/assets/constraint-router-outcomes.png
   - docs/designs/assets/r6-scale-format-gate.png
-  - docs/articles/assets/freetext-pool-ladder.png
+  - docs/assets/diagrams/pool-loop.svg
   - docs/designs/assets/r6-scale-pool-targets.png
   - docs/designs/assets/r6-scale-length-ceiling-concept.png
   - docs/designs/assets/r6-scale-pool-race.png
   - docs/designs/assets/r6-scale-where-time-went.png
-  - docs/articles/assets/freetext-components.png
+  - docs/assets/diagrams/pool-reuse.svg
   - docs/designs/assets/prompt-constraints-evidence.png
   - docs/designs/assets/prompt-constraints-mask-collapse.png
 medium_url: null
@@ -71,7 +71,7 @@ teaches with invented data. This article describes `b1_rag`, unless it says othe
 *Every column takes exactly one route. Free text is the only route that
 reaches the LLM on its own, and a constraint in the DDL can send more columns there:*
 
-![generation_plan routing](assets/generation-plan-routing.png)
+![Constants, numbers, dates, categories, identifiers and keys come from NumPy; free text, or a column with route llm, comes from a pool that vLLM writes](../assets/diagrams/column-routes.svg)
 
 The router is not a trained classifier. It is a **profiler** that reads the BigQuery type,
 the reference sample and the column's description. It then applies a fixed order
@@ -202,7 +202,7 @@ it when a tail or a rare category matters, and expect a cold run.**
 *A STRING column takes one of five exits. The LLM exit is a bounded pool,
 built once per column and reference digest, and never a call per row:*
 
-![Free-text resolution flow](assets/freetext-resolution-flow.png)
+![Four questions in order lead to a byte template, a pattern sampler, an identifier sampler or a shape mix; only what is left goes to the LLM pool](../assets/diagrams/freetext-exits.svg)
 
 The **constraint router** decides at launch, from the parsed constraint, and the
 `generation_plan` records it:
@@ -299,7 +299,7 @@ A small constraint that also changes the route of a typed column:
 candidate passes the same checks in order: clamp, format, collapse, novelty, stagnation. A pool
 can be short, but it holds no source value that the filter knows:*
 
-![The pool ladder](assets/freetext-pool-ladder.png)
+![The answer of each vLLM call goes through the checks; a pool that is not full asks again at the next sampling level, and a full pool is stored and feeds the rows](../assets/diagrams/pool-loop.svg)
 
 The prompt is the shared instruction, eight example values, the constraint and the length
 hint. It is byte-identical in every round of a column. vLLM computes its prefix once, so a
@@ -412,7 +412,7 @@ statistics of the typed columns.
 *Retrieval seeds a prompt. `freetext_pools` lets the second run skip the GPU, and
 `b2_library` uses neither store:*
 
-![Who reads what](assets/freetext-components.png)
+![The first b1_rag run retrieves eight examples, builds the pools and stores them; the next run reads them and never starts vLLM; b2_library builds 32 values in each process](../assets/diagrams/pool-reuse.svg)
 
 Two kinds of chunk exist:
 

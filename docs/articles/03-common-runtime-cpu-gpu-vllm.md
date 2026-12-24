@@ -18,15 +18,15 @@ sources:
   - packages/sdfb-core/src/sdfb_core/compatibility/registry.yaml
   - packages/sdfb-beam/src/sdfb_beam/handlers/vllm_client.py
 figures:
-  - docs/articles/assets/runtime-fleet-topology.png
-  - docs/articles/assets/runtime-cpu-gpu-sequence.png
+  - docs/assets/diagrams/worker-pool.svg
+  - docs/assets/diagrams/run-sequence.svg
   - docs/designs/assets/throughput-where-time-went.png
   - docs/designs/assets/vllm-serving-gpu-minutes.png
-  - docs/articles/assets/vllm-gpu-sequence.png
+  - docs/assets/diagrams/vllm-start-sequence.svg
   - docs/designs/assets/ws5-cost-anatomy.png
   - docs/designs/assets/vllm-serving-engine-stats.png
   - docs/designs/assets/vllm-serving-kv-budget.png
-  - docs/articles/assets/vllm-guardrails-track.png
+  - docs/assets/diagrams/pool-checks.svg
   - docs/designs/assets/sdk-containers-topology.png
   - docs/designs/assets/throughput-gil-ceiling.png
   - docs/designs/assets/throughput-setup-cost.png
@@ -34,7 +34,7 @@ figures:
   - docs/designs/assets/vllm-serving-ignition.png
   - docs/designs/assets/ws6-run-timeline.png
   - docs/designs/assets/throughput-shuffle-barriers.png
-  - docs/articles/assets/vllm-optimization-map.png
+  - docs/assets/diagrams/vllm-request-path.svg
 medium_url: null
 status: Draft
 synced_at_commit: 0c15757
@@ -67,7 +67,7 @@ row, uses the GPU all the way through.
 *One pool of identical GPU workers runs every stage. The GPU works at the start of each
 worker, and the runner decides how many processes use the CPU:*
 
-![One worker pool](assets/runtime-fleet-topology.png)
+![Each identical worker has Beam processes that run every stage, one vLLM server that they share, and one NVIDIA L4 GPU that is idle after the pools](../assets/diagrams/worker-pool.svg)
 
 A Dataflow batch job has one worker pool. So the question is not which machines have a
 GPU. It is which stages use it, and for how long:
@@ -85,7 +85,7 @@ pool requests. On a warm run it has none.
 *The launcher decides, the GPU writes the pools, the CPU generates and validates, and
 BigQuery loads:*
 
-![CPU/GPU sequence](assets/runtime-cpu-gpu-sequence.png)
+![The launcher reads the sample and plans; the GPU embeds and writes pool values only when nothing is stored; the worker CPU generates, checks and loads the rows](../assets/diagrams/run-sequence.svg)
 
 The launcher needs no GPU. It reads the sample, profiles the columns and plans the
 routes. When no column needs the LLM, the workers log `llm_route_unused`, and a CPU-only pool can
@@ -123,10 +123,10 @@ call the model **synchronously**, inside `DoFn.setup()`, a few times per column.
 `VLLMModelClient` owns a vLLM server as a subprocess and talks to it over loopback HTTP. The
 useful parts of vLLM are all still there.
 
-*A cold column costs the GPU one embedding, a share of one server start, and a few
-requests. A warm one costs nothing. Every step has a name in the worker log:*
+*The first model call on a worker copies the weights and starts one vLLM server. Every later
+call uses that server. A run with stored pools never gets here:*
 
-![GPU sequence](assets/vllm-gpu-sequence.png)
+![The client looks for a ready server; if there is none, it copies the weights, checks the GPU, starts the server and waits; then it sends the chat request](../assets/diagrams/vllm-start-sequence.svg)
 
 The start of the server is where the engineering is:
 
@@ -225,7 +225,7 @@ both, and no LLM judges another.
 *Two rails bound what the decoder can write and what the pool can hold. Every
 candidate passes the same stations in order:*
 
-![Guardrails track](assets/vllm-guardrails-track.png)
+![The decoder can only write the JSON schema and the pattern; then each value is cut to the width, checked for format and checked against the source before it enters the pool](../assets/diagrams/pool-checks.svg)
 
 - **The decoder rail** is vLLM's structured output
   ([Willard & Louf 2023](https://arxiv.org/abs/2307.09702),
@@ -363,10 +363,10 @@ launch says so (`serving_adjusted`).
 
 ## Optimizations assessed — and where each one sits
 
-*We adopted what helps where this workload repeats itself: the prefix and the grammar. Each
-technique that we declined has a trigger that would reverse the decision:*
+*What we adopted acts in three places of a request: the prefix, the memory and the grammar.
+The table has the rest. Each technique that we declined has a trigger to look again:*
 
-![Optimization map](assets/vllm-optimization-map.png)
+![A prompt with the same bytes every round goes through a prefill with a prefix cache, a KV cache sized from free GPU memory, and a decode with a grammar and batched lists](../assets/diagrams/vllm-request-path.svg)
 
 | Technique | Here | Verdict, or the trigger to look again |
 |---|---|---|

@@ -18,9 +18,9 @@ sources:
   - docs/adr/0048-row-coherent-sampling.md
   - docs/adr/0054-b5-nemo-safe-synthesizer.md
 figures:
-  - docs/assets/architecture-overview.png
-  - docs/articles/assets/validation-guardrails.png
-  - docs/articles/assets/generation-plan-routing.png
+  - docs/assets/diagrams/architecture-overview.svg
+  - docs/assets/diagrams/validation-lines.svg
+  - docs/assets/diagrams/column-routes.svg
   - docs/designs/assets/stats-inverse-cdf.png
   - docs/designs/assets/fk-orphan-rate.png
 medium_url: null
@@ -87,7 +87,7 @@ BigQuery: the landing table, a dead-letter queue (DLQ) and an audit row.
 *One Dataflow job generates parent and child tables, and nothing leaves the
 project boundary:*
 
-![Architecture overview](../assets/architecture-overview.png)
+![One Dataflow job plans the row batches, generates rows with a vLLM server on its own GPU, validates them and writes landing tables, a dead-letter table and a summary](../assets/diagrams/architecture-overview.svg)
 
 That is the generation half. The other half is the guardrail. An LLM can
 invent a category that does not exist, bend a format, or repeat what it saw. So
@@ -96,7 +96,7 @@ no generated row lands before it clears the checks:
 *The LLM proposes and the gates decide. Rejected rows land in the DLQ with their
 error context, and too many blocking defects fail the job:*
 
-![The lines of defense](assets/validation-guardrails.png)
+![Each row passes the foreign key, Pydantic, Pandera and uniqueness checks; rejected rows go to the dlq table, and the blocker gate reads the counts after the load](../assets/diagrams/validation-lines.svg)
 
 1. **Foreign keys.** A key drawn from a parent's pool must exist in that parent.
 2. **Pydantic, per record.** Each value matches the source contract and the type of
@@ -140,7 +140,7 @@ from the worker logs alone.
 *Every column takes exactly one route. Free text is the only route that
 reaches the LLM on its own, and a constraint in the DDL can send more columns there:*
 
-![generation_plan routing](assets/generation-plan-routing.png)
+![Constants, numbers, dates, categories, identifiers and keys come from NumPy; free text, or a column with route llm, comes from a pool that vLLM writes](../assets/diagrams/column-routes.svg)
 
 - **Numbers and timestamps are not sampled uniformly.** Real amounts cluster and real events
   burst, and a uniform draw flattens both. An inverse CDF puts values where the

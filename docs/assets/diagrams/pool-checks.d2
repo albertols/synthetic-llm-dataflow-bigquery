@@ -1,0 +1,36 @@
+# Claim: the decoder limits what the model can write, and the checks limit
+# what enters a pool; a pool with no usable value fails the run.
+# Code: sdfb_core/engines/b1_rag/engine.py::_pool_json_schema,
+#       _pool_llm_yield, _FormatGate, _absorb_round, _resolve_pool_yield
+...@_style
+grid-rows: 5
+grid-columns: 2
+horizontal-gap: 110
+vertical-gap: 36
+
+vllm: "vLLM decoder\nJSON schema, and a pattern if set" {
+  class: vllm
+  icon: ../icons/vLLM-Logo.png
+  icon.near: center-left
+  label.near: center-center
+  width: 400
+}
+vllm_out: "Not possible to write" {class: data}
+cut: "Width of a fixed-width column" {class: code}
+cut_out: "Cut to the width" {class: data}
+format: "Format of the source\nlength, characters or mask" {class: code}
+format_out: "Dropped and counted" {class: data}
+novel: "New value\nnot in the sample, the source\nor the examples" {class: code}
+novel_out: "Dropped and counted" {class: data}
+pool: "Pool\nat most 512 values" {class: data}
+pool_out: "Filled from the column's shapes;\nwith no usable value, the run fails" {class: data}
+
+vllm -> cut: "lists of values" {class: flow}
+cut -> format: {class: flow}
+format -> novel: {class: flow}
+novel -> pool: {class: flow}
+vllm -> vllm_out: "other text" {class: flow}
+cut -> cut_out: "too long" {class: flow}
+format -> format_out: "no match" {class: flow}
+novel -> novel_out: "a copy" {class: flow}
+pool -> pool_out: "too short" {class: flow}

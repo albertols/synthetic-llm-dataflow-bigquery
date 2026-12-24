@@ -1,0 +1,32 @@
+# Claim: the same sample rows give the same digest, examples and prompt, so
+# the stores and the prefix cache can reuse earlier work.
+# Code: sdfb_core/rag/chunking.py; sdfb_beam/rag/store.py;
+#       sdfb_core/config/salt.py::pool_store_model_key;
+#       sdfb_core/engines/b1_rag/engine.py::_build_pool_prompt
+...@_style
+direction: down
+
+sample: "Reference sample\nsame rows, same bytes" {class: data}
+digest: "reference_digest\nSHA-256 of the sample" {class: code}
+seeds: "Same 8 examples\nexact search" {class: code}
+chunks: "rag_chunks\nkey: digest, embedder" {
+  class: [gcp; with-icon]
+  width: 290
+  icon: ../icons/BigQuery-512-color.svg
+}
+pools: "freetext_pools\nkey: digest, model, settings" {
+  class: [gcp; with-icon]
+  icon: ../icons/BigQuery-512-color.svg
+}
+prompt: "Same prompt\nbyte for byte" {class: code}
+vllm: "vLLM\nprefix cache hit" {
+  class: [vllm; with-icon]
+  width: 240
+  icon: ../icons/vLLM-Logo.png
+}
+sample -> digest: {class: flow}
+sample -> seeds: {class: flow}
+digest -> chunks: {class: flow}
+digest -> pools: {class: flow}
+seeds -> prompt: {class: flow}
+prompt -> vllm: "every later round" {class: flow}

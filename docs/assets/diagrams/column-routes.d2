@@ -1,0 +1,26 @@
+# Claim: every column takes one route; only free text reaches the model on
+# its own, and a constraint can send more STRING columns there.
+# Code: sdfb_core/engines/b1_rag/profile.py::profile_columns, _profile_one;
+#       engines/b1_rag/engine.py::_fit_row_plan, _draw_fk_columns;
+#       engines/identity.py
+...@_style
+direction: right
+
+plan: "Column profile\nBigQuery type, sample,\ndescription" {class: code}
+numpy: "NumPy, no model" {
+  class: [code; group]
+  grid-columns: 1
+  grid-gap: 14
+  const: "Constant\ncopied" {class: code}
+  typed: "Number, date, category\nsource distribution,\nlinked by a copula" {class: code}
+  ident: "Identifier or sampled pattern\nsame shape, new values" {class: code}
+  hash: "Identity column\nhash of run and row" {class: code}
+  fk: "Foreign key\nwhole key of a parent row" {class: code}
+}
+text: "Free text\npool of new values" {
+  class: [vllm; with-icon]
+  width: 270
+  icon: ../icons/vLLM-Logo.png
+}
+plan -> numpy: "one route each" {class: flow}
+plan -> text: "free text, or\nroute: llm" {class: flow}

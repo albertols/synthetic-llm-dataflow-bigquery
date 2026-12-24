@@ -1,0 +1,23 @@
+# Claim: what the project adopted acts in three places of a request: the
+# prefix, the memory and the grammar.
+# Code: sdfb_beam/handlers/vllm_client.py::generate_json,
+#       _dynamic_gpu_memory_utilization, _clamp_max_model_len;
+#       sdfb_core/engines/b1_rag/engine.py::_build_pool_prompt
+...@_style
+grid-rows: 1
+grid-gap: 60
+
+prompt: "Prompt\nsame bytes\nevery round" {class: code}
+server: "vLLM server" {
+  class: [vllm; group]
+  grid-rows: 1
+  grid-gap: 50
+  prefill: "Prefill\nprefix cache,\npaid once" {class: vllm}
+  kv: "KV cache\nsized from free\nGPU memory" {class: vllm}
+  decode: "Decode\ngrammar,\nbatched lists" {class: vllm}
+  prefill -> kv: {class: flow}
+  kv -> decode: {class: flow}
+}
+json: "JSON lists\nof values" {class: data}
+prompt -> server: {class: flow}
+server -> json: {class: flow}
