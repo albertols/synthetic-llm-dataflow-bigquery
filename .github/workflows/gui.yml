@@ -65,6 +65,7 @@ on:
       - "docs/DESIGN.md"
       - "docs/GLOSSARY.md"
       - "docs/RUN_PLAYBOOK.md"
+      - "docs/DDL_CONTRACT_GUIDE.md"
       - "docs/adr/**"
       - "docs/articles/**"
       - "docs/designs/**"
@@ -98,8 +99,8 @@ jobs:
         id: filter
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-          GUI_PATHS: '^(gui/|packages/sdfb-evaluation/(README\.md$|pyproject\.toml$|src/sdfb_evaluation/(schemas|catalogue)/)|config/bq_schema/|README\.md$|docs/(DESIGN\.md$|GLOSSARY\.md$|RUN_PLAYBOOK\.md$|adr/|articles/|designs/|assets/)|\.claude/skills/validation-mode-a\.md$|packages/sdfb-beam/src/sdfb_beam/(pipeline\.py|dofns/validate_record\.py)$|packages/sdfb-core/src/sdfb_core/(engines/b1_rag/engine\.py|validation/summary\.py)$|\.github/workflows/gui\.yml$)'
-          EXPORTS_PATHS: '^(scripts/(gui|launch)/|packages/sdfb-(core|beam|evaluation)/src/|packages/sdfb-tests/tests/unit/scripts/test_gui_exporters\.py$|gui/packages/contracts/generated/|composer/|docker/flex_template_metadata\.json$|config/(thresholds\.yml$|relationships/)|scripts/doc/make_(throughput|ws5)_figures\.py$|scripts/local/sweeps\.py$|docs/(designs|articles|adr)/[^/]+\.md$|\.github/workflows/gui\.yml$)'
+          GUI_PATHS: '^(gui/|packages/sdfb-evaluation/(README\.md$|pyproject\.toml$|src/sdfb_evaluation/(schemas|catalogue)/)|config/bq_schema/|README\.md$|docs/(DESIGN\.md$|GLOSSARY\.md$|RUN_PLAYBOOK\.md$|DDL_CONTRACT_GUIDE\.md$|adr/|articles/|designs/|assets/)|\.claude/skills/validation-mode-a\.md$|packages/sdfb-beam/src/sdfb_beam/(pipeline\.py|dofns/validate_record\.py)$|packages/sdfb-core/src/sdfb_core/(engines/b1_rag/engine\.py|validation/summary\.py)$|\.github/workflows/gui\.yml$)'
+          EXPORTS_PATHS: '^(scripts/(gui|launch)/|packages/sdfb-(core|beam|evaluation)/src/|packages/sdfb-tests/tests/unit/scripts/test_gui_exporters\.py$|gui/packages/contracts/generated/|composer/|docker/flex_template_metadata\.json$|config/(thresholds\.yml$|relationships/)|scripts/doc/make_(throughput|ws5)_figures\.py$|scripts/local/sweeps\.py$|docs/(designs|articles|adr)/[^/]+\.md$|docs/(RUN_PLAYBOOK|DDL_CONTRACT_GUIDE)\.md$|\.github/workflows/gui\.yml$)'
         run: |
           # No usable base (a new branch, a force-push): run every job.
           if [ -z "$BASE" ] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then

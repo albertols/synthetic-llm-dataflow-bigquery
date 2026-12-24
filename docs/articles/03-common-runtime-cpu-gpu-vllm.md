@@ -10,12 +10,12 @@ sources:
   - docs/adr/0030-single-job-relational-generation.md
   - docs/adr/0033-pool-ladder-integrity-at-scale.md
   - docs/adr/0034-generation-throughput-single-barrier-shared-engines.md
-  - docs/designs/2026-07-26-ws5-generation-throughput.md
-  - docs/designs/2026-07-27-ws6-pipeline-shape.md
-  - docs/designs/2026-08-22-constraint-router-scale.md
+  - docs/adr/0050-llm-requests-sized-and-observable.md
+  - docs/adr/0055-serving-compatibility-registry.md
   - docs/designs/2026-09-07-generation-throughput-where-time-goes.md
   - docs/RUN_PLAYBOOK.md
   - config/models.yml
+  - packages/sdfb-core/src/sdfb_core/compatibility/registry.yaml
   - packages/sdfb-beam/src/sdfb_beam/handlers/vllm_client.py
 figures:
   - docs/articles/assets/runtime-fleet-topology.png
@@ -37,741 +37,417 @@ figures:
   - docs/articles/assets/vllm-optimization-map.png
 medium_url: null
 status: Draft
-synced_at_commit: d32c347
+synced_at_commit: 0c15757
 ---
 
 # LLM and Statistical Synthetic Data with Dataflow — Part 3: the common runtime — one worker pool, a CPU/GPU split, and vLLM inside the DoFn
 
-*Self-hosted LLM generation on Apache Beam / Dataflow / BigQuery — Part 3
+*Self-hosted LLM generation on Apache Beam, Dataflow and BigQuery. This is Part 3
 of the series behind the Apache Beam Summit 2025 session "Building Banking
 Synthetic Data for a Lakehouse with Gemma".*
 
-Part 2 ended with a wall-clock fact that looked like a paradox: a 10M-row
-relational run billed four T4s for 93 minutes and used the LLM for eight of
-them. This part is about the machine that produces that shape — the one
-Dataflow worker pool every stage runs on, the split of that pool's time
-between CPU and GPU, and the vLLM server that lives *inside* a Beam DoFn's
-lifecycle — and about the three weeks of measurement that took the same job
-from 94 minutes to 50 on the same fleet without touching the GPU side.
+[Part 2](02-type-system-freetext-resolution.md) ended with what looks like a paradox. A
+relational run with 10M rows per table billed four T4s for 93 minutes. It used the LLM for
+about eight of them. This part is about the machine behind that shape. It has one Dataflow worker
+pool, a split between CPU and GPU, and a vLLM server *inside* a Beam DoFn. I
+also tell how the same job went from 94 minutes to 50, on the same fleet, without a change on
+the GPU side.
 
-The short version, before the diagrams: **the GPU is a bounded,
-front-loaded tenant of each worker (one embed, one ignition, a handful of
-array requests per column, all before the first row exists), everything
-after that is CPU, Dataflow Shuffle and BigQuery — and the levers that
-halved the job were interpreters per worker, barriers per table, and a
-fleet that starts full.** vLLM is used for what it is good at (batched,
-grammar-constrained decoding with a cached prefix) and kept off everything
-else.
+The short version: **the GPU works at the start of each worker and then stops. The rest is
+CPU, Dataflow Shuffle and BigQuery.** Three things halved the job: more interpreters per worker, fewer
+shuffle barriers per table, and a fleet that starts full.
 
-### What this article leans on
-
-| | Name | Role in this article | Primary source |
-|---|---|---|---|
-| 📰 series | Part 1 · Part 2 | the architecture and the free-text route this runtime serves | [intro](01-building-banking-synthetic-data-intro.md) · [type system & freetext](02-type-system-freetext-resolution.md) |
-| 📰 series | Parts 4 · 5 · 8 | retrieval geometry · `b2_library` · the stats and scale math | upcoming |
-| 🧠 GenAI | LLM tabular generation | why the LLM runs O(1) times per column — the fact the whole CPU/GPU split rests on | [GReaT, Borisov et al. 2023](https://arxiv.org/abs/2210.06280) · [FASTGEN, Nguyen et al. 2025](https://arxiv.org/abs/2507.15839) |
-| 🧠 GenAI | PagedAttention | vLLM's block-granular KV cache; what "the KV budget" is made of | [Kwon et al., SOSP 2023](https://arxiv.org/abs/2309.06180) |
-| 🧠 GenAI | KV prefix caching | one byte-identical prompt per column, paid for once, reused every ladder round — measured here | [vLLM automatic prefix caching](https://docs.vllm.ai/en/stable/design/prefix_caching/) |
-| 🧠 GenAI | guided decoding / structured outputs | the decoder-side guardrail: a JSON array (and a `pattern`) compiled into the decode mask | [Willard & Louf 2023](https://arxiv.org/abs/2307.09702) · [Dong et al. 2024 (xgrammar)](https://arxiv.org/abs/2411.15100) · [vLLM structured outputs](https://docs.vllm.ai/en/latest/features/structured_outputs.html) |
-| 🧠 GenAI | RAG as prompt seeding | eight exemplars per column, retrieved once per pool build; the only reason an embedder shares the card | [FAISS](https://github.com/facebookresearch/faiss) ([Douze et al. 2024](https://arxiv.org/abs/2401.08281)) · [bge-small-en-v1.5](https://huggingface.co/BAAI/bge-small-en-v1.5) |
-| 🧠 GenAI | training-data extraction | why an echoed seed is a leak; the pipeline-side rail | [Carlini et al. 2021](https://arxiv.org/abs/2012.07805) |
-| 🧠 GenAI | KV offload / ANN retrieval | the two optimizations evaluated and not adopted, with their triggers | [LMCache](https://docs.lmcache.ai/) · [TurboQuant, Zandieh et al. 2025](https://arxiv.org/abs/2504.19874) |
-| 🔀 Beam | `RunInference` + vLLM handlers | the shape Beam offers, and why this pipeline uses a client instead | [Beam vLLM model handlers](https://beam.apache.org/releases/pydoc/current/apache_beam.ml.inference.vllm_inference.html) · [ML inference in Beam](https://beam.apache.org/documentation/ml/about-ml/) |
-| ☁️ Dataflow | GPUs on workers | how the accelerator and its driver are requested | [Run a pipeline with GPUs](https://docs.cloud.google.com/dataflow/docs/gpu/use-gpus) · [vLLM on Dataflow](https://docs.cloud.google.com/dataflow/docs/notebooks/run_inference_vllm) |
-| ☁️ Dataflow | SDK processes per worker | one process vs one per vCPU — the GIL story | [`no_use_multiple_sdk_containers`](https://docs.cloud.google.com/dataflow/docs/guides/troubleshoot-oom) · [Portable Runner](https://docs.cloud.google.com/dataflow/docs/runner-v2) · [Python GIL](https://docs.python.org/3/glossary.html#term-global-interpreter-lock) |
-| ☁️ Dataflow | autoscaling · MPS · BigQuery loads | fleet sizing, the shared-GPU option, and why rows land through load jobs | [Horizontal autoscaling](https://docs.cloud.google.com/dataflow/docs/horizontal-autoscaling) · [NVIDIA MPS](https://docs.cloud.google.com/dataflow/docs/gpu/use-nvidia-mps) · [BigQuery I/O](https://beam.apache.org/documentation/io/built-in/google-bigquery/) |
-
-### How to read this article
-
-The same three labels as Part 2, so a measurement is never confused with
-a mechanism:
-
-- 📉 **What the run showed** — a measurement from a named E2E run. The
-  number belongs to the figure, which is generated from a committed
-  script.
-- 🔧 **What the code does now** — the mechanism that exists *today*
-  because of that run, with the worker-log milestone that names it.
-- 💡 **Concept, not a run** — a figure that teaches the mechanism; where
-  it carries a measured marker, the caption says which.
-
-A ledger at the end lists every lesson → fix pair; the mechanism sections
-can be read on their own.
+As in Part 2, **the run showed** marks a measurement from a named run, and **the code now** says what
+exists because of it. **Concept** marks a figure that teaches. This article is about `b1_rag` and
+`b2_library`. The opt-in third engine, which fine-tunes a model that writes every
+row, uses the GPU all the way through.
 
 ## One worker pool, split by stage
 
-*One pool of identical GPU workers runs every stage; the GPU is a
-bounded, front-loaded tenant of each worker, and the CPU topology is
-whatever the runner is told to spawn:*
+*One pool of identical GPU workers runs every stage. The GPU works at the start of each
+worker, and the runner decides how many processes use the CPU:*
 
 ![One worker pool](assets/runtime-fleet-topology.png)
 
-A Dataflow batch job has one worker pool, so the choice is not "CPU
-workers here, GPU workers there" — it is which stages run on the
-accelerator-carrying VMs and for how long. Three facts from Parts 1 and 2
-make the answer almost forced:
+A Dataflow batch job has one worker pool. So the question is not which machines have a
+GPU. It is which stages use it, and for how long:
 
-- **The LLM runs O(1) times per column, not per row.** Free-text pools
-  are built once per column and reference digest, persisted, and drawn
-  from with replacement. The cell-by-cell alternative is four orders of
-  magnitude slower ([Yang et al. 2025](https://arxiv.org/abs/2507.19334))
-  and flattens distributions ([Sidorenko 2025](https://arxiv.org/abs/2505.02659)).
-- **Everything per row is NumPy.** Inverse-CDF draws, categorical
-  frequencies, positional alphabets, identity synthesis, FK keys from the
-  parent's landed keys — none of it touches CUDA.
-- **The embedder exists to pick eight seeds.** Retrieval runs once per
-  pool build, over ≤ 10k vectors; the FAISS index costs seconds per job.
+- **The LLM runs O(1) times per column.** The job builds a pool of values once, stores it, and
+  draws from it. Cell-by-cell generation is four orders of magnitude slower
+  ([Yang et al. 2025](https://arxiv.org/abs/2507.19334)).
+- **Everything per row is NumPy.** That covers numbers, categories, identifiers and foreign
+  keys.
+- **The embedder picks eight example values per column,** once per pool build.
 
-So the GPU has two jobs, both before the first row: embed the reference
-chunks (cold RAG only) and run the pool ladders (cold pools only). The
-sequence below is the whole run on one page; purple bars are the only
-moments the card works.
+So the GPU has two jobs, both before the first row: embed the reference values, and run the
+pool requests. On a warm run it has none.
 
-*A relational launch is one job on one pool — the driver decides, the GPU
-seeds, the CPU generates and defends, the runner shuffles once, BigQuery
-loads and judges:*
+*The launcher decides, the GPU writes the pools, the CPU generates and validates, and
+BigQuery loads:*
 
 ![CPU/GPU sequence](assets/runtime-cpu-gpu-sequence.png)
 
-Read the lanes left to right. The launcher (a CPU-only container) does
-the thinking: reference sample, profiles, the `generation_plan`, the
-relationship card, the taint preflight — and a **GPU verdict**: a job
-whose routes need no LLM is submitted CPU-only (`llm_route_unused` is a
-prediction at launch, not a post-mortem). Workers pull weights once from
-GCS, embed and ladder on the GPU, then generate, validate, deduplicate
-and load on CPU, Dataflow Shuffle and BigQuery. Child tables repeat the
-worker half in the same job, driven by their parents' landed keys — one
-boot, one ignition, one prefix cache for every table.
+The launcher needs no GPU. It reads the sample, profiles the columns and plans the
+routes. When no column needs the LLM, the workers log `llm_route_unused`, and a CPU-only pool can
+serve the next run. Child tables repeat the worker half in the same job, from the landed keys
+of their parents. All the tables share one boot and one vLLM server per worker.
 
-*Warming removes only the 8-minute pool branch; CPU generation and the
-dedup shuffle barriers are ~70% of both jobs, and the GPU served pool
-ladders for ~11 of the cold job's 94 minutes:*
+*A warm run saves only the 8-minute pool phase. CPU generation and the shuffle barriers
+are about 70 % of both jobs. The GPU served the pools for about 11 of the cold job's
+94 minutes:*
 
 ![Where time went](../designs/assets/throughput-where-time-went.png)
 
-📉 **What the run showed.** The 2026-08-29 R6 pair — a cold 10M-row
-relational run and its immediate warm re-trigger — is the measurement
-this whole article hangs on. Both were clean (PK uniqueness 1.0, 0/10M
-orphans, `dlq_by_rule={}`). The cold run took 93.8 minutes; the warm one,
-with zero vLLM spawns and every store hit, still took 86. Warming buys
-the pool branch and nothing else. The time is in the green and hatched
-bars: CPU generation and the dedup barriers.
+**The run showed** this on a pair from 2026-08-29: a cold relational run with 10M rows
+per table, and a warm one right after it. Both were clean, with 0 orphans in 10M child rows. The
+cold run took 93.8 minutes. The warm one never started vLLM and still took 86.
 
-*The GPU was busy 11 of the 274 minutes it was billed cold, and 0 of 272
-warm — the LLM is O(1) per column, the accelerator bill is O(wall
-time):*
+*The GPU was busy for 11 of the 274 minutes billed cold, and 0 of 272 warm. The
+LLM cost is O(1) per column, and the GPU bill is O(wall time):*
 
 ![GPU busy vs billed](../designs/assets/vllm-serving-gpu-minutes.png)
 
-🔧 **What the code does now.** The GPU side did not change after this
-pair — it was already the design working as intended. What changed is the
-CPU side, and the rest of this article is that story: one engine per
-process instead of one per thread, eight interpreters per worker instead
-of one, one shuffle barrier instead of three, a fleet that starts full.
-The honest trade-off stays on record: a single pool means the accelerator
-is billed for the CPU phases. The alternatives — a population-only
-GPU-less template, or a second CPU-only job for generation — were
-deferred ([ADR 0019](https://github.com/albertols/synthetic-llm-dataflow-bigquery/blob/master/docs/adr/0019-rag-population-scoped-to-consumers.md), [ADR 0030](https://github.com/albertols/synthetic-llm-dataflow-bigquery/blob/master/docs/adr/0030-single-job-relational-generation.md)) because the pool branch finishes inside the
-generate stage's setup and a second job would re-pay the 15-minute
-launch. A quantized checkpoint and the CPU-only verdict are the cheaper
-levers on that bill, and both are configuration, not code.
+The trade-off is plain: one pool bills the GPU during the CPU phases. A second, CPU-only
+job for generation would pay the 15-minute launch again. So we
+[deferred it](https://github.com/albertols/synthetic-llm-dataflow-bigquery/blob/master/docs/adr/0030-single-job-relational-generation.md) and
+made the CPU side faster instead.
 
 ## vLLM inside the DoFn: a server the client owns
 
-Beam ships vLLM model handlers for `RunInference`
-([`VLLMCompletionsModelHandler`](https://beam.apache.org/releases/pydoc/current/apache_beam.ml.inference.vllm_inference.html)),
-and Dataflow documents that path end to end
-([vLLM on Dataflow](https://docs.cloud.google.com/dataflow/docs/notebooks/run_inference_vllm)).
-This pipeline adopted vLLM through that door ([ADR 0011](https://github.com/albertols/synthetic-llm-dataflow-bigquery/blob/master/docs/adr/0011-adopt-beam-vllm-model-handler.md)) and then walked
-out of it ([ADR 0014](https://github.com/albertols/synthetic-llm-dataflow-bigquery/blob/master/docs/adr/0014-vllm-model-client-owns-server.md)), for a reason of *shape*: `RunInference` is a
-`PTransform` over a `PCollection` of prompts, and there is no PCollection
-of prompts here. The engines call `model_client.generate_json(prompt,
-schema, n=4, …)` **synchronously**, inside `DoFn.setup()`, O(1) times per
-column. So `VLLMModelClient` owns a vLLM OpenAI-compatible server as a
-subprocess and talks to it over loopback HTTP. Everything vLLM is good at
-— continuous batching, PagedAttention, structured outputs, prefix caching
-— is still there; what is gone is a transform that would have needed a
-PCollection to run inference over. (If your workload *is* per-element
-inference over a stream, the handler is the right shape — the last
-section says so plainly.)
+Beam has vLLM model handlers for `RunInference`
+([documentation](https://beam.apache.org/releases/pydoc/current/apache_beam.ml.inference.vllm_inference.html)).
+This pipeline started with them and
+[moved away](https://github.com/albertols/synthetic-llm-dataflow-bigquery/blob/master/docs/adr/0014-vllm-model-client-owns-server.md) because of its shape. `RunInference`
+transforms a `PCollection` of prompts, and this pipeline has none. Its engines
+call the model **synchronously**, inside `DoFn.setup()`, a few times per column. So a
+`VLLMModelClient` owns a vLLM server as a subprocess and talks to it over loopback HTTP. The
+useful parts of vLLM are all still there.
 
-*A cold column costs the GPU one embed, one ignition and a handful of
-array requests; a warm one costs it nothing — and every step has a
-milestone name in the worker log:*
+*A cold column costs the GPU one embedding, a share of one server start, and a few
+requests. A warm one costs nothing. Every step has a name in the worker log:*
 
 ![GPU sequence](assets/vllm-gpu-sequence.png)
 
-Follow the circled numbers. ② is the warm exit: a `freetext_pools` hit
-means nothing below it runs and the generate stage never opens a CUDA
-context. ④ is the embedder's only turn on the card — it demotes itself to
-CPU before vLLM sizes its KV budget, because vLLM asks for a *fraction of
-total* memory and a 150 MB tenant it does not know about is enough to
-fail its engine init. ⑥–⑨ are ignition, and they are where the
-engineering is:
+The start of the server is where the engineering is:
 
-- **Lazy.** The first real LLM call ignites the server. A run with no
-  Tier-L column never pays it.
-- **Serialized twice.** One spawner per process (`_SETUP_LOCK`) and,
-  under the multi-process topology, one per worker (`_PortMutex`, a
-  bound loopback port every SDK container on the VM can see). The
-  losers poll the reuse probe (`GET /v1/models`) and bind to the winner
-  (`vllm_reuse`, `vllm_spawn_lock_wait`).
-- **Measured, never assumed.** The client reads the model's
-  `config.json` and checkpoint bytes, queries free VRAM, derives
-  `--gpu-memory-utilization` from what is actually free (capped at 0.85),
-  and clamps `--max-model-len` to what the remaining budget can host
-  (`vllm_max_model_len_clamped`). A card that cannot host the 4,096-token
-  floor is not spawned into: the client waits 20 s and re-measures, up to
-  twelve times (`vllm_unfittable_wait`), because sibling embedders demote
-  within that window.
-- **Refused early when doomed.** A bf16-only family on a Turing card
-  raises `ModelGpuIncompatibleError` before the spawn; three consecutive
-  startup failures suppress further spawns for the process so a bad
-  model path fails the bundle in seconds instead of thrashing the GPU
-  for fifty minutes.
-- **A lost race is a reuse.** If our subprocess exits "address already
-  in use" while a healthy sibling serves the port, the client adopts the
-  sibling (`vllm_spawn_lost_race`) instead of failing the bundle.
-- **Refcounted.** Every client bound to the server counts; `teardown()`
-  terminates only from the last holder (a spawner that leaves early
-  parks its handle for the last one out). Under the multi-process
-  topology the server is never terminated by a client — a sibling
-  process's refcount is invisible — so it is kept alive and the VM reaps
-  it (`vllm_server_kept_alive`).
-- **Zero egress.** The server binds `127.0.0.1:8000`; weights come from
-  GCS to `/local-ssd/model` once per worker; `HF_HUB_OFFLINE=1` in the
-  image. No prompt, schema or sample value leaves the VM.
+- **Lazy.** The first real LLM call starts it. A run with no LLM column never pays.
+- **Serialized twice.** A lock admits one starter per process, and a mutex on a loopback port
+  admits one per worker. The others poll the server and use it (`vllm_reuse`).
+- **Measured.** The client reads the model's configuration and the free GPU memory. From
+  them it sets the memory share, at most 0.85, and the context length
+  (`vllm_max_model_len_clamped`). If not even 4,096 tokens fit, it waits 20 s and measures again, up to
+  twelve times (`vllm_unfittable_wait`).
+- **Refused early.** A model that a GPU cannot serve raises `ModelGpuIncompatibleError` before the
+  start. After three failed starts in a row, the process stops trying.
+- **A lost race is a reuse.** If the port is taken by a healthy server, the client
+  uses that server (`vllm_spawn_lost_race`).
+- **Counted.** With one process per worker, the last client to leave stops the server. With several, no
+  client can see the others, so the server stays up until the VM goes
+  (`vllm_server_kept_alive`).
+- **Local only.** The server binds `127.0.0.1:8000`. The weights come from Cloud Storage to
+  local SSD, once per worker. No prompt leaves the VM.
 
-Every one of those bullets is a lesson, and the measured one deserves its
-figure:
+Each bullet comes from a failure. The most expensive one has a figure:
 
-*In the first 1M-row run, free-text pools were rebuilt 108 times — 36
-per column — for 19.1 GPU-hours of identical LLM service, and the last
-pool completed at t+64 of a 68-minute job:*
+*In the first 1M-row run, workers built the same pools 108 times, 36 per
+column, for 19.1 GPU-hours of identical LLM service. The last pool finished at minute 64 of 68:*
 
 ![Cost anatomy](../designs/assets/ws5-cost-anatomy.png)
 
-📉 **What the run showed.** Before pools were a persisted artifact, every
-`DoFn.setup()` on every autoscaled worker rebuilt them; the pool cache
-was per process, and autoscaling multiplied the build by the number of
-processes. The follow-up run (2026-07-26, the WS6 design) added the
-retry cascade: three spawns raced for the fixed port within 72 seconds,
-the losers crashed `setup()`, Dataflow retried the bundle in the *same*
-process, and the retry's embedder found 2.8 MiB free on a card the
-winning vLLM already owned — 4 startup failures, 11 setup retries, 12
-CUDA OOMs from one unchecked assumption.
+**The run showed** that each process rebuilt the pools, and autoscaling kept adding processes. A
+later run, on 2026-07-26, added a retry cascade. Three starts raced for one port in 72
+seconds. The losers crashed `setup()`, and Dataflow retried in the *same* process. The
+retry's embedder found 2.8 MiB free on the card. The result was 4 failed starts, 11 setup retries and
+12 out-of-memory errors.
 
-🔧 **What the code does now.** Pools persist per reference digest behind
-a runner-level barrier (`AwaitFreeTextPools` — generate bundles are not
-scheduled until the rows are readable); `device="auto"` means *CUDA if
-there is room* (512 MiB free, else `embedder_cuda_no_room`); the port
-race is a reuse; utilization is derived from free memory. The whole
-bullet list above is the residue of those two runs.
+**The code now** stores the pools per reference digest, and no generate bundle starts before
+they are readable (`AwaitFreeTextPools`). The embedder uses the GPU only if 512 MiB is free.
 
 ## What the engine does with a request
 
-A `ModelClient` request is one chat completion with
-`response_format=json_schema`, `n=4`, no seed (a pinned seed with `n>1`
-makes vLLM return four identical choices), and `top_p`/`top_k` pinned
-per request — the served model's `generation_config.json` had silently
-overridden the defaults (`top_k=20, top_p=0.8`) and collapsed the nucleus
-onto exemplar echoes at every temperature. What vLLM does with that
-request has two phases, and the vocabulary matters for everything that
-follows:
+A request is one chat completion with a JSON schema, several lists per call, and pinned sampling
+parameters. We pin them because the checkpoint's `generation_config.json` had silently set
+`top_k=20, top_p=0.8`. That made the model repeat its examples at every temperature.
 
-- **Prefill** processes the prompt tokens and writes their key/value
-  tensors into the KV cache. Its cost is the prompt length; its output is
-  the first token — so *time to first token* is a prefill number.
-- **Decode** produces one token per step per sequence, reading the whole
-  KV cache each step. Its cost is the number of generated tokens; the
-  engine batches every in-flight sequence into each step
-  (*continuous batching*), so aggregate tokens/s grows with concurrency
-  until memory or compute binds.
+vLLM serves a request in two phases:
 
-The pool ladder is built for that shape. Its prompt — static
-instructions, then the column, the rendered clause, the eight seeds, the
-length hint — is byte-identical across rounds, so vLLM's
-[automatic prefix caching](https://docs.vllm.ai/en/stable/design/prefix_caching/)
-(blocks hashed by their tokens and the prefix before them; only complete
-blocks are cached) serves every round after the first from the cache.
-And each request asks for an *array* of 32 values, four completions at a
-time, so a column costs a handful of requests, not a request per value.
+- **Prefill** reads the prompt into the KV cache. Its cost is the length of the prompt.
+- **Decode** writes one token per step for each sequence. vLLM batches all the sequences in
+  flight into each step, so tokens per second grow with concurrency.
 
-*The pool ladders are decode-bound and batched: with 28 requests in
-flight one T4 sustained 225–294 generated tokens/s while the KV cache
-never passed 38%, prompt tokens were paid only at round boundaries after
-the first window, and the prefix cache hit rate climbed from 74% to 94%
-over ten minutes:*
+The prompt of a column is byte-identical in every round. vLLM's
+[automatic prefix caching](https://docs.vllm.ai/en/stable/design/prefix_caching/) therefore serves
+every round after the first from the cache.
+
+*With 28 requests in flight, one T4 sustained 225 to 294 generated tokens/s. The KV cache
+never passed 38 %, and the prefix cache hit rate rose from 74 % to 94 % in ten minutes:*
 
 ![vLLM engine stats](../designs/assets/vllm-serving-engine-stats.png)
 
-📉 **What the run showed.** These are vLLM's own 10-second stats lines
-from one worker of a three-table relational run (2026-08-22), with
-several tables' pool branches on the card at once — seven ladders × n=4
-completions. Three things to take from the three panels:
+**The run showed** three things. These are vLLM's own statistics from one worker of a three-table run
+on 2026-08-22:
 
-- **Prompt vs completion tokens.** The first window carried 228 prompt
-  tokens/s — every ladder's prefix computed once — and no later window
-  exceeded 21. From then on the card did nothing but decode. A round's
-  latency is its decode time; time to first token after round 1 is the
-  un-cached suffix, a few tokens.
-- **Concurrency is what makes it affordable.** At 28 requests the engine
-  produced ~250 tokens/s; at 4 (one ladder left) ~75. The per-request
-  decode rate is roughly what a single sequence gets on a T4; what
-  batching buys is the multiplier. This is why every Tier-L ladder of a
-  job submits concurrently ([ADR 0028](https://github.com/albertols/synthetic-llm-dataflow-bigquery/blob/master/docs/adr/0028-constraint-router-relational-plan.md) D6) instead of one column at a time:
-  a half-empty queue is the expensive failure mode of a decode-bound
-  workload.
-- **Cache hit ratio.** vLLM reports the cumulative fraction of prompt
-  blocks served from the cache. 74% after round 1 already reflects the
-  shared static prefix across columns; 94% by the end says that every
-  round after the first — round 2 through the ladder's last round k —
-  found its column's prefix already in the cache and paid prefill only
-  for the handful of tokens that differ; the sampling parameters that
-  change between rounds (temperature, `top_p`, `top_k`) cost no prefill
-  at all. The trap
-  the [ADR 0028](https://github.com/albertols/synthetic-llm-dataflow-bigquery/blob/master/docs/adr/0028-constraint-router-relational-plan.md) evidence found: the pool prompt used to interpolate the
-  column name in its *first* sentence, so the cache was intra-column
-  only — the layout is now static-prefix-first, and the preamble KV is
-  shared across every column of every table.
+- **The prompts are paid once.** The first window read 228 prompt tokens/s, and no later
+  one passed 21. After that, a round costs its decode time.
+- **Concurrency makes it affordable.** 28 requests gave about 250 tokens/s, and four gave
+  about 75. So the ladders of a job run together.
+- **The prefix is shared across columns too.** An earlier prompt named the column in its *first*
+  sentence, so columns could not share the cache. Now the static part comes first.
 
-🔧 **What the code does now.** Static-prefix-first prompt layout; all
-ladders concurrent; sampling parameters pinned per request; no request
-seed when `n>1`. The KV cache usage panel is the number that decides
-whether any of the "not explored" optimizations later in this article
-matter: it peaked at 38% with 28 requests in flight. The budget is not
-binding at this concurrency.
+In that run each ladder asked for four lists per round. Today a round asks for as many as the pool still needs,
+and a worker's ladders share an allowance of 24 sequences
+([ADR 0050](https://github.com/albertols/synthetic-llm-dataflow-bigquery/blob/master/docs/adr/0050-llm-requests-sized-and-observable.md)). On a laptop, 72
+sequences overfilled the KV cache and saved no time. The right number for an L4 is still to be measured.
 
-Which raises the question of what the budget *is*. PagedAttention
-([Kwon et al. 2023](https://arxiv.org/abs/2309.06180)) is the reason a
-KV budget can be reasoned about at all: vLLM allocates the cache in
-fixed-size blocks (16 tokens here) and maps a sequence's tokens onto
-non-contiguous blocks, so the card's free memory translates linearly into
-tokens of context. The client does exactly that arithmetic before it
-spawns:
+What is the KV budget? PagedAttention ([Kwon et al. 2023](https://arxiv.org/abs/2309.06180)) stores
+the cache in fixed-size blocks. Free memory therefore turns linearly into tokens of context, and the client can
+do the arithmetic before it starts the server:
 
-*Every gibibyte a sibling holds at ignition costs ~7,300 tokens of
-context — on a free T4 the fp16 Qwen3-4B server fits its 8,192-token
-request comfortably, and the client's clamp only ever lowers the flag:*
+*Every GiB that another process holds at the start costs about 7,300 tokens of
+context. On a free T4, Qwen3-4B in fp16 fits its 8,192-token request:*
 
 ![KV budget](../designs/assets/vllm-serving-kv-budget.png)
 
-💡 **Concept, with one measured marker.** The left panel is where a free
-T4 goes: the 0.85 cap, the fp16 weights, vLLM's own non-KV overhead
-(measured at ~0.94 GiB on a July run, budgeted at 1.25), and what is left
-for KV — at 144 KiB per token for Qwen3-4B's geometry, about 30k tokens.
-vLLM's startup line on the same card agrees (29,344 tokens, 3.58× an
-8,192-token request). The right panel runs the client's `_fit_max_model_len`
-over a sweep of free VRAM; the orange marker is the R6 cold run, where
-sibling embedders still held part of the card at ignition and the client
-clamped 8,192 → 4,288 rather than let vLLM's engine init fail. Below
-4,096 it refuses to spawn and waits. **PagedAttention is used, not
-tuned:** at ≤ 4 ladders × n=4 per worker the cache is never the
-constraint, so no block-size or swap-space knob was worth an experiment.
-The lever that *would* move this figure is a 4-bit checkpoint — the
-weights bar shrinks by ~5 GB and the clamp disappears — and that is a
-`config/models.yml` decision.
+**Concept, with one measured marker.** On the left is the memory of a free T4: the 0.85 cap, the
+weights, vLLM's own overhead, and the rest for KV. That overhead measured about 0.94 GiB, and the client budgets 1.25.
+At 144 KiB per token, about 30k tokens fit. vLLM's startup line agrees with 29,344.
+On the right, the marker is the cold run above. Embedders still held part of the card, so
+the client lowered 8,192 to 4,288. A 4-bit checkpoint would move this figure most, because it
+takes about 5 GB off the weights.
 
 ## Guardrails on the LLM route
 
-"Hallucination-free" is a claim readers rightly distrust, so here is
-exactly what it means on this pipeline and where each guard is enforced.
-Here a hallucination is not a wrong fact — the LLM is never asked for
-facts. It is an **off-format value** (a remark that is 62 characters on
-a 35-character fixed-width field, a code that is not a code) or a **copy
-of a real value** (the extraction risk of
-[Carlini et al. 2021](https://arxiv.org/abs/2012.07805), which for a
-seeded prompt is simply an echo). Both are caught by deterministic code
-against the reference sample and the source table; there is no
-LLM-as-judge anywhere.
+A hallucination here is not a wrong fact, because nobody asks this LLM for facts. It is an
+**off-format value** or a **copy of a real value**. The second is the extraction risk of
+[Carlini et al. 2021](https://arxiv.org/abs/2012.07805). Deterministic code catches
+both, and no LLM judges another.
 
-*Two rails bound what the decoder can emit and what the pipeline can
-land; every candidate stops at nine stations in a fixed order, and no
-exit is silent:*
+*Two rails bound what the decoder can write and what the pool can hold. Every
+candidate passes the same stations in order:*
 
 ![Guardrails track](assets/vllm-guardrails-track.png)
 
-The two rails are the part that generalizes beyond synthetic data:
+- **The decoder rail** is vLLM's structured output
+  ([Willard & Louf 2023](https://arxiv.org/abs/2307.09702),
+  [xgrammar](https://arxiv.org/abs/2411.15100)). It compiles the JSON schema, and the column's
+  `pattern`, into a mask for every decode step. In one measured run, columns with a pattern gave no
+  off-format value. The same intent in prose leaked twelve.
+- **The pipeline rail** is the rejection set. It holds the sample, the column's source domain up to
+  1M distinct values, and the examples of the constraint.
 
-- **The decoder-side rail** is vLLM structured outputs
-  ([Willard & Louf 2023](https://arxiv.org/abs/2307.09702) is the
-  finite-state idea; [xgrammar](https://arxiv.org/abs/2411.15100) the
-  implementation vLLM uses). The JSON-array schema — and the column's
-  `pattern`, when the operator declared one — is compiled into the mask
-  applied at every decode step. An off-grammar token cannot be sampled;
-  malformed output is impossible by construction, and the measured result
-  on the router evidence run was zero off-format values on pattern-guided
-  columns against twelve leaks from the same intent written as prose.
-- **The pipeline-side rail** is the rejection set: the observed sample ∪
-  the column's *full* source domain (up to 1M distinct values, fetched
-  through the BigQuery Storage Read API) ∪ the clause's own examples. A
-  candidate equal to any real value is a copy, whatever the model
-  "meant".
-
-Between the rails, the stations are Part 2's ladder gates (clamp → format
-→ collapse → novelty → stagnation) followed by the three lines of defense
-every generated row passes (Pydantic per record → Pandera per batch →
-uniqueness and FK integrity) and the run-level BLOCKER gate. The sidings
-are the failovers, and each one is a named milestone: the shape fallback
-and top-up, the `strict_freetext` failure that ends the run rather than
-land exemplar copies, and the DLQ. The detailed ladder — every gate's
-rule, the escalation, the exits — is Part 2's
-[pool-ladder figure](assets/freetext-pool-ladder.png); this figure is the
-same machine seen as guardrails.
+After the rails, each generated row passes the checks for foreign keys, records, batches and
+uniqueness. The blocker gate then compares the share of rejects with a budget. The job does not
+count landed copies: a probe after the run does (`freetext.copy_fraction`). The stations of the
+pool are in Part 2.
 
 ## Parallelism: cores, threads, processes, and one GIL
 
-This is the section that halved the job, and it starts with a fact
-about Python rather than about GPUs. Dataflow's Runner v2 starts one SDK
-harness process per vCPU by default; the GPU tiers had pinned
-`no_use_multiple_sdk_containers` (one process per worker) because in
-July every sibling process ran the full `DoFn.setup()` — its own weight
-pull, its own vLLM spawn into the one card, its own embedding pass. One
-process fixed that and quietly installed a ceiling: eight harness
-threads on one interpreter, one
+This section halved the job, and it starts with Python. Dataflow starts one SDK process per
+vCPU by default. We had pinned one per worker, because each process ran its own setup: its own weights, vLLM
+start and embedding. That fixed the GPU and created a ceiling: eight threads on one
 [GIL](https://docs.python.org/3/glossary.html#term-global-interpreter-lock).
 
-*`single` runs one interpreter per worker — eight threads on one GIL —
-while `multi` runs one per vCPU with the vLLM spawn serialized by a port
-mutex and shared by the other seven:*
+*`single` runs one interpreter per worker. `multi` runs one per vCPU, and a port mutex lets
+one of them start the vLLM server that all of them share:*
 
 ![sdk_containers topology](../designs/assets/sdk-containers-topology.png)
 
-💡 **Concept, not a run.** Everything that changes inside one worker
-between the two topologies: threads and GILs per vCPU, the engine
-registry per process, the spawn mutex and the reuse probe, the bounded
-population embed. The GPU tenant count is the same in both — one vLLM
-server per worker.
-
-*Generation was bound by one interpreter per worker: eight interpreters
-measured 3× the fleet rate at four workers, and the 8× linear projection
-is the hatched bar:*
+*One interpreter per worker bounded generation. Eight measured 3× the fleet
+rate at four workers. The hatched bar is the linear 8× projection:*
 
 ![GIL ceiling](../designs/assets/throughput-gil-ceiling.png)
 
-📉 **What the run showed.** On the R6 pair a 10k-row batch took 26–29 s
-under eight-thread contention and 4 s uncontended; the fleet's steady
-state was ~10.5k rows/s — four interpreters' worth of work for 32 billed
-vCPUs. The 2026-09-07 acceptance pair ran the same job with
-`sdk_containers=multi`: 5.6–6.7 s per batch, 31.4k rows/s in the one
-bucket where four workers were up, exactly one `vllm_spawn_lock_acquired`
-per worker, no CUDA OOM, no lost race.
+**The run showed** a batch of 10k rows at 26 to 29 s with eight threads, and 4 s alone. The fleet
+reached about 10.5k rows/s. On 2026-09-07 the same job with `sdk_containers=multi` took 5.6 to 6.7 s
+per batch. It reached 31.4k rows/s in the one interval with four workers up. Each worker started
+vLLM exactly once. `multi` is now the default.
 
-*Thirty-two engine builds per table — four workers × eight threads —
-cost 2,940 thread-seconds serialized on process locks and one GIL, when
-one uncontended build costs 18 seconds:*
+*Thirty-two engine builds per table, from four workers with eight threads each, cost 2,940
+thread-seconds. One build alone costs 18 seconds:*
 
 ![Setup cost](../designs/assets/throughput-setup-cost.png)
 
-📉 **What the run showed.** Every `GenerateRecordsDoFn` instance built its
-own engine: chunk-store read, FAISS index, pool-store reads, per-column
-source-domain and k-anonymity fetches, the FK key-pool fit — 32 times per
-table, p50 75 s, max 444 s, serialized on single-flight locks that
-existed to stop duplicate *fetches* but not duplicate *engines*.
+**The run showed** that every DoFn instance built its own engine, with its index, pools and source
+domains. **The code now** builds one engine per process and shares it (`engine_shared holders=8`). With
+one process per worker, a table needs 4 builds instead of 32. With `multi`, it needs eight per
+worker.
 
-🔧 **What the code does now.** One engine per (engine, run, landing
-table, reference digest) per process: the first DoFn builds under a
-per-key lock, siblings share it (`engine_shared holders=8`), holders are
-refcounted and the last one tears the engine and its `ModelClient` down.
-Four builds per table instead of 32; p50 26 s. Under `multi` the same
-seam gives eight builds per worker — one per process — which is the
-price of eight GILs, paid once in `setup()`. `b2_library` gets the seam
-for free: one CTGAN fit per process instead of eight.
-
-Two more topology decisions belong here. **NVIDIA MPS**
-([Dataflow docs](https://docs.cloud.google.com/dataflow/docs/gpu/use-nvidia-mps))
-would share one CUDA context across SDK processes; it is meant for
-`RunInference` with `model_copies > 1` on one card. Evaluated, not
-adopted: the GPU already has exactly one tenant per worker, reached over
-HTTP by every process, and the only other CUDA user — the cold
-population embed — is bounded to two processes per job that finish
-before the spawn. MPS becomes relevant with a second model process per
-card, which is not this design. And **ladder parallelism** is bounded on
-purpose: at most four ladders per engine, n=4 completions each, so a
-pool branch keeps ≤ 16 requests in flight per table — enough to fill a
-T4's decode batch, not enough to approach its KV budget.
+NVIDIA MPS would let several processes share one GPU context. We did not adopt it, because one
+vLLM server per card already serves every process over HTTP.
 
 ## Starting full, staying full
 
-*Five runs of one job shape: 93.8 → 76.5 → 50.5 → 52.5 → 56.9 minutes —
-the single-barrier dedup halved the dedup phase, the multi-process
-topology halved generation, and the last two runs gave minutes back to
-the autoscaler's dips and to CPU population embeds:*
+*Five runs of one job: 93.8, 76.5, 50.5, 52.5 and 56.9 minutes. One shuffle barrier instead of
+three halved the deduplication, and more processes halved the generation. Then the
+autoscaler and CPU embedding gave minutes back:*
 
 ![Evolution](../designs/assets/throughput-evolution.png)
 
-📉 **What the run showed.** Every one of the five launches left
-`initial_workers` empty, and Dataflow's
-[throughput-based autoscaler](https://docs.cloud.google.com/dataflow/docs/horizontal-autoscaling)
-did what it is designed to do: start small, add workers on backlog, and
-— on a relational job — drop to one or two workers through the parent's
-load and the child's pool phase, then re-provision VMs for the child's
-generate stage. C_TABLE ran its first eight minutes at a quarter of its
-steady rate; the child ran short-handed. The 09-08 run added a second
-lesson: moving the cold population embed to CPU under `multi` put
-fifty-six embedders on the fleet's vCPUs and starved the model pull and
-the engine init on the same VMs.
+**The run showed** two problems. With no initial size, Dataflow's
+[autoscaler](https://docs.cloud.google.com/dataflow/docs/horizontal-autoscaling) starts small. It also drops workers
+while the parent loads and the child's pools build. One table ran its first eight minutes at a
+quarter of its steady rate. And on 09-08, 56 embedders on the CPUs starved the copy of the model
+and the start of vLLM.
 
-*The same 7.5 GB checkpoint ignited in 183 s on a free card and 599 s
-beside fifty-six CPU embedders — ignition time is set by the card's and
-the VM's other tenants, not by the model:*
+*The same 7.5 GB checkpoint started in 183 s on a free card and in 599 s beside 56 CPU embedders:*
 
 ![Ignition](../designs/assets/vllm-serving-ignition.png)
 
-🔧 **What the code does now.** Three knobs, each a one-line launch
-parameter:
+**The code now** has two parameters for the fleet:
 
-- **`initial_workers`** — a scale run starts at its worker ceiling
-  (pinned through `WorkerOptions.num_workers`).
-- **`autoscaling=auto|throughput|fixed`** — `auto` pins Dataflow's
-  `autoscaling_algorithm=NONE` exactly when `initial_workers` is given;
-  `fixed` refuses to launch without it. A fleet sized by hand stays that
-  size, through the parent's load and the child's pool phase. The cost is
-  a fixed four-worker bill through load and cleanup — minutes on a
-  10M-row run.
-- **`max_num_workers`** stays capped at four on the GPU tiers: more GPU
-  workers than the pool branch can use means more idle vLLM cold starts,
-  not more throughput.
+- **`initial_workers`** starts a scale run at its worker ceiling.
+- **`autoscaling`** is `auto`, `throughput` or `fixed`. `auto` turns the autoscaler off when
+  `initial_workers` is set. `fixed` refuses to launch without it.
 
-And one topology rule: the population embed stays on the GPU whatever
-the topology, bounded to `rag_embed_shards` (two) processes per job by
-keyed groups instead of a `Reshuffle`, and the pool branch waits for it
-(`AwaitRagPopulation`) so its first LLM call — the one that spawns vLLM
-— meets a free card and idle cores. Expected cold multi run with all
-three in place: ≈ 44–46 minutes, to be read from the next launch.
+The price is a full fleet during the load, which is minutes on a 10M-row run. The embedding also stays
+on the GPU, in at most two processes per job, and the pools wait for it.
 
 ## After the GPU: uniqueness, the DLQ, and load jobs
 
-*Only 26 of 53 minutes actually generated rows: every idle band is a
-worker wave paying the pool ladder again, and nothing landed until the
-GroupByKey barrier released:*
+*Only 26 of 53 minutes generated rows. Each idle band is a wave of workers that builds pools
+again. Nothing landed until the barrier released:*
 
 ![WS6 run timeline](../designs/assets/ws6-run-timeline.png)
 
-📉 **What the run showed.** Two things in one figure. The idle bands are
-the pool-store lesson again (this run had not enabled it). The blue band
-at the end is structural: `EnforceUniqueness` chained three full-row
-`GroupByKey`s (row digest → PK → identity), and in batch Beam a
-`GroupByKey` is a materialization barrier — no output until all input
-has arrived. Rows cannot land while generation runs, and the whole
-dataset crosses Dataflow Shuffle once per barrier.
+**The run showed** the missing pool store again, and something structural. The uniqueness check used three
+`GroupByKey`s over full rows. In a batch job, a `GroupByKey` gives no output until all its
+input has arrived.
 
-*One dedup barrier instead of three: six full-row shuffle passes per
-table become two, from 123 GB measured to ~24 GB projected per job, with
-the same envelopes and counts:*
+*One barrier instead of three: six full-row passes per table become two. The shuffle goes
+from 123 GB measured to a projected 24 GB per job:*
 
 ![Shuffle barriers](../designs/assets/throughput-shuffle-barriers.png)
 
-🔧 **What the code does now.** `uniqueness_mode` has three values, and
-the design doc draws one panel per mode; the one-line version:
+**The code now** has three modes:
 
-| Mode | Barrier | Duplicates | Use when |
-|---|---|---|---|
-| `exact` (default) | one full-row shuffle keyed by digest; PK and identity resolved from key-only collision groups delivered as side inputs; survivor = smallest digest | diverted to the DLQ with `row.duplicate` / `pk.duplicate` / `identity.unique` envelopes | you need duplicates removed |
-| `exact_chained` | the chain of three barriers from before [ADR 0034](https://github.com/albertols/synthetic-llm-dataflow-bigquery/blob/master/docs/adr/0034-generation-throughput-single-barrier-shared-engines.md) | same envelopes, same counts, ~3× the shuffle bytes | A/B only |
-| `streaming` | none — rows land as generated; a digest-only branch counts duplicates | land; the rate is measured and gated, `distinct_count` keeps the gate ratio honest | you want rows early and will re-run on a gate failure |
+| `uniqueness_mode` | Barrier | Duplicates |
+|---|---|---|
+| `exact` (default) | one full-row shuffle; keys resolved from side inputs | removed, and sent to the DLQ |
+| `exact_chained` | the old chain of three | the same result with about 3× the shuffle; for comparison only |
+| `streaming` | none: rows land as they are generated | they land; the job counts them for the gate |
 
-On the R6 pair the chain was 26 of 94 minutes and 123 GB through
-Shuffle, with `resource exhausted` retry storms and a harness restart
-inside each barrier phase; the single barrier halved the dedup phase on
-the very next run.
+Child tables default to `streaming`: the generator makes their keys unique, and the job
+measures it. On the measured pair, the
+chain took 26 of 94 minutes. The single barrier halved that phase on the next run.
 
-Two conventions that never changed and are worth stating once:
+Two conventions never changed:
 
-- **The DLQ pattern.** Every validation DoFn — per-record Pydantic,
-  per-batch Pandera, uniqueness, FK integrity — emits invalid rows on a
-  **tagged output**, never drops them: each envelope carries the
-  `rule_id`, the error context and the row's own payload. `dlq_by_rule`
-  is aggregated into `validation_runs`, the DLQ table is loaded beside
-  the landing table, and the BLOCKER gate (`pk.duplicate`, `fk.orphan`,
-  `freetext.copy_fraction`, the DLQ ratio) runs *after* the load jobs
-  commit, so a `FAILED_BLOCKER` run still has its own summary row.
-- **`FILE_LOADS`, never streaming inserts.** Batch-shaped, cheaper, and
-  — for the pool branch's blocking load into `freetext_pools` — the
-  reason a tainted digest can be deleted and rebuilt immediately
-  (streamed rows would sit in the streaming buffer where a `DELETE`
-  cannot reach them).
+- **The DLQ.** Every check sends its rejects to a **tagged output** with the rule, the error
+  and the row. The gate runs *after* the load jobs commit, so a failed run still has its summary row.
+- **Load jobs, never streaming inserts.** They are cheaper for a batch. And you can delete the rows
+  at once, which a streaming buffer does not allow.
 
 ## Accelerators, models, machine types, dtypes
 
-The matrix the runs actually used, with the rule behind each cell. It
-will grow as other open-weight families and accelerators are staged;
-the rules are the part that stays.
+A registry holds what each GPU can serve
+([ADR 0055](https://github.com/albertols/synthetic-llm-dataflow-bigquery/blob/master/docs/adr/0055-serving-compatibility-registry.md)). The launcher never
+replaces your model. If the model cannot run as asked, the precision, the context or the GPU changes, and the
+launch says so (`serving_adjusted`).
 
-| Tier | Machine · accelerator | Model · dtype | KV budget at 8,192 context | Status |
+| `gpu` | Machine and card | Compute capability | Precision | Notes |
 |---|---|---|---|---|
-| `gpu=t4` | `n1-standard-8` (8 vCPU) · 1 × NVIDIA T4 16 GB, compute capability 7.5 (Turing) | `qwen3/4b-instruct-2507`, bf16 checkpoint served with `--dtype float16` | fits on a free card (≈ 30k tokens); clamped when siblings hold the card | every measurement in this article |
-| `gpu=l4` | `g2-standard-8` · 1 × NVIDIA L4 24 GB, CC 8.9 (Ada) | Gemma 4 E4B-it (bf16) · Gemma 4 26B-A4B AWQ · Qwen 2.5 7B (bf16, L4-only by VRAM) | native bf16; the 26B-A4B AWQ checkpoint ≈ 16 GB | the fidelity profile; runs pending an L4 campaign |
-| CPU | `e2-standard-8`, no accelerator | none — `client_type=fake` or a job whose routes need no LLM | — | smokes and CPU-only verdict runs |
+| `l4` (default) | `g2-standard-8`, NVIDIA L4, 22.5 GiB | 8.9 | bf16 | serves Qwen and Gemma |
+| `t4` | `n1-standard-8`, NVIDIA T4, 15 GiB | 7.5 | fp16 | every cloud GPU measurement in this article; no Gemma |
+| `a100` | `a2-highgpu-1g`, NVIDIA A100, 40 GiB | 8.0 | bf16 | fine-tuning for the third engine |
 
-The rules:
-
-- **dtype follows compute capability.** bf16 needs SM ≥ 8.0; T4 is 7.5.
-  A family that is fp16-safe (Qwen) is served with an explicit
-  `--dtype float16` downcast; a family that is not (Gemma, which emits
-  empty output in fp16 and whose attention head sizes exceed Turing's
-  shared memory) is refused before the spawn by the dtype guard
-  (`ModelGpuIncompatibleError`). There is no Gemma-on-T4 configuration,
-  quantized or not — quantization shrinks weights, not the attention
-  working set.
-- **Attention backend follows the card.** FlashAttention-2 needs SM ≥
-  8.0; on the T4 vLLM selected its Triton attention backend
-  (`TRITON_ATTN` in the 2026-08-22 worker log). It works; it is one
-  reason a T4 decodes at ~75 tokens/s per ladder while an L4 would not.
-- **Context is capped, not native.** Qwen3's native 262K context would
-  size a 36 GiB KV cache; the DAG pins `vllm_max_model_len=8192` and the
-  client clamps below that from free VRAM. The floor is 4,096 because a
-  pool round needs `max_tokens=2048` plus its prompt.
-- **Weights never come from a hub.** `gs://{bucket}/synthetic/models/{family}/{model}/{version}/`,
-  pulled once per worker to local SSD; `HF_HUB_OFFLINE=1` and
-  `TRANSFORMERS_OFFLINE=1` in the image; the worker boot disk is pinned
-  at 200 GB in the launcher for the image plus the checkpoint.
-- **One image, two roles.** The Flex Template launcher and the workers
-  run the same container (Beam Python SDK 2.74.0, vLLM ≥ 0.21 with
-  transformers 5.x, torch with its own CUDA runtime libs; the NVIDIA
-  driver comes from Dataflow's `install-nvidia-driver` experiment —
-  pinned to the `5xx` series on T4 per Dataflow's own guidance).
-- **Machine size is CPU headroom.** Both `g2-standard-4` and `-8` carry
-  exactly one L4; `-8` exists for the CPU stages beside the GPU. On the
-  T4 tier the same logic picks `n1-standard-8`.
+- **Precision follows the card.** bf16 needs compute capability 8.0. Qwen is safe in fp16, so a T4
+  serves it. Gemma writes empty output in fp16, and its attention heads exceed a T4's shared
+  memory. Quantization does not change that.
+- **Context is capped.** Qwen3-4B's full context would need a 36 GiB KV cache. The default is
+  8,192 tokens.
+- **Weights never come from a hub.** The container sets `HF_HUB_OFFLINE=1`.
+- **One image, two roles.** The Flex Template launcher and the workers run the same container, with
+  Beam 2.76.0 and vLLM 0.26.0. Dataflow installs the GPU driver.
+- **Machine size is CPU headroom.** `g2-standard-4` and `-8` both have one L4. The larger one
+  helps the CPU stages.
 
 ## Optimizations assessed — and where each one sits
 
-*What was adopted sits on the prefix and the grammar — the two places
-this workload repeats itself; what was declined sits where it has no
-pressure, and each verdict names the trigger that would reverse it:*
+*We adopted what helps where this workload repeats itself: the prefix and the grammar. Each
+technique that we declined has a trigger that would reverse the decision:*
 
 ![Optimization map](assets/vllm-optimization-map.png)
 
-The verdicts, with the reasoning a future reader can re-check:
-
-| Technique | What it does | Here | Verdict · trigger to revisit |
-|---|---|---|---|
-| Automatic prefix caching | reuses KV blocks for byte-identical prompt prefixes | every ladder round after the first; measured 74 → 94% | ✅ adopted; keep prompts static-prefix-first |
-| Structured outputs (xgrammar) | compiles a schema / regex into the decode mask | the decoder-side rail; zero off-format on pattern-guided columns | ✅ adopted; prose steers style only |
-| PagedAttention | block-granular KV cache | on by default; the KV budget arithmetic depends on it | ✅ used, not tuned — KV peaked at 38% |
-| Continuous batching · CUDA graphs | batch every in-flight sequence per step; capture decode graphs | all ladders concurrent, n=4; `enforce_eager=false` | ✅ defaults kept |
-| VRAM-derived utilization + `max-model-len` clamp | size the server from free memory at ignition | `VLLMModelClient`; `vllm_gpu_memory_utilization`, `vllm_max_model_len_clamped` | ✅ ours; the reason ignition survives a shared card |
-| [LMCache](https://docs.lmcache.ai/) | KV layer: offload to CPU RAM / disk / remote, reuse across engines and restarts | hot KV fits HBM; built-in prefix caching captures the reuse; a pinned CPU-RAM buffer would sit beside the Beam harness; vLLM ↔ LMCache versions must be pinned together | 🔍 not adopted · revisit when many distinct per-table prefixes exceed the card's KV budget, or pools must survive a restart |
-| [TurboQuant](https://arxiv.org/abs/2504.19874) / turbovec | online-quantized ANN vector index | retrieval is 8 seeds per column from ≤ 10k vectors; exact `IndexFlatIP` costs seconds per job; the contract is bit-exact deterministic top-k and ANN's seeding is undocumented | 🔍 not adopted · revisit at 50k+ vectors per query, behind a flag, with the determinism criterion re-scoped |
-| [NVIDIA MPS](https://docs.cloud.google.com/dataflow/docs/gpu/use-nvidia-mps) | one CUDA context shared by SDK processes | one tenant per card already | 🔍 not adopted · a second model process per card |
-| AWQ 4-bit checkpoint | ~5 GB less weights on the card | frees KV budget and lifts the clamp on T4 | ⏭ next lever; a `config/models.yml` decision |
-| n-gram (prompt-lookup) [speculative decoding](https://docs.vllm.ai/en/latest/features/speculative_decoding.html) | drafts tokens from the prompt/output itself, no draft model | JSON arrays of formatted strings repeat token runs; would cut decode time per round | ⏭ untested; the one decode-side experiment worth running on a T4 |
-| FP8 KV cache | halves KV bytes per token | needs Ada/Hopper-class (L4 yes, T4 no) | ⏭ only once the budget binds |
-| Chunked prefill · disaggregated prefill/decode · tensor parallel · multi-LoRA | long prompts · separate fleets · multi-card · many adapters | short prompts, one card, one model | ⚪ no pressure |
+| Technique | Here | Verdict, or the trigger to look again |
+|---|---|---|
+| Automatic prefix caching | hit rate 74 to 94 % | adopted: keep the static part of the prompt first |
+| Structured outputs | no off-format value with a pattern | adopted |
+| PagedAttention, continuous batching | the KV cache peaked at 38 % | used, not tuned |
+| Memory share and context from free memory | the start survives a shared card | adopted, in our client |
+| [LMCache](https://docs.lmcache.ai/) (KV cache outside the GPU) | the active KV cache fits the card | not adopted; when the prefixes of many tables exceed it |
+| [TurboQuant](https://arxiv.org/abs/2504.19874) (approximate vector search) | exact search costs seconds per job | not adopted; at 50k vectors per query |
+| [NVIDIA MPS](https://docs.cloud.google.com/dataflow/docs/gpu/use-nvidia-mps) | one server per card | not adopted; with a second model per card |
+| 4-bit AWQ checkpoint | about 5 GB less weights on a T4 | next |
+| n-gram [speculative decoding](https://docs.vllm.ai/en/latest/features/speculative_decoding.html) | lists of similar strings repeat tokens | untested, and worth a run |
+| FP8 KV cache | needs an L4-class card | when the budget binds |
+| LoRA adapters | the third engine serves its fine-tuned adapters this way | adopted for that engine only |
+| Chunked or split prefill, tensor parallel | short prompts and one card | no pressure |
 
 ## Observability and SLOs — what to watch (a proposal)
 
-Nothing in this section is implemented as a dashboard; the repo's
-contract is worker-log milestones plus rows in `validation_runs` and
-`synthetic_data_quality.*`. But the numbers above map onto a small set of
-signals a serving SLO could be written against, and most already exist as
-log lines:
+The project has no serving dashboard. These signals already exist in the worker logs and in BigQuery, and a
+serving SLO could use them:
 
-| Signal | Source today | Candidate SLO on the T4 tier |
+| Signal | Source today | Candidate SLO on a T4 |
 |---|---|---|
-| time to ignition (`model_client_setup_start` → `vllm_ready`) | milestones | ≤ 200 s on a free card; any `vllm_unfittable_wait` is a topology bug, not noise |
-| pool ladder cost per column (`freetext_pool_built seconds=`, `attempts`) | milestones | p95 ≤ 300 s for a 512-value pool; collapse/stagnation exits counted |
-| prefix cache hit rate, KV usage, running/waiting requests, tokens/s | vLLM's periodic stats line (also its `/metrics` Prometheus endpoint) | hit rate ≥ 80% after round 2; KV < 50%; waiting = 0 |
-| GPU busy / billed ratio | `TotalGpuTime` vs the embed + ladder spans | a warm digest must be 0 busy; a cold one under ~10% on a 10M run |
-| generate rate (`batch_done` per bucket), engine builds per table (`dofn_setup_done`, `engine_shared holders=`) | milestones | ≤ 4 builds per table under `single`, one per process under `multi`; first bucket within 2× of steady state |
-| fleet shape (`Starting Unified Worker` after `workers_ready`) | job log | none with `initial_workers` + `autoscaling=fixed` |
-| copies, duplicates, orphans (`copy_fraction`, `dlq_by_rule`, `fk.orphan`) | `validation_runs` | BLOCKER thresholds already enforced |
+| time to start vLLM | `model_client_setup_start` to `vllm_ready` | ≤ 200 s on a free card |
+| cost of a pool | `freetext_pool_built seconds=` | p95 ≤ 300 s for 512 values |
+| prefix hits, KV use, waiting requests | vLLM's log line and `/metrics` | hits ≥ 80 % after round 2, KV < 50 %, none waiting |
+| GPU busy over billed | `TotalGpuTime` against the pool spans | 0 when warm |
+| generate rate, engine builds | `batch_done`, `engine_shared` | first interval within 2× of the steady rate |
+| fleet shape | workers that start late | none with a fixed fleet |
+| duplicates and orphans | `validation_runs.dlq_by_rule` | the gate already checks duplicates |
 
-The one plumbing step that would turn these into alerts is exporting
-Beam metrics counters (or log-based metrics on the milestone names) to
-Cloud Monitoring; vLLM's `/metrics` endpoint is already there on every
-worker and needs only a scraper.
+To turn these into alerts, export log-based metrics to Cloud Monitoring, or scrape `/metrics`.
 
 ## What carries to your next pipeline
 
-For a forward-deployed engineer putting an open-weight model on Dataflow,
-the transferable part of this article is a checklist, not a benchmark.
-Throughput, latency and cost each have one owner here:
+If you put an open-weight model on Dataflow, take this checklist:
 
-- **Throughput** is a CPU question until the GPU is saturated. Decide
-  what runs per element and what runs O(1); then decide processes per
-  worker (`multi` when the per-element work is pure Python; `single` when
-  a process must own a device outright and the work is NumPy-heavy); then
-  build heavy state once per process in `setup()` and share it.
-- **Latency** on the GPU is decode length × (1 / batch multiplier). Keep
-  prompts static-prefix-first so the prefix is cached; ask for arrays,
-  not items; keep the queue full; pin sampling parameters per request.
-- **Cost** is wall time × accelerator, so front-load the GPU work, skip it
-  on a warm artifact, and start the fleet at its ceiling with autoscaling
-  pinned. Measure busy vs billed; if busy is under 10%, the next lever is
-  the CPU side or a CPU-only verdict, not a faster GPU.
-- **Correctness under retries** is the part nobody budgets for: a Beam
-  bundle retry lands in the same process, so every device-owning
-  resource needs a refcount, a reuse probe, a lost-race path and a
-  measured (not assumed) memory budget. Every bullet in the vLLM section
-  came from a retry.
-- **When the shape is different, use the handler.** A streaming pipeline
-  doing per-element inference over a `PCollection` — classification,
-  extraction, a judge — *is* `RunInference`'s shape: Beam's vLLM handlers
-  batch per bundle, `model_copies` and MPS become the right knobs, and
-  the SLO becomes per-element latency. The lifecycle lessons above
-  (lazy ignition, VRAM-derived budgets, refcounted teardown) still apply
-  inside the handler's `load_model`.
+- **Throughput** is a CPU question until the GPU is full. Decide what runs per element and what runs O(1).
+  Then decide the processes per worker. Then build heavy state once per process.
+- **Latency** is decode length divided by the gain from batching. Keep the static part of the prompt
+  first. Ask for lists, not items.
+- **Cost** is wall time times the card. Do the GPU work first, skip it on a warm run, and compare busy
+  with billed time. Below 10 % busy, a faster GPU does not help.
+- **Correctness under retries** is what nobody plans for. A retry lands in the same process. Every
+  resource on the GPU needs a count, a reuse check and a measured budget.
+- **If your workload is inference per element, use `RunInference`.** Beam's handlers batch per bundle, and
+  that is the right shape for a classifier or a judge.
 
-### The ledger
+### Two more lessons
 
-| Figure | 📉 What the run showed | 🔧 What the code does now |
-|---|---|---|
-| Where time went · GPU busy vs billed | R6 pair: 93.8 min cold, 86.1 warm; GPU busy 11 of 274 billed minutes, 0 of 272 warm | the GPU side confirmed as designed; every lever below is CPU-side |
-| Cost anatomy | 108 pool rebuilds, 19.1 GPU-hours, last pool at t+64 of 68 min | pools persisted per digest behind `AwaitFreeTextPools` |
-| *(no figure)* WS6 retry cascade | 3 spawns raced one port; 4 failures, 11 setup retries, 12 CUDA OOMs | lost race = reuse; `device="auto"` means room, not presence; utilization from free VRAM; spawn suppression after 3 failures |
-| Engine stats | 28 requests → 294 tok/s peak; KV ≤ 38%; hit rate 74 → 94%; prompt tokens only at round boundaries | static-prefix-first prompts; all ladders concurrent; sampling pinned; no seed with n>1 |
-| KV budget | R6 clamped 8,192 → 4,288 with siblings on the card | `_fit_max_model_len` before the spawn; 4,096 floor; 20-s re-measure window |
-| GIL ceiling | 10.5k rows/s on one interpreter per worker; 3× at eight | `sdk_containers=multi` + `_PortMutex`; kept-alive server |
-| Setup cost | 32 engine builds per table, p50 75 s vs 18 s uncontended | one engine per process, refcounted (`engine_shared holders=8`) |
-| Evolution · ignition | autoscaler dips between parent and child; 56 CPU embedders → 599 s ignition | `initial_workers`, `autoscaling=fixed`, `rag_embed_shards=2` + `AwaitRagPopulation` |
-| WS6 timeline · shuffle barriers | nothing lands until the third GroupByKey; 123 GB through Shuffle, 26 of 94 min | one full-row barrier; PK/identity from key-only side inputs; `streaming` mode for early landing |
+| The run showed | The code now |
+|---|---|
+| 3 starts raced for one port; 4 failures, 11 setup retries, 12 out-of-memory errors | a lost race is a reuse, and three failures in a row stop the attempts |
+| 56 CPU embedders, 599 s to start vLLM | two embedding processes per job, and the pools wait for them |
 
 ## What to remember
 
-1. **One pool, split by stage.** The GPU is touched in two bounded,
-   front-loaded stages before the first row; everything after is CPU,
-   Shuffle and BigQuery.
-2. **vLLM is a subprocess the client owns**, not a `RunInference`
-   handler — because the engines call it synchronously, O(1) times per
-   column. The lifecycle (lazy, serialized, measured, refcounted,
-   lost-race-tolerant) is where the engineering is.
-3. **The ladder is decode-bound and batched.** Prefix caching makes rounds
-   2 through k cost decode only; concurrency is what makes decode affordable;
-   the KV budget is not the constraint at this concurrency.
-4. **Two rails, nine stations, no silent exit** — the grammar bounds what
-   can be emitted, the rejection set bounds what can land.
-5. **The GIL was the ceiling.** Eight interpreters per worker tripled the
-   fleet rate; one engine per process made that affordable.
-6. **Start full, stay full.** `initial_workers` and `autoscaling=fixed`
-   are worth minutes on every relational run.
-7. **One barrier, tagged DLQ outputs, load jobs.** Exact uniqueness with
-   a third of the shuffle; nothing dropped silently; rows land through
-   `FILE_LOADS`.
-8. **dtype follows compute capability**; the KV budget follows free VRAM;
-   the checkpoint is the next lever on a T4.
-9. **Adopt where the workload repeats itself** (prefix, grammar); decline
-   where it has no pressure, and write down the trigger.
+1. **One pool, split by stage.** The GPU works before the first row. The rest is CPU, Shuffle and
+   BigQuery.
+2. **The client owns the vLLM server.** The engineering is in how it starts, shares and stops.
+3. **The pools are bound by decode.** The cache makes later rounds cheap, and concurrency makes
+   decode affordable.
+4. **The GIL was the ceiling.** Eight interpreters per worker tripled the rate.
+5. **Start full and stay full.**
+6. **One barrier, tagged rejects, load jobs.**
+7. **Precision follows the card,** and context follows free memory.
 
 ## Where this goes next
 
-Part 4 opens the B.1 engine's retrieval geometry — the embedder, the
-chunk identity, exact retrieval, and why the seeds are centroids rather
-than lookalikes. Part 5 does the same for `b2_library` and CTGAN. Part 8
-returns to the numbers in this article with the fidelity math and the
-1M/10M performance anatomy.
+[Part 4](04-b1-rag-deep-dive.md) opens the retrieval of `b1_rag`: the embedder, the chunks, exact
+search, and why the examples are typical values and not lookalikes. Part 8 returns to these numbers with the
+fidelity math.
 
-If you run Beam or Dataflow in production, serve open-weight models, or
-would have placed a knob differently — say so. The comment section is
-part of the project: the n-gram speculative-decoding experiment, the
-4-bit T4 checkpoint and the L4 campaign are the three candidates this
-article leaves open.
+Would you place one of these knobs differently? Say so in the comments. Three experiments are open: n-gram
+speculative decoding, the 4-bit checkpoint, and an L4 campaign.
 
 ## References
 
 **Serving and decoding**
 
-- Kwon, Li, Zhuang, Sheng, Zheng, Yu, Gonzalez, Zhang, Stoica — *Efficient
+- Kwon et al. — *Efficient
   Memory Management for Large Language Model Serving with
   PagedAttention*, SOSP 2023 — [arXiv 2309.06180](https://arxiv.org/abs/2309.06180).
 - vLLM — [automatic prefix caching: design](https://docs.vllm.ai/en/stable/design/prefix_caching/)
@@ -794,9 +470,9 @@ article leaves open.
   · [vLLM model handlers](https://beam.apache.org/releases/pydoc/current/apache_beam.ml.inference.vllm_inference.html)
   · [Google BigQuery I/O connector](https://beam.apache.org/documentation/io/built-in/google-bigquery/)
   (load jobs vs streaming inserts) · [side inputs](https://beam.apache.org/documentation/programming-guide/#side-inputs).
-- Google Cloud Dataflow — [Run a pipeline with GPUs](https://docs.cloud.google.com/dataflow/docs/gpu/use-gpus)
+- Dataflow — [Run a pipeline with GPUs](https://docs.cloud.google.com/dataflow/docs/gpu/use-gpus)
   · [Run ML inference by using vLLM on GPUs](https://docs.cloud.google.com/dataflow/docs/notebooks/run_inference_vllm)
-  · [NVIDIA Multi-Process Service](https://docs.cloud.google.com/dataflow/docs/gpu/use-nvidia-mps)
+- Dataflow — [NVIDIA Multi-Process Service](https://docs.cloud.google.com/dataflow/docs/gpu/use-nvidia-mps)
   · [Troubleshoot out-of-memory errors](https://docs.cloud.google.com/dataflow/docs/guides/troubleshoot-oom)
   (`no_use_multiple_sdk_containers`) · [Dataflow Portable Runner](https://docs.cloud.google.com/dataflow/docs/runner-v2)
   · [Horizontal autoscaling](https://docs.cloud.google.com/dataflow/docs/horizontal-autoscaling).
@@ -814,27 +490,10 @@ article leaves open.
 
 ---
 
-*Provenance (dropped on Medium): sources and figures per front-matter;
-claims verified at repo commit `d32c347` (v0.5.1). Figures:
-`runtime-fleet-topology.png`, `runtime-cpu-gpu-sequence.png`,
-`vllm-gpu-sequence.png`, `vllm-guardrails-track.png`,
-`vllm-optimization-map.png` (drawio sources committed side-by-side in
-`docs/articles/assets/`, exported with the next-ai-drawio MCP plugin;
-they carry no measured numbers); `vllm-serving-*.png` are generated by
-`scripts/doc/make_vllm_serving_figures.py` (MEASURED blocks name runs
-`2026-08-22_14_48_07` and `2026-08-29_07_33_36`; ignition and GPU-minute
-constants imported from `make_throughput_figures.py`; the KV-budget panel
-runs `vllm_client._fit_max_model_len`); `throughput-*.png`,
-`sdk-containers-topology.png`, `ws5-cost-anatomy.png` and
-`ws6-run-timeline.png` are the [ADR 0034](https://github.com/albertols/synthetic-llm-dataflow-bigquery/blob/master/docs/adr/0034-generation-throughput-single-barrier-shared-engines.md) / WS5 / WS6 design assets, each
-regenerated by its own `scripts/doc/make_*_figures.py` from a `MEASURED`
-block — every measured number quoted above is typed once, in those
-scripts. Configuration constants (pool cap 512, 32 × 4 values per round,
-≤ 4 ladders per engine, 0.85 utilization cap, 1 GiB margin, 1.25 GiB
-non-KV overhead, 4,096-token floor, 16-token block alignment, 12 × 20 s
-unfittable window, `rag_embed_shards=2`) are the defaults at the synced
-commit. The Apache Beam firefly mascot in the drawio diagrams is © the
-Apache Software Foundation (beam.apache.org/community/mascot/, retrieved
-2026-09-01, ASF trademark), used to identify Apache Beam; GCP product
-icons are Google's official diagram set. External links retrieved
-2026-09-15.*
+*Provenance (dropped on Medium): sources and figures are in the front-matter. Claims about the
+code were verified at commit `0c15757`. The measurements come from the runs named with them. The
+numbers of a generated figure are typed once, in the `MEASURED` block of its `scripts/doc/`
+script. The Apache Beam firefly mascot in the draw.io figures is © the
+Apache Software Foundation (beam.apache.org/community/mascot/, retrieved 2026-09-01, ASF
+trademark) and identifies Apache Beam. The GCP product icons are Google's official diagram set.
+External links retrieved 2026-09-15.*

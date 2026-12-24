@@ -90,6 +90,11 @@ plain_english:
   - docs/adr/0055-serving-compatibility-registry.md
   - docs/adr/0057-diagrams-and-plain-english.md
   - docs/adr/README.md
+  - docs/articles/01-building-banking-synthetic-data-intro.md
+  - docs/articles/02-type-system-freetext-resolution.md
+  - docs/articles/03-common-runtime-cpu-gpu-vllm.md
+  - docs/articles/04-b1-rag-deep-dive.md
+  - docs/articles/README.md
   - gui/BRANDING.md
   - gui/README.md
   - gui/docs/ARCHITECTURE.md
@@ -103,7 +108,6 @@ plain_english:
 mermaid_allowed:
   .claude/skills/model-handler.md: 1
   .claude/skills/nemo-engine.md: 1
-  .github/prompts/end_to_end_evaluation_report_generation.prompt.md: 1
   docs/adr/0041-evaluation-standalone-package.md: 5
   docs/designs/2026-07-07-evaluation-framework-design.md: 33
   docs/designs/2026-07-07-rag-layer-design.md: 3

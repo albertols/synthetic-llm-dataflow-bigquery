@@ -64,7 +64,7 @@ describe("the knob model (knobs.json is the truth)", () => {
       expect.objectContaining({ kind: "paper", url: "https://doi.org/10.1214/aop/1176990746" }),
       {
         label: "Article 2 — the 10k sample, its knobs and their aftermath",
-        url: `https://github.com/albertols/synthetic-llm-dataflow-bigquery/blob/${CODE_REF}/docs/articles/02-type-system-freetext-resolution.md#L262`,
+        url: `https://github.com/albertols/synthetic-llm-dataflow-bigquery/blob/${CODE_REF}/docs/articles/02-type-system-freetext-resolution.md#L170`,
         kind: "docs",
       },
     ]);

@@ -590,7 +590,7 @@ def test_guides_are_the_catalogue_rendered(outputs):
       "kind": "doc",
       "label": "Article 2 — the 10k sample, its knobs and their aftermath",
       "path": "docs/articles/02-type-system-freetext-resolution.md",
-      "line": 262,
+      "line": 170,
   } in refs
   for ref in refs:
     assert set(ref) in ({"kind", "label",

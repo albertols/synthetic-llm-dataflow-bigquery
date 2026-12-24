@@ -14,11 +14,10 @@ sources:
   - docs/adr/0028-constraint-router-relational-plan.md
   - docs/adr/0033-pool-ladder-integrity-at-scale.md
   - docs/adr/0034-generation-throughput-single-barrier-shared-engines.md
+  - docs/adr/0048-row-coherent-sampling.md
+  - docs/adr/0050-llm-requests-sized-and-observable.md
   - docs/designs/2026-07-24-reference-sample-scaling.md
   - docs/designs/2026-08-05-source-table-stats.md
-  - docs/designs/2026-08-10-prompt-constraints.md
-  - docs/designs/2026-08-22-constraint-router-scale.md
-  - docs/designs/2026-08-29-r6-scale-pool-ladder-integrity.md
 figures:
   - docs/articles/assets/generation-plan-routing.png
   - docs/designs/assets/sampling-error-dkw.png
@@ -36,141 +35,89 @@ figures:
   - docs/designs/assets/prompt-constraints-mask-collapse.png
 medium_url: null
 status: Draft
-synced_at_commit: 9bf595a
+synced_at_commit: 0c15757
 ---
 
 # LLM and Statistical Synthetic Data with Dataflow — Part 2: the type system, and how free-text is actually resolved
 
-*Self-hosted LLM generation on Apache Beam / Dataflow / BigQuery — Part 2
+*Self-hosted LLM generation on Apache Beam, Dataflow and BigQuery. This is Part 2
 of the series behind the Apache Beam Summit 2025 session "Building Banking
 Synthetic Data for a Lakehouse with Gemma".*
 
-Part 1 ended on one log line: the `generation_plan`, which says for every
-column of the target table which strategy will produce its values. This
-part is about the strategy that everyone asks about first and trusts
-least — the free-text route, the only one that reaches the LLM on its own —
-and about the type system that decides, column by column, whether a value
-is copied, sampled from statistics, walked out of a regex, or generated.
+[Part 1](01-building-banking-synthetic-data-intro.md) ended on one log line: the
+`generation_plan`, which names the strategy for every column. This part covers the
+strategy that people ask about first and trust least: free text, the only route
+that reaches the LLM on its own.
 
-The short version, before the diagrams: **a STRING column takes one of
-five exits, and only one of them ever calls vLLM. That exit builds a
-bounded pool of novel values once per column, persists it, and the run
-samples from it.** Every value in that pool has passed the same gates in
-the same order, and the loudest gate is "does this value exist in the real
-table?" — if it does, the value is dropped, and if the run lands one
-anyway, the run fails.
+The short version: **a STRING column takes one of five exits, and only one of
+them calls vLLM. That exit builds a bounded pool of novel values once per column,
+stores it, and the run samples from it.** The main gate on that pool asks one
+question: does this value exist in the real table? If it does, the engine drops it.
 
-The split between statistics and LLM is not a taste: cell-by-cell LLM
-generation of a whole table is roughly four orders of magnitude slower
-than statistical sampling ([Yang et al. 2025](https://arxiv.org/abs/2507.19334))
-and follows token frequency rather than data frequency, flattening
-distributions toward uniform ([Sidorenko 2025](https://arxiv.org/abs/2505.02659)).
-So the LLM runs O(1) times per column, the spine that
-[FASTGEN](https://arxiv.org/abs/2507.15839) (Nguyen et al. 2025) argues
-for, and the bulk is sampled from marginals on CPU. The LLM's one job is
-the thing statistics cannot do: invent plausible *prose* that is not a
-copy.
+Why not ask the LLM for every cell? It is about four orders of magnitude slower than
+statistical sampling ([Yang et al. 2025](https://arxiv.org/abs/2507.19334)). It also
+flattens distributions toward uniform
+([Sidorenko 2025](https://arxiv.org/abs/2505.02659)). So the LLM runs O(1) times per
+column, as [FASTGEN](https://arxiv.org/abs/2507.15839) argues, and NumPy samples the
+rows on CPU. The LLM does what statistics cannot: it invents plausible *prose* that is
+not a copy.
 
-### What this article leans on
-
-| | Name | Role in this article | Primary source |
-|---|---|---|---|
-| 📰 series | Part 1 — the routing story | where the `generation_plan` and the "one route per column" idea come from | [LLM and statistical synthetic data with Dataflow — intro](01-building-banking-synthetic-data-intro.md) |
-| 📰 series | Parts 3 · 4 · 5 | serving runtime · B.1 retrieval geometry · `b2_library` deep dive | upcoming |
-| 🧠 GenAI | LLM tabular generation | why the LLM runs O(1) times per column, not per row | [GReaT, Borisov et al. 2023](https://arxiv.org/abs/2210.06280) · [FASTGEN, Nguyen et al. 2025](https://arxiv.org/abs/2507.15839) |
-| 🧠 GenAI | per-cell LLM sampling, and why not | the ~9,500× cost gap; distributions flattened toward uniform | [Yang et al. 2025](https://arxiv.org/abs/2507.19334) · [Sidorenko 2025](https://arxiv.org/abs/2505.02659) |
-| 🧠 GenAI | KV prefix caching | one byte-identical prompt per column, paid for once, reused every ladder round | [vLLM automatic prefix caching](https://docs.vllm.ai/en/stable/design/prefix_caching/) |
-| 🧠 GenAI | guided decoding / structured outputs | a `pattern` compiled into the decoder's grammar; JSON arrays by construction | [Willard & Louf 2023](https://arxiv.org/abs/2307.09702) · [vLLM structured outputs](https://docs.vllm.ai/en/latest/features/structured_outputs.html) |
-| 🧠 GenAI | RAG as prompt seeding | eight exemplars per column, retrieved once per pool build, never per row | [FAISS](https://github.com/facebookresearch/faiss) ([Douze et al. 2024](https://arxiv.org/abs/2401.08281)) · [bge-small-en-v1.5](https://huggingface.co/BAAI/bge-small-en-v1.5) ([C-Pack](https://arxiv.org/abs/2309.07597)) |
-| 🧠 GenAI | training-data extraction | why an echoed seed is a leak; the novelty gate runs against the full domain | [Carlini et al. 2021](https://arxiv.org/abs/2012.07805) |
-| 📐 statistics | sampling error of a 10k sample | what the reference sample can and cannot see (DKW bound) | [Dvoretzky, Kiefer & Wolfowitz 1956](https://doi.org/10.1214/aoms/1177728174) · [Massart 1990](https://doi.org/10.1214/aop/1176990746) |
-| 📐 statistics | inverse-CDF sampling | the numeric route: uniform draws through the column's decile vector | [Devroye 1986, ch. II](https://luc.devroye.org/rnbookindex.html) |
-| 📐 statistics | approximate aggregates over the full table | exact-tier stats: HLL++ distinct counts, quantiles, top-k in one scan | [Heule et al. 2013](https://research.google.com/pubs/archive/40671.pdf) · [BigQuery approximate aggregation](https://cloud.google.com/bigquery/docs/reference/standard-sql/approximate_aggregate_functions) |
-| 📐 statistics | CTGAN | the model behind `b2_library`'s default backend | [Xu et al., NeurIPS 2019](https://arxiv.org/abs/1907.00503) · [sdgx](https://github.com/hitsz-ids/synthetic-data-generator) |
-| 🔀 Beam | `RunInference` | the transform the vLLM model handler plugs into | [ML inference in Beam](https://beam.apache.org/documentation/ml/about-ml/) |
-
-### How to read this article
-
-Three kinds of paragraphs sit under the figures, and they are labelled so
-they are never confused:
-
-- 📉 **What the run showed** — a measurement from a named E2E run, usually
-  a defect. This is the lesson. The number in it belongs to the figure.
-- 🔧 **What the code does now** — the mechanism that exists *today*
-  because of that run, with the worker-log milestone or preflight that
-  names it. This is the current implementation.
-- 💡 **Concept, not a run** — a figure that teaches the mechanism with
-  synthetic data; it carries no measured number.
-
-NOTE: Diagrams with none of these labels describe the current implementation.
-A lesson that has no figure says so, and its numbers come from the ADR or
-code comment that recorded the run. A ledger at the end of the article
-lists every lesson → fix pair in one table, so the mechanism sections can
-be read on their own.
+Under a figure, **the run showed** marks a measurement from a named end-to-end run, usually
+a defect. **The code now** says what exists because of it. **Concept** marks a figure that
+teaches with invented data. This article describes `b1_rag`, unless it says otherwise.
 
 ## Where Part 1 stopped: one route per column
 
-*Every column takes exactly one route — free-text is the only route that
-reaches the LLM automatically, and a DDL-declared override can force more
-columns onto it:*
+*Every column takes exactly one route. Free text is the only route that
+reaches the LLM on its own, and a constraint in the DDL can send more columns there:*
 
 ![generation_plan routing](assets/generation-plan-routing.png)
 
-The router behind the figure is not a classifier trained on anything. It
-is a **profiler** that reads the BigQuery DDL type, the ≤10k-row reference
-sample, and the column's description JSON, and applies a fixed decision
-order. The order matters more than the thresholds, so here it is verbatim
-from the code (`profile_columns` in the B.1 engine):
+The router is not a trained classifier. It is a **profiler** that reads the BigQuery type,
+the reference sample and the column's description. It then applies a fixed order
+(`profile_columns`):
 
-1. Parse the column description for an `llm_prompt_constraint` clause. If
-   it says `route: "llm"`, remember that: it will short-circuit steps 2, 5
-   and 6 for a STRING column (and be refused, loudly, on any other type).
-2. Exactly one distinct non-null value and no nulls → **constant**, copied
-   verbatim.
-3. Numeric BigQuery types → **numeric**, sampled through an inverse CDF
-   over the column's decile vector (the textbook method — [Devroye 1986,
-   ch. II](https://luc.devroye.org/rnbookindex.html); Part 8 owns the
-   math). Twenty or fewer distinct values demote to categorical — a
-   "number" with five values is a code list.
-4. STRUCT / REPEATED → categorical over the JSON rendering.
-5. String-like types → the string profiler, below.
-6. Temporal types → **temporal**, range-sampled with the observed
-   sentinel years (0001, 9999) re-injected at their observed frequency.
-7. Anything else (BOOL, unknown) → **categorical**.
+1. **Constraint.** `route: "llm"` in the description sends a STRING column to the LLM
+   past the checks below. Any other type refuses it with a warning.
+2. **Constant.** One distinct value and no NULL: the value is copied.
+3. **Numeric.** Sampled through an inverse CDF over the sorted sample
+   ([Devroye 1986, ch. II](https://luc.devroye.org/rnbookindex.html)). With 20 or
+   fewer distinct values it is a code list, so categorical.
+4. **STRUCT and REPEATED.** Categorical over the JSON rendering.
+5. **String-like types.** The string profiler, below.
+6. **Temporal.** Sampled between observed instants. The sentinel years 0001 and
+   9999 return at their observed frequency.
+7. **Anything else** is categorical.
 
-Nulls and trimmed-empty strings leave the value stream before any of this
-and come back at generation time as a single uniform draw per value:
-null → empty → substantive value, at the observed shares. A column that is
-91% empty stays 91% empty.
+NULLs and empty strings leave the values before this step and return at their
+observed shares. A column that is 91 % empty stays 91 % empty.
 
-The string profiler is where the interesting decisions live. Its rules and
-defaults, in the order they are applied:
+The string profiler has its own rules:
 
 | Rule | Default | What it decides |
 |---|---|---|
-| free-text test | more than 50 distinct values, **or** unique ratio ≥ 0.9 and mean length ≥ 20 | a STRING is free-text unless it is a code list |
-| head values | share ≥ 5% of rows, at least 10 rows, at most 8 values | dominant literals (an `N/A`, a default label) are re-emitted at their exact share, not "generated" |
-| temporal-shaped string | parses as a date/time | leaves the string route for the temporal sampler |
-| identifier shape | fixed length ≥ 8, no whitespace, every position resolves to a literal or a narrow character class | code- and ID-shaped strings never reach the LLM: mask tables + per-position alphabets |
-| free-text seeds | up to 64 distinct exemplars | what the LLM will be shown, later, as "values like these" |
-| otherwise | — | categorical: reproduce the frequency table |
+| free-text test | more than 50 distinct values, **or** unique ratio ≥ 0.9 and mean length ≥ 20 | a STRING is free text unless it is a code list |
+| closed vocabulary | at most 1 % of the sampled rows hold a value seen once | a long but closed list is categorical |
+| short code | mean length ≤ 4 | categorical: a short code holds no prose |
+| head values | share ≥ 5 %, at least 10 rows, at most 8 values | dominant literals such as `N/A` return at their exact share |
+| temporal-shaped string | parses as a date or time | goes to the temporal sampler |
+| identifier shape | fixed length ≥ 8, no whitespace, each position a literal or a narrow class | comes from mask tables and per-position alphabets |
+| free-text seeds | up to 64 distinct examples | what the LLM can see as "values like these" |
 
-Two of those rows are privacy decisions dressed as type decisions. The
-identifier exit exists because the worst thing a synthetic identifier
-can do is collide with a real one — so identifiers are generated from the
-*shape* of the observed values and checked for novelty against the
-column's **full** source domain, not the 10k sample. And the head-values
-row exists because an LLM asked for "values like `N/A`" produces variations
-of `N/A`; the pipeline copies the literal at its measured share instead.
+Two rows are privacy decisions. The worst thing that a synthetic identifier can do is
+collide with a real one. So identifiers follow the *shape* of the observed values, and the
+engine checks them against the column's source domain. And an LLM asked for "values like
+`N/A`" writes variations of `N/A`, so the engine copies that literal instead.
+
+The columns of a row also stay together. By default, `b1_rag` links the typed columns with one
+Gaussian copula and computes the columns that derive from others
+([ADR 0048](../adr/0048-row-coherent-sampling.md)). A pooled text value is still drawn
+without looking at the rest of its row.
 
 ## The 10k reference sample: what it sees, and what it cannot
 
-Everything the profiler decided above, it decided from a **reference
-sample**, and the sample is the most-cited and least-explained number in
-this pipeline. Here is the whole contract.
-
-**What it is.** One query at launch, run driver-side, live against the
-source table every run (no snapshot — [ADR 0005](../adr/0005-live-select-reference-data.md)):
+The profiler decides from a **reference sample**. One query reads it at every launch,
+live from the source table ([ADR 0005](../adr/0005-live-select-reference-data.md)):
 
 ```sql
 SELECT * FROM `source` AS ref
@@ -178,88 +125,50 @@ ORDER BY FARM_FINGERPRINT(TO_JSON_STRING(ref))
 LIMIT 10000            -- --reference_rows_limit
 ```
 
-The rows are hashed into the `reference_digest`, and that digest is the
-key of everything downstream: the persisted pools, the `rag_chunks`, the
-stats rows, the `validation_runs` provenance. Same table contents → same
-sample → same digest → the next run is warm. A changed table, or a
-changed `--reference_rows_limit`, is a new digest and a cold run.
+A hash of the rows is the `reference_digest`, the key of the stored pools, chunks and
+statistics. The same table contents give the same digest, and the next run is warm.
 
-The ordering clause is not decoration. It was a lesson — one of the few
-in this article with no figure: the numbers below come from the launcher
-code that records the run, not from a figure script.
+**The run showed** why the order matters. The first runs used a bare `LIMIT`, which returns
+rows that are stored together. On 2026-07-15, 51 % of the sample came from
+one load batch. Columns with 897 distinct values became categoricals with at
+most nine. **The code now** orders by a fingerprint of the whole row. This spreads the
+sample over the table and repeats it on every launch.
 
-📉 **What the run showed.** The first E2E runs used a bare `LIMIT`. A bare
-`LIMIT` returns a storage-contiguous slice, and on 2026-07-15 51% of the
-sample came from a single load batch. The profiler saw that slice as the
-table: columns with 897 distinct values were typed as ≤9-value
-categoricals, and the marginals and fidelity scores were skewed with
-them.
-
-🔧 **What the code does now.** Ordering by a fingerprint of the whole row
-spreads the sample across the table deterministically. It is the same
-sample on every retrigger, which is what makes the digest a usable cache
-key at all. The proof is in two places: `validation_runs` carries the
-`reference_digest` and `reference_row_count` of every run, and the worker
-milestone `b1_embed_done rows=` must equal `--reference_rows_limit`, not
-the table's row count.
-
-**Scope — what depends on it, and what does not.** The sample feeds six
-consumers, and they are not equally sensitive to its size:
+Not everything depends on the size of the sample:
 
 | Consumer | Needs from the sample | Sensitivity to size |
 |---|---|---|
-| column profiles (types, frequencies, deciles, null shares, shapes) | marginals | **high** — everything below applies |
+| column profiles | marginals and shapes | **high** |
+| validation and evaluation baseline | the baseline to compare with | **high**: its error is the noise floor |
+| retrieval chunks and prompt seeds | a few representative examples | low |
 | `reference_digest` | determinism | none |
-| `rag_chunks` + FAISS index | mode coverage for the eight exemplars | low — the row chunks are a 1,024-row prefix; more rows do not change eight seeds |
-| free-text pool seeds | diverse in-prompt exemplars | low — bounded by the 512 pool cap, not by the sample |
-| `b2_library` fit | a training set | moderate — plateaus |
-| validation gate | the baseline it compares against | **high** — the sample's own error is the gate's noise floor |
 
-Just as important is what **never** depends on it. The novelty rejection
-set is the column's **full** source domain (up to 1M distinct values),
-not the sample. The taint preflight queries the live table. The
-source-filter cardinality that sizes a pool target is fetched from the
-table. And with `--source_stats=exact`, one aggregate scan of the whole
-table supplies HLL++ distinct counts, quantiles and top-k that override
-the sample's estimates. The sample decides *what kind* of column it is
-looking at and *what the marginals look like*; the privacy and
-cardinality questions are answered against the table.
+The privacy and cardinality questions go to the table, not to the sample. The set of
+values that a pool must avoid is the column's **full** source domain, up to 1M distinct
+values. The size of a pool uses the count of that same domain. `--source_stats=exact` adds one
+scan of the whole table for distinct counts, quantiles and top values.
 
-**Implications — the arithmetic behind 10,000.** The sample size follows
-the *estimand*, not the output volume: generating 10M rows from profiles
-fitted on 10k is not statistically worse per row than generating 10k.
-What changes at scale is that an estimation error stops being noise and
-becomes a property of every generated row.
-
-*What a sample buys: at n = 10k every column's full CDF is pinned to
-within ±1.36 points of mass at 95% confidence, and the same curve is the
-noise floor of any gate that compares synthetic output to the sample:*
+*What a sample buys: at n = 10k, every column's CDF is known to
+within ±1.36 points of mass at 95 % confidence. The same curve is the
+noise floor of any gate that compares the output with the sample:*
 
 ![DKW sampling error vs n](../designs/assets/sampling-error-dkw.png)
 
-💡 **Concept, not a run.** The curve is the DKW inequality with Massart's
-tight constant, ε = √(ln 40 / 2n) at 95% confidence. Halving the error
-costs four times the rows, forever. What that means column by column:
+**Concept.** The curve is the DKW inequality with Massart's constant, ε = √(ln 40 / 2n).
+Half the error costs four times the rows. The size follows the *estimate* you need, not the
+output volume. Column by column:
 
-- **Marginals are fine.** Deciles and category shares of anything that
-  is not rare are estimated to about a point of mass.
-- **Rare categories are the first casualty.** A category needs roughly
-  3/p rows to appear at all: a 1% category is well estimated, a 0.1%
-  category is merely present (about ten rows), a 0.01% category is a coin
-  flip to exist in the sample — and a category absent from the sample is
-  absent from **all** generated output.
-- **Tails are fragile.** p99 rests on a hundred points, p99.9 on ten,
-  p99.99 on one. For amounts and overdraft-shaped columns whose extremes
-  matter downstream, the sample alone is not enough.
-- **Cardinality is truncated at the sample size.** A 10k sample cannot
-  see more than 10k distinct values, and usually sees far fewer — which is
-  exactly the pool-target lesson later in this article (94 seen versus
-  4,022 real). This is the one estimate the sample gets *systematically*
-  wrong, and the reason the exact tier and the source-filter count exist.
-- **Segments inherit all of the above.** A 1% segment has an effective
-  sample of 100 rows; every within-segment estimate is a 100-row estimate.
+- **Marginals are fine.** Deciles and common shares are known to about a point of mass.
+- **Rare categories go first.** At 10k rows, a 0.1 % category appears about ten times, and a
+  0.01 % category may not appear. What the sample misses, the output misses.
+- **Tails are fragile.** p99 rests on a hundred points, and p99.9 on ten.
+- **Cardinality is cut at the sample size.** This is the one estimate that the sample gets
+  *systematically* wrong.
+- **Segments inherit all of it.** A 1 % segment has 100 rows.
 
+<!-- vale SDFB.Hyperbole = NO -->
 **Pros and cons, honestly.**
+<!-- vale SDFB.Hyperbole = YES -->
 
 | Property | Why it matters |
 |---|---|
@@ -274,6 +183,7 @@ costs four times the rows, forever. What that means column by column:
 
 **What you can set, and what happens when you do.**
 
+<!-- vale SDFB.SentenceLength = NO -->
 | Knob | Default | Effect | The aftermath |
 |---|---|---|---|
 | `--reference_rows_limit` | 10,000 | more rows → smaller ε (4× rows per halving), better tails and rare categories | a new digest: every pool and chunk rebuilds, the run is cold; driver memory and profiling time grow linearly; cardinality is *still* truncated at n |
@@ -282,153 +192,96 @@ costs four times the rows, forever. What that means column by column:
 | `--reference_table` | required | which table the sample is drawn from | the digest is the *only* provenance of "what rows did we see"; a filtered or different reference changes the population silently — the digest changes, the log does not explain why |
 | stratified sampling | not a flag | a per-stratum `QUALIFY ROW_NUMBER() OVER (PARTITION BY … ORDER BY FARM_FINGERPRINT(…))` query | the design doc's remedy for rare segments; not wired into the launcher today |
 
+<!-- vale SDFB.SentenceLength = YES -->
 The rule of thumb that falls out of this: **do not raise the sample to
 fix cardinality or privacy — those are answered against the table. Raise
 it when a tail or a rare category matters, and expect a cold run.**
 
 ## Five exits before the LLM
 
-*A STRING column takes one of five exits before the LLM is involved, and
-the LLM exit is a bounded pool built once per column and reference
-digest — never a call per row:*
+*A STRING column takes one of five exits. The LLM exit is a bounded pool,
+built once per column and reference digest, and never a call per row:*
 
 ![Free-text resolution flow](assets/freetext-resolution-flow.png)
 
-Read the figure top to bottom. The profiler produces the five kinds; only
-`FREE_TEXT` continues. Then the **constraint router** — decided
-launcher-side from the parsed clause, recorded per column in the
-`generation_plan`, before any pool work — sends the column to one of five
-exits:
+The **constraint router** decides at launch, from the parsed constraint, and the
+`generation_plan` records it:
 
-- **Tier P — pattern sampler.** The clause carries a *samplable* anchored
-  regex (literals, character classes, `\d`, bounded repeats, groups,
-  alternation — no `+`/`*`, no backreferences, no lookarounds). A seeded
-  automaton walk produces values on CPU. No LLM, no pool cap, unbounded
-  cardinality, format rejections impossible by construction.
-- **Tier B — byte template.** The observed values are control-character
-  payloads (binary stored as STRING). A literal prefix plus a
-  length-pinned random tail; the LLM never sees them.
-- **Identifier shape.** Decided by the profiler, as above: mask tables and
-  positional alphabets, novelty against the full source domain.
-- **Expandable shape mix.** Columns whose observed values can be
-  templated per position skip the pool entirely and draw from relaxed
-  shapes — the skip predicate *is* the draw predicate, so the two can
-  never disagree. A column carrying any `llm_prompt_constraint` never
-  takes this exit: a clause means the operator wants the constrained
-  route, not a template.
-- **Tier L — the LLM pool ladder.** Semantic prose. This is the rest of
-  the article.
-
-(There is a Tier S on the drawing board — charset/shape prose seeded by a
-small LLM pool and expanded by templates. It is deferred, and the ADRs say
-so; I mention it only so nobody goes looking for it in the code.)
+- **Tier P, pattern sampler.** The constraint has an anchored regex of literals, classes, bounded
+  repeats, groups and alternation. A seeded walk writes the values on CPU, with no
+  LLM and no limit from the pool cap.
+- **Tier B, byte template.** The values are binary data stored as STRING. A literal
+  prefix and a random tail of the same length replace them. This tier wins over Tier P.
+- **Identifier shape.** The profiler's mask tables and positional alphabets.
+- **Expandable shape mix.** Values that fit per-position templates come from
+  relaxed shapes. A column with any constraint never takes this exit: the operator asked for the
+  constrained route.
+- **Tier L, the LLM pool.** Prose with meaning. The rest of the article is about it.
 
 ### The run that made the router necessary
 
-Why does a type system need a router on top of it? Because the pool route
-has a cap, and a cap is fine for prose and fatal for keys.
+The pool has a cap. A cap is fine for prose and fatal for keys.
 
-*512 values cannot key 1M rows — a declared primary key drew from a
-constrained pool while its own pattern clause defined a 10²⁴-value space:*
+*512 values cannot key 1M rows. A declared primary key drew from a constrained pool,
+while its own pattern described a space of 10²⁴ values:*
 
 ![PK blocker](../designs/assets/constraint-router-pk-blocker.png)
 
-📉 **What the run showed.** The key column had a perfectly good regex
-clause in its description. The pool route honored it as a *prompt hint*,
-built its 512 values, and the uniqueness gate then diverted 999,488 of
-1,000,000 rows to the dead-letter queue as `pk.duplicate` — discovered
-37 minutes and 1,586 GPU-seconds after launch. The right panel is the
-same run's clock: every GPU second sat in the pool phase; generation
-itself ran on CPU.
+**The run showed** a key column with a good regex in its description. The pool route
+used it only as a *prompt hint* and built 512 values. The uniqueness gate then
+sent 999,488 of 1,000,000 rows to the dead-letter queue as `pk.duplicate`. That took 37 minutes
+and 1,586 GPU-seconds. **The code now** turns such a pattern into a sampler. A launch
+preflight also refuses a run whose key capacity is below `num_rows`.
 
-🔧 **What the code does now.** The fix was not a bigger pool. A samplable
-`pattern` now becomes a **sampler** (Tier P, unbounded cardinality), and a
-launcher preflight refuses a run whose routed key capacity is below
-`num_rows` — the job never starts, so the 37 minutes are never spent.
-
-Two other findings from the same run shaped the tiers:
-
-*Guided decoding rejects nothing, the prose clause leaked twelve rejects,
-and the binary "fallback" landed verbatim source values against a clause
-that said "never copied":*
+*Guided decoding rejects nothing, a prose constraint leaked twelve rejects, and the
+binary "fallback" landed source values against a constraint that said "never copied":*
 
 ![Router outcomes](../designs/assets/constraint-router-outcomes.png)
 
-📉 **What the run showed.** Left panel: a pattern compiled into the
-decoder's grammar produced zero off-format values, while the same intent
-written as prose leaked twelve past the prompt. Right panel: the
-pre-router "binary fallback" had quietly served 58 distinct **real**
-values from a 19,815-value domain — copy rate 100%, on a column whose
-clause forbade copying. A silent fallback is a privacy leak wearing a
-green checkmark.
-
-🔧 **What the code does now.** A `pattern` is enforced by construction —
-as a Tier P sampler when samplable, otherwise compiled into vLLM's
-[structured-output grammar](https://docs.vllm.ai/en/latest/features/structured_outputs.html)
-(the mechanism is the finite-state guided decoding of
-[Willard & Louf 2023](https://arxiv.org/abs/2307.09702)). Binary payloads
-take Tier B, a template that never reaches the LLM, and a never-copy
-clause may never be served source values: the binary fallback that did so
-no longer exists.
+**The run showed** two things. On the left, a pattern compiled into the decoder's grammar gave no
+off-format value, and the same intent in prose leaked twelve. On the right, the old binary
+fallback had served 58 distinct **real** values from a domain of 19,815. **The code now**
+enforces a `pattern` in a sampler, or in vLLM's
+[structured-output grammar](https://docs.vllm.ai/en/latest/features/structured_outputs.html).
+That copying fallback no longer exists.
 
 ## Steering a column: `llm_prompt_constraint` and `route: "llm"`
 
-Everything the router and the ladder know about the operator's intent
-arrives through one JSON object in the column's BigQuery description —
-on the **landing** table, read live from `INFORMATION_SCHEMA` at launch
-(source-table descriptions are deliberately ignored; they carry
-production prose). One parse site, one typed model, one deterministic
-renderer, shared by both engines:
+You steer a column with one JSON object in its BigQuery description. It belongs on the
+**landing** table, and the launcher reads it live:
 
 | Key | Limits | What it drives |
 |---|---|---|
-| `format` | ≤ 500 chars of prose | the prompt suffix |
-| `pattern` | anchored regex, ≤ 200 chars, must compile | **the sampler (Tier P) if samplable; guided decoding otherwise** |
-| `examples` | ≤ 8 × ≤ 64 chars, must sit in the observed length bucket and charset | the prompt suffix; also added to the rejection set |
-| `values` | ≤ 64 literals | allowed values in the prompt |
-| `prefix` / `suffix` | literals | the prompt; a byte template's literal head |
-| `charset` | prose or class | the prompt suffix |
-| `length` | int or `[min, max]` | pins the length hint (suppresses the derived one) |
-| `units` / `locale` | prose | the prompt suffix |
-| `families` | `{prefix: share}` | Tier-P family weights — **not** rendered into the prompt |
-| `route` | `"auto"` (default) or `"llm"` | STRING only: forces the free-text kind past constant / temporal / identifier detection |
-| `notes` | ≤ 500 chars | the prompt suffix (a legacy plain-string clause lands here) |
+| `pattern` | anchored regex, ≤ 200 characters | **the Tier P sampler if it can be sampled, guided decoding otherwise** |
+| `families` | `{prefix: share}` | the weights of Tier P families, not the prompt |
+| `examples` | ≤ 8 of ≤ 64 characters, in the observed length and charset | the prompt, and the values to reject |
+| `values` | ≤ 64 literals | the allowed values in the prompt |
+| `length` | integer or `[min, max]` | the length hint, in place of the measured one |
+| `prefix`, `suffix`, `charset`, `format`, `units`, `locale`, `notes` | short text | the prompt |
+| `route` | `"auto"` (default) or `"llm"` | STRING only: sends the column to the free-text route |
 
-Unknown keys warn and are skipped; a marked-but-unparseable clause stops
-the launch. The rendered clause is a **per-column constant suffix after a
-shared prefix**, keys in a fixed order — which is what lets vLLM's
-[automatic prefix caching](https://docs.vllm.ai/en/stable/design/prefix_caching/)
-reuse the KV prefix round after round (Part 3 goes deeper into serving).
+An unknown key gives a warning. An object that does not parse stops the launch. The rendered
+text is cut at 500 characters and is constant per column, at the end of the
+prompt. That lets vLLM
+[reuse the prefix](https://docs.vllm.ai/en/stable/design/prefix_caching/) round after round.
 
-The authoring priority is the one lesson worth carrying out of this
-section: **write `pattern` first, then `families`, then `charset`, then
-prose.** A pattern is enforced by a sampler or a grammar; prose is a
-request. And keep worked examples honest, because the ladder judges them
-with the column's own format gate *before* spending a round:
+The advice to remember: **write `pattern` first, then `families`, then `charset`, then
+prose.** A sampler or a grammar enforces a pattern. Prose is a request. And check your examples,
+because the model imitates them:
 
-*One off-length example poisoned every round — the clause's fictitious
-example was 28 characters on a 31-character fixed-width column, and the
-gate refused 386 of 393 parsed values:*
+*One example of the wrong length spoiled every round. It had 28 characters
+on a fixed-width column of 31, and the gate refused 386 of 393 parsed values:*
 
 ![Format gate](../designs/assets/r6-scale-format-gate.png)
 
-📉 **What the run showed.** Left panel: the model echoed the example's
-length faithfully, the gate refused faithfully, and three rounds of GPU
-time produced nothing until the shape fallback took over. Right panel: a
-prose column whose source is a fixed-width field had a hard 35-character
-wall, and the synthetic values ran past it to 62 — a "long tail" the
-source never had.
+**The run showed**, on the left, three rounds that produced nothing until the shape fallback
+took over. On the right, a source column stopped at 35 characters, and the synthetic
+values ran to 62. **The code now** reports an off-format example at launch
+(`prompt_constraint_example_off_format`). Two full rounds with no in-format value end the
+ladder early (`freetext_pool_format_collapse`). And candidates for a fixed-width column are cut at the
+observed maximum (`freetext_pool_length_clamped`).
 
-🔧 **What the code does now.** An off-format example is caught at launch
-(`prompt_constraint_example_off_format`) before any GPU time is spent —
-the clause is still the operator's to fix. Two full rounds with zero
-in-format values now end a ladder early (`freetext_pool_format_collapse`)
-instead of riding out the budget. And a fixed-width source clamps the
-ladder to the observed ceiling (`freetext_pool_length_clamped`): a field
-stored at a fixed width has no long values, it has values that were
-**cut**, so candidates are cut the same way.
-
-A minimal clause, and the only line that changes a typed column's route:
+A small constraint that also changes the route of a typed column:
 
 ```json
 {"llm_prompt_constraint": {
@@ -440,444 +293,229 @@ A minimal clause, and the only line that changes a typed column's route:
 }}
 ```
 
-`route: "llm"` is the override from Part 1: the profiler would have typed
-a low-cardinality STRING as categorical and reproduced its frequency
-table; with the override it is generated under the clause, guided
-decoding included. Declare it on an INT64 and the run warns
-(`prompt_constraint_route_unsupported`) and keeps the typed route.
-
 ## The ladder: what one column costs the LLM
 
-*A cold column costs a handful of array requests, not a request per
-value — and every candidate passes clamp → format → collapse → novelty →
-stagnation in that order, so a pool can be short or empty but never a
-copy:*
+*A cold column costs a few requests for lists of values, not a request per value. Every
+candidate passes the same checks in order: clamp, format, collapse, novelty, stagnation. A pool
+can be short, but it holds no source value that the filter knows:*
 
 ![The pool ladder](assets/freetext-pool-ladder.png)
 
-The ladder is the whole "LLM runs O(1) times" claim from Part 1 made
-concrete. The purple elements in the figure are one idea: the prompt —
-shared instruction prefix, eight seed exemplars, the rendered clause, the
-length hint — is byte-identical for every round of a column, so vLLM's
-[automatic prefix caching](https://docs.vllm.ai/en/latest/features/automatic_prefix_caching.html)
-computes its KV cache on round 1 and every later round reuses it; only
-the sampling parameters change. That is why a round costs decode time,
-not prefill time, and why the escalation ladder is cheap to climb. The
-ladder's constants:
+The prompt is the shared instruction, eight example values, the constraint and the length
+hint. It is byte-identical in every round of a column. vLLM computes its prefix once, so a
+round costs decode time only.
 
 | Constant | Default | Why |
 |---|---|---|
-| pool cap | 512 values | a GPU-time budget, not a fidelity target — see the next section |
-| target | min(512, `num_rows`, distinct) | distinct = exact source stats → source-filter cardinality → sample distinct, in that order |
-| values per request | 32, as one JSON array | one round trip per round, not per value |
-| completions per request | n = 4 | four independent arrays, de-duplicated across them |
-| escalation | temperature 0.7 → 1.0 → 1.3 (with `top_p` 1.0, `top_k` 0 on the upper levels) | a stalled ladder is asked to be more surprising, once per level |
-| rounds | max(3, 2 × ⌈target / 128⌉) | bounded, whatever the model does |
-| stagnation | fewer than 4 novel values for 3 rounds, after every level ran once | the ladder stops asking |
-| format collapse | 2 consecutive full rounds with zero in-format values | the ladder stops asking *earlier* |
-| seeds | 8 exemplars | what the prompt shows as "values like these" |
-| rejection set | observed sample ∪ full source domain (≤ 1M distinct) ∪ clause examples | what a candidate must not be |
-| parallel ladders | ≤ 4 per worker | columns are independent; the GPU is not |
+| pool cap | 512 values | a budget of GPU time |
+| target | the smallest of 512, `num_rows` and the distinct count | the count comes from the exact statistics, else the source domain, else the sample |
+| values per list | 32, as one JSON array | a request returns many values |
+| lists per round | sized from what the pool still misses, at the yield so far | few round trips |
+| lists in flight | 24, shared by the ladders that run together | more would overfill the KV cache |
+| escalation | temperature 0.7 → 1.0 → 1.3, with `top_p` 1.0 and `top_k` 0 above the first | a stalled ladder needs more surprise |
+| budget | 1,024 values asked for a target of 512 | bounded, whatever the model does |
+| stagnation | fewer than 4 novel values for 3 rounds, after every level ran | stop asking |
+| format collapse | 2 full rounds with no in-format value | stop asking earlier |
+| rejection set | the sample, the source domain (≤ 1M distinct) and the examples | what a candidate must not be |
+| parallel ladders | at most 4 per process | columns are independent, and the GPU is not |
+
+Sized rounds are newer than the runs in the figures, which asked for four lists every time
+([ADR 0050](../adr/0050-llm-requests-sized-and-observable.md)). They were measured on a laptop
+with a local model, not yet on a cloud GPU. The price is a little variety, because one
+early round writes most of the pool at the lowest temperature.
 
 ### What the 512 cap buys, and what it costs
 
-The cap is the one constant readers push back on, so here is exactly what
-it does. `FREE_TEXT_POOL_MAX = 512` is a **ceiling on the number of
-distinct LLM-generated values a column can have**, and everything else
-in the table derives from it:
+- **It bounds the GPU cost per column.** The router figure shows a full
+  pool at about 80 to 230 T4-seconds. The pool is stored, so you pay
+  once per reference digest.
+- **It is a ceiling on variety, on purpose.** Rows draw from the pool *with
+  replacement*. In a 10M-row table, each of 512 values repeats tens of thousands of
+  times. The LLM supplies *meaning*, and other samplers supply cardinality.
+- **It is fatal for keys,** so the preflight refuses them.
+- **A higher cap is not the fix it looks like.** The yield of novel values falls round after round.
+  When a column needs cardinality, give it a `pattern` or a shape.
+- **It has nothing to do with privacy.** The novelty check runs at any cap.
 
-- **It bounds the GPU bill per column.** Rounds are capped at
-  2 × ⌈target / 128⌉, so a full 512-value pool is at most eight
-  requests of 32 × 4 candidates. When the model complies, the router
-  figure above shows a whole 512-value pool costing between roughly 80
-  and 230 T4-seconds; when the model fights the format gate, the
-  collapse and stagnation exits stop it well before the eight-round
-  budget. Multiply by the number of free-text columns, divide by the
-  four parallel ladders per worker, and that is the entire LLM cost of a
-  cold run — paid once per reference digest, because the pool is
-  persisted.
-- **It is a diversity ceiling, by design.** The generate stage draws from
-  the pool *with replacement*: a pooled column in a 10M-row table
-  repeats each of its 512 values tens of thousands of times, however
-  many distinct values the source had. A distinct-count parity check on
-  that column will read as a defect (the measured-state figure at the
-  end shows exactly this: synthetic distinct pinned at ~512 against
-  source cardinalities of 20k–146k). This is the intended trade: the LLM
-  supplies *semantics* — plausible names, plausible remarks —
-  and cardinality comes from somewhere else.
-- **It is fatal for keys, so keys are refused.** A primary key that
-  reaches the pool route caps at 512 unique values, which is the PK
-  blocker run above. Today the launcher computes the routed capacity of
-  every key column and refuses to submit when it is below `num_rows`.
-- **Raising it is not the fix it looks like.** The rejection set grows
-  with the pool, and the model's novel yield decays round over round —
-  that decay is why the stagnation exit exists at all. Doubling the cap
-  roughly doubles the round budget and does not double the distinct
-  count. When a column needs cardinality, the answer is a `pattern`
-  (Tier P has no cap), an identifier or expandable shape (templates have
-  no cap), or accepting that the column carries meaning, not identity.
-- **It is part of the pool's identity.** The persisted pool is keyed by
-  `(reference_digest, model_uri, column, target)`; changing the cap
-  changes the target, so the next run builds a new pool rather than
-  reading a stale one.
-- **It has nothing to do with privacy.** The novelty gate runs on every
-  candidate whatever the cap; a smaller or larger pool is equally free
-  of copies.
+A related defect was a pool with the wrong target:
 
-Two other rows of the constants table fixed real defects, and the figures
-own the numbers. The **target** row exists because a column's 10k-sample
-cardinality is not its cardinality:
-
-*A pool target was sized from the 10k sample (94 distinct) while the
-source filter fetched by the same setup held 4,022 — the source-domain
-count now sizes the target:*
+*A pool took its target from the 10k sample (94 distinct values), while the
+source filter in the same setup held 4,022:*
 
 ![Pool targets](../designs/assets/r6-scale-pool-targets.png)
 
-📉 **What the run showed.** Five pools were built in both R6 runs; four
-reached the 512 cap and one stopped at 94 — the sample's distinct count —
-even though the source filter fetched in the same setup held 4,022
-values. The pool was starved by its own sizing, not by the model.
+**The run showed** four of five pools at the cap and one at 94. **The code now** fetches the source
+filter first and uses its count. The same column targets min(4,022, 512) = 512.
 
-🔧 **What the code does now.** The target is sized from the best distinct
-count available, in a fixed order: the exact source statistics when they
-exist, else the cardinality of the source filter (which is fetched
-*before* sizing for exactly this reason), and only then the sample
-distinct. The same column now targets min(4,022, 512) = 512.
-
-And the **clamp** row is the "values that were cut" argument from the
-format-gate figure, generalised into a rule:
-
-*A field stored at a fixed width does not have long values — it has values
-that were cut; the ceiling rule separates that shape from a genuinely
-long tail:*
+*A field stored at a fixed width has no long values. It has values
+that were cut. The ceiling rule separates that shape from a long tail:*
 
 ![Length ceiling concept](../designs/assets/r6-scale-length-ceiling-concept.png)
 
-💡 **Concept, not a run.** The three length distributions are synthetic.
-The rule they illustrate is the one in the code: when p95 equals the
-maximum *and* the maximum sits a real distance above p05, the field is
-fixed-width, and candidates are truncated to it before the novelty check
-rather than rejected after it. A genuinely long tail (p95 below max) is
-left alone.
+**Concept.** The three distributions are invented, and the rule is the code's. When p95
+equals the maximum, well above p05, the field is fixed-width and the engine cuts the
+candidates. A true long tail stays as it is.
 
 ### The failovers, all of them loud
 
-The ladder's exits are the part I would ask about first if this were
-someone else's pipeline, because every exit is a place where a silent
-"good enough" could land memorized data. There is no silent exit:
+Every early exit is a place where a silent "good enough" could land memorized
+data. So each one has a name in the logs:
 
-- **Shape fallback** (`freetext_pool_shape_fallback`): the model produced
-  values but every one was a copy or off-format. Novel values are drawn
-  from the column's own per-position shapes, rejecting the source domain.
-- **Shape top-up** (`freetext_pool_shape_topup`): the pool is real but
-  short of target; the gap is filled with verified-novel template values.
-  Still short → `freetext_pool_undersized`, and the run proceeds with a
-  smaller pool, saying so.
-- **Binary template** (`freetext_pool_byte_template`): control-character
-  payloads never reach the LLM (Tier B, above).
-- **Transient failure** (`freetext_pool_ladder_retried`): vLLM not ready,
-  or a KV budget that cannot fit the request yet. The column is rebuilt
-  once, sequentially, after its siblings — never swallowed into a lax
-  fallback.
-- **`strict_freetext`** — the default whenever a real model client is
-  configured. Nothing usable after every escalation level raises
-  `FreeTextEmptyYieldError` out of `DoFn.setup()`: the run fails instead of
-  landing exemplar copies. The lax mode exists for the fake client in
-  tests; with a real model it is a WARNING you should never see.
+- **Shape fallback** (`freetext_pool_shape_fallback`): every value was a copy or
+  off-format. Novel values come from the column's own shapes.
+- **Shape top-up** (`freetext_pool_shape_topup`): the pool is short, and novel template
+  values fill the gap. If it is still short, `freetext_pool_undersized` says so.
+- **Transient failure** (`freetext_pool_ladder_retried`): vLLM was not ready, or the
+  GPU had no room yet. The column is built again, once, after the others.
+- **`strict_freetext`**, the default with a real model: if no value is usable after every
+  level, the run fails with `FreeTextEmptyYieldError`.
 
-The transient-failure exit was found the hard way:
-
-*One lost fit race failed a bundle whose three sibling ladders had already
-finished — transient errors are now classified, collected, and retried
-once instead of failing the branch:*
+*One lost race for GPU memory failed a bundle whose three other ladders had already
+finished:*
 
 ![Pool race](../designs/assets/r6-scale-pool-race.png)
 
-📉 **What the run showed.** Two threads set up engines on the same worker.
-Thread 1 waited for vLLM to fit its request, gave up after five 20-second
-waits, and its error was re-raised at the end of the bundle — *after* the
-three sibling ladders had finished, 706 seconds of pool work thrown away.
-Dataflow's retry then re-embedded and rebuilt everything.
-
-🔧 **What the code does now.** "Not ready" and "cannot fit yet" are
-classified as transient, collected instead of raised, and the affected
-column is rebuilt once, sequentially, after its siblings — the milestone
-is `freetext_pool_ladder_retried`. The fit-wait window was widened to
-cover what the measurement said the fit actually needed. A genuine error
-still fails the bundle.
+**The run showed** a thread that gave up after five 20-second waits. Its error came
+up at the end of the bundle, and 706 seconds of pool work were lost. **The code now** treats
+"not ready" and "no room yet" as transient, retries that column once, and waits up to
+12 times. Any other error still fails the bundle.
 
 ## Calls into vLLM, at a high level
 
-Part 3 owns serving — the in-worker spawn, VRAM fitting, the multi-process
-topology. What the ladder needs from it fits in a paragraph:
+Part 3 covers serving. The ladder needs four things from it:
 
-- **Structured output, not prose parsing.** Each round is one request to
-  the chat endpoint with `response_format = json_schema`; a user `pattern`
-  becomes part of the grammar the decoder is constrained to
-  ([vLLM structured outputs](https://docs.vllm.ai/en/latest/features/structured_outputs.html)).
-  Malformed output is impossible by construction; a completion that is
-  not a JSON array is dropped with a WARNING, not repaired.
-- **No request seed when n > 1** — a pinned seed collapses the four
-  completions into four copies. Determinism lives elsewhere: the pool is
-  persisted, and every draw from it is seeded per batch.
-- **Prefix caching is a property of the prompt, not a flag.** The shared
-  instruction prefix, the seeds and the rendered clause are byte-identical
-  across rounds, so vLLM's
-  [automatic prefix caching](https://docs.vllm.ai/en/stable/design/prefix_caching/)
-  reuses the KV prefix; the one seed strategy that rotates exemplars per
-  round forfeits it by design and says so in its help text.
-- **The KV budget is measured, not assumed.** The client sizes
-  `gpu-memory-utilization` and `max-model-len` from free VRAM at ignition;
-  a request the budget cannot fit waits (`vllm_unfittable_wait`) inside a
-  bounded window rather than failing the ladder.
+- **Structured output.** Each request carries a JSON schema, and a `pattern` that
+  no sampler can serve becomes part of the grammar. An array cut short by the token limit is dropped with
+  a warning.
+- **No request seed for several lists.** A fixed seed would make them identical. The stored
+  pool and the seeded draws make the run repeatable instead.
+- **Prefix caching from the prompt itself.** Only `kcenter_rotate`, a strategy that
+  changes the examples every round, gives it up.
+- **A measured memory budget.** The client sizes the KV cache from the free GPU memory. A
+  request that does not fit waits (`vllm_unfittable_wait`).
 
-The measured consequence is the O(1) claim as a wall-clock fact:
-
-*vLLM was busy for 7.9 minutes of a 93-minute, 10M-row relational run —
-four T4s billed 272 GPU-minutes while the LLM's actual work was the pool
-phase:*
+*vLLM was busy for 7.9 minutes of a 93-minute relational run with 10M rows per table. Four T4s
+billed 272 GPU-minutes:*
 
 ![Where time went](../designs/assets/r6-scale-where-time-went.png)
 
-📉 **What the run showed.** Everything after the pool phase in that run
-was CPU: vectorized draws, validation, dedup, load. The GPUs were billed
-for the whole job and used for a few minutes of it.
-
-🔧 **What the code does now.** Nothing changed in the ladder — this is the
-design working as intended. What changed is around it: Part 3 and Part 8
-tell how the v0.2.0 throughput work brought that 93-minute job to well
-under an hour on the same fleet, and the GPU minutes did not move.
+**The run showed** that everything after the pools was CPU work: draws, validation,
+deduplication and load. That is the design as intended. Part 3 explains how the CPU side became
+faster.
 
 ## RAG interplay: yes — and only as prompt seeds
 
-This is the question I get asked most precisely, so here is the precise
-answer. **Retrieval is used exactly once per pool build, to choose the
-eight exemplars the prompt shows the model. It is not used per row, and
-it is not used for any other column kind.** The marginal statistics that
-drive numerics, categoricals and temporals come from a pure statistical
-pass over the reference sample; embeddings play no part in them.
+**Retrieval runs once per pool build, to choose the eight examples in the prompt. It
+does not run per row, and it serves no other column kind.** Embeddings play no part in the
+statistics of the typed columns.
 
-*Retrieval is a prompt-seeding device, not a per-row lookup — ①
-`rag_chunks` is read once per pool build, ② `freetext_pools` makes the
-second run skip the GPU entirely, and ③ `b2_library` reaches the same
-guardrails without touching either store:*
+*Retrieval seeds a prompt. `freetext_pools` lets the second run skip the GPU, and
+`b2_library` uses neither store:*
 
 ![Who reads what](assets/freetext-components.png)
 
-Follow the numbered arrows:
+Two kinds of chunk exist:
 
-- **①** The pool branch reads `rag_chunks` once per pool build — the
-  seeds go into the prompt, the prompt goes to vLLM, and nothing in the
-  generate stage ever touches the chunks again. The population branch
-  writes them only on a cold run.
-- **②** The pool branch's blocking LOAD into `freetext_pools` is what the
-  *next* run reads: a store hit in `setup()` means the generate stage
-  never ignites vLLM at all.
-- **③** `b2_library` bypasses both stores — a lazy 32-value pool per
-  column, built per batch through the same ladder — and lands in the same
-  three lines of defense as `b1_rag`.
+- **`free_text_col`:** the distinct values of each free-text column, at most 1,024. They are the
+  seeds: eight per column, by centroid or by spread.
+- **`row_doc`:** up to 1,024 reference rows, serialized as text in the manner of
+  [GReaT](https://arxiv.org/abs/2210.06280). They are the fallback when a column has no chunks of
+  its own.
 
-The `rag_chunks` table holds two kinds of chunk, and each has one
-consumer:
+A small open-weight model embeds both
+([`bge-small-en-v1.5`](https://huggingface.co/BAAI/bge-small-en-v1.5), 384 dimensions), and
+an exact [FAISS](https://github.com/facebookresearch/faiss) index searches them. On a cold run, the
+pool stage embeds the values itself. A separate stage writes them to `rag_chunks`, and a
+later run with the same digest reads them back (`b1_chunks_reused`). Part 4 has the details.
 
-- **`row_doc` chunks** — the first 1,024 reference rows serialized
-  per-column (the row-as-text framing of
-  [GReaT, Borisov et al. 2023](https://arxiv.org/abs/2210.06280)) and
-  embedded with a small open-weight embedder
-  ([`bge-small-en-v1.5`](https://huggingface.co/BAAI/bge-small-en-v1.5),
-  384 dimensions, from the [C-Pack](https://arxiv.org/abs/2309.07597)
-  family; pulled once from GCS, never from the Hub at runtime). The
-  engine loads them into an exact
-  [FAISS](https://github.com/facebookresearch/faiss) index
-  ([Douze et al. 2024](https://arxiv.org/abs/2401.08281)) and retrieves
-  the top-8 rows nearest the sample centroid — representative rows, not
-  lookalikes of a query. They are the fallback seeds.
-- **`free_text_col` chunks** — the distinct values of each free-text
-  column (≤ 1,024 per column), deduplicated driver-side. They are the
-  primary seeds: eight per column, chosen by centroid or k-center over the
-  column's own values.
-
-Both are keyed by the reference digest and the embedder id/version, so a
-new sample or a new embedder invalidates them; a warm store is read back
-all-or-nothing (`b1_chunks_reused`), and a cold run embeds on the GPU and
-demotes the embedder to CPU **before** vLLM sizes its KV budget. Under
-the multi-process worker topology that embed is bounded to two processes
-per job and the pool branch waits for it — a 2026-09 lesson, when the
-first attempt ran fifty-six CPU embedders and starved the model pull.
-
-So: are `rag_chunks` used for "the rest of the fields"? No. Are they used
-for free-text? Yes — to seed the prompt, never to copy from. A seed can be
-echoed by the model (the extraction risk
-[Carlini et al. 2021](https://arxiv.org/abs/2012.07805) describe is
-exactly an echo); the novelty gate counts echoes and the rejection set
+The model can echo an example, which is the extraction risk that
+[Carlini et al. 2021](https://arxiv.org/abs/2012.07805) describe. The engine counts the echoes and
 drops them.
 
 ## The pool store in BigQuery: build once, read forever
 
-Pools are a **persisted artifact**, not per-worker work. The first run that
-saw 108 pool builds in a 68-minute job — 36 rebuilds for each of three
-columns, 19.1 GPU-hours of LLM service for values that were identical each
-time — is the reason (ADR 0020). Today:
+One 68-minute job built 108 pools: 36 times the same three columns, for 19.1
+GPU-hours of LLM service. So pools became a **stored artifact**
+([ADR 0020](../adr/0020-freetext-pools-as-persisted-artifact.md)):
 
-- `synthetic_rag.freetext_pools` is keyed by `(reference_digest,
-  model_uri, column, target)` and stores the values plus `attempts` and
-  `stagnated`, so a later worker reads the *conclusion*, not the ladder.
-  A new reference sample or a new model URI invalidates it; a new run id
-  does not.
-- Resolution order is **store → process cache → build**; the store is an
-  optimization, never a dependency: no store, no digest, a read error or
-  an empty pool all fall through to the ladder.
-- The pool branch is one Beam DoFn per worker that blanks its own read
-  path (so it can never short-circuit itself), builds every column's
-  ladder, and writes through a blocking LOAD job. Its output is the
-  `AwaitFreeTextPools` barrier: generate bundles are not even scheduled
-  until the rows are readable — an earlier cold run had two workers each
-  build the same thirteen ladders concurrently.
-- Warm pools must **prove they are clean.** The launcher's taint preflight
-  runs one overlap query per column against the source domain; any
-  overlap deletes the digest's pools and rebuilds them, and the log
-  carries counts only, never values. This exists because a warm run once
-  replayed pools that a since-fixed bug had memorized — `exists()` was the
-  only guard.
+- **The key** of `synthetic_rag.freetext_pools` is the reference digest and the model with its
+  generation settings, with one row per column. A new sample, model or setting builds new pools. A
+  new run does not.
+- **The order** is store, then process cache, then build. A store that fails or is empty
+  falls through to the ladder.
+- **The generate stage waits.** One pool stage builds every column and loads the
+  result. No generate bundle starts before the rows are readable.
+- **Stored pools must prove that they are clean.** A launch preflight compares each
+  one with the source domain. Any overlap deletes the digest's pools and rebuilds them. The log
+  shows counts, never values.
 
-On a fully warm run the free-text route never ignites vLLM at all: the
-workers log `freetext_pools_warm`, `b1_chunks_reused`, and — if no column
-needed an LLM-derived pool — `llm_route_unused`. That is the economics
-behind "the GPU is touched O(1) times per run": O(1) per *reference
-digest*, amortized across every run that shares it.
+On a warm run, the workers log `freetext_pools_warm` and the free-text route never starts vLLM. So
+"O(1) times per run" is really O(1) per *reference digest*.
 
 ## And `engine=b2_library`?
 
-Part 1 promised the two engines are one flag apart, and for free-text the
-seam is worth describing honestly:
+`b2_library` was built to wrap [`sdgx`](https://github.com/hitsz-ids/synthetic-data-generator),
+whose model is CTGAN ([Xu et al. 2019](https://arxiv.org/abs/1907.00503)). The version that the
+project pins cannot run in its environment. So a NumPy sampler does the work today,
+one column at a time, and the logs say so (`b2_backend_fallback`).
 
-- `b2_library` wraps an open-source tabular synthesizer —
-  [`sdgx`](https://github.com/hitsz-ids/synthetic-data-generator), whose
-  default model is CTGAN ([Xu et al., NeurIPS 2019](https://arxiv.org/abs/1907.00503)),
-  with an empirical fallback — fitted once per worker process. Typed
-  columns come from the library.
-- Free-text is patched **per batch** by a hook that builds a lazy 32-value
-  LLM pool per column and caches it in-process — the same escalation
-  ladder, the same source-domain rejection, the same `strict_freetext`.
-  An empty yield is negative-cached so later batches fail fast instead
-  of paying three LLM calls per batch to rebuild a pool that cannot
-  succeed (a 35-minute lesson from an early run).
-- What it does **not** share yet: the persisted pool store, the
-  `rag_chunks` seeds, and the constraint router — a `b2_library` column
-  with a `pattern` clause keeps pool behavior; its `constrained_columns`
-  set is empty, which is why the DoFn's identity synthesis treats it as
-  owning nothing. The ADRs list "B.2 routing parity" as the open item, and
-  Part 5 is the engine's own deep dive.
+For free text, it builds a small pool of 32 values per column in each process, with
+the same ladder, source rejection and `strict_freetext`. It does not use the stored pools, the
+retrieved seeds or the constraint router. A `pattern` on a `b2_library` column
+still steers the LLM but does not become a sampler. Part 5 is its deep dive.
 
 ## The measured state of free-text, and the lessons ledger
 
-Nothing above was designed on a whiteboard first. The prompt-constraint
-work started from a measurement that looked like a model problem and
-turned out to be three different mechanisms:
-
-*Three columns with 0% shape recall failed through three different
-mechanisms — identifier mask collapse, whitespace-run normalization the
-gate could not see, and a sparse column whose seeds under-represented its
-format — while seven more sat at the ~512 pool-cap diversity ceiling:*
+*Three columns with 0 % shape recall failed for three different reasons, and seven
+more sat at the 512-value ceiling:*
 
 ![Prompt-constraints evidence](../designs/assets/prompt-constraints-evidence.png)
 
-📉 **What the run showed.** Left panel: three columns reproduced
-essentially none of the source's top formats, and the causes were
-different in each — an identifier whose per-position draws produced masks
-that never existed, a column whose whitespace runs were normalised away
-before the gate could see them, and a sparse column whose eight seeds
-under-represented its format. Right panel: seven more columns sat at the
-512-value ceiling against source cardinalities of 20k–146k.
+**The run showed**, on the left, three causes. Per-position draws gave an identifier masks that never
+existed. A second column lost its whitespace runs before the gate could see them. The
+eight seeds of a sparse column did not show its format. On the right, seven columns sat at the cap,
+against source cardinalities of 20k to 146k.
 
-🔧 **What the code does now.** The identifier case draws a *whole observed
-mask* first and fills it (the concept figure below). The whitespace and
-sparse cases share one gate: a candidate must reproduce an observed
-*collapsed* mask — digit and letter runs collapse, whitespace runs stay
-literal — so whitespace-normalised output is rejected and a wrong-format
-guess is rejected even when the seeds under-represented the format,
-because the observed sample still carries the true masks; an operator
-`format` or `pattern` clause then closes the loop from the prompt side.
-And the right panel is the cap doing
-exactly what it is meant to do — it is the reason Tier P, shape expansion
-and the persisted store exist: cardinality comes from samplers and
-templates, the LLM supplies *semantics*, and neither is asked to do the
-other's job.
+**The code now** draws a *whole observed mask* for an identifier and then fills it. For the other
+two, a candidate must match an observed mask in which runs of digits and letters collapse and
+whitespace stays literal. The right panel is the cap doing its job.
 
-*Drawing a whole observed mask and then filling it reproduces the source
-mask marginal; drawing positions independently collapses it:*
+*Drawing a whole observed mask and then filling it keeps the mix of masks.
+Drawing each position on its own destroys it:*
 
 ![Mask collapse concept](../designs/assets/prompt-constraints-mask-collapse.png)
 
-💡 **Concept, not a run.** When the observed top masks cover too little
-of a column, drawing per-position characters independently produces
-masks that never existed; drawing a whole observed mask and then filling
-it reproduces the source mask marginal by construction. Its fix is a
-sampling rule, not a prompt.
+**Concept.** The fix for a collapsed mask is a sampling rule, not a prompt.
 
-### The ledger
+Four more lessons have no figure:
 
-Every lesson in this article, and the mechanism that exists because of
-it:
-
-| Figure | 📉 What the run showed | 🔧 What the code does now |
-|---|---|---|
-| *(no figure)* storage-contiguous sample | a bare `LIMIT` took 51% of the 2026-07-15 sample from one load batch; 897-distinct columns typed as ≤9-value categoricals | `ORDER BY FARM_FINGERPRINT(TO_JSON_STRING(row))` — deterministic, spread across the table, stable digest |
-| PK blocker | a declared PK drew from the 512-cap pool; 999,488 of 1M rows DLQ'd as `pk.duplicate` after 37 min | samplable `pattern` → Tier P sampler; launcher refuses a run whose routed key capacity < `num_rows` |
-| Router outcomes | prose clause leaked 12 rejects; a "binary fallback" served 58 real values against a never-copy clause | `pattern` → grammar or sampler; Tier B byte template; the copying fallback is gone |
-| Format gate | a 28-char example on a 31-char column: 386 of 393 values refused, three rounds wasted; prose ran to 62 chars past a 35-char wall | `prompt_constraint_example_off_format` at launch; `freetext_pool_format_collapse`; `freetext_pool_length_clamped` |
-| Pool targets | one pool sized from the sample (94) while the fetched filter held 4,022 | target = exact stats → source-filter cardinality → sample distinct, filter fetched before sizing |
-| Pool race | a lost fit-wait failed a bundle after its three sibling ladders had finished | transient errors classified and retried once, sequentially (`freetext_pool_ladder_retried`); wider fit window |
-| Where time went | vLLM busy 7.9 min of a 93-min 10M run; GPUs billed throughout | unchanged — the O(1) design confirmed; v0.2.0 moved the CPU side |
-| Prompt-constraints evidence | three 0%-recall columns, three mechanisms; seven at the 512 ceiling | mask-first identifier draws; collapsed-mask candidate gate (whitespace kept literal); `format`/`pattern` clause for the under-seeded column; the ceiling is by design |
-| *(no figure)* 108 pool builds in a 68-min job | identical pools rebuilt 36× per column, 19.1 GPU-hours | `freetext_pools` persisted per digest; `AwaitFreeTextPools` barrier |
-| *(no figure)* warm pools replayed a since-fixed memorization bug | `exists()` was the only guard | taint preflight: overlap query per column, delete + rebuild on any hit |
-| *(no figure)* 56 CPU embedders starved the model pull | the multi-process topology fanned the cold embed out | embed bounded to two processes per job; pool branch waits for it |
-| *(no figure)* B.2 paid three LLM calls per batch on a pool that could not succeed | 35 minutes of retries | empty yield negative-cached per column |
+| The run showed | The code now |
+|---|---|
+| 108 pool builds in a 68-minute job, 19.1 GPU-hours | stored pools, and a barrier before the generate stage |
+| warm pools replayed values that an old defect had memorized | the overlap preflight, which deletes and rebuilds |
+| 56 CPU embedders starved the copy of the model | the embedding is bounded to two processes per job, and the pool stage waits |
+| `b2_library` spent 35 minutes retrying a pool that could not succeed | an empty yield is remembered per column |
 
 ## What to remember
 
-1. **Five exits, one LLM route.** Constant, numeric, categorical,
-   temporal, identifier-shaped and templated strings never see the model;
-   a regex clause becomes a sampler; only semantic prose runs the ladder.
-2. **The ladder is bounded on every axis** — values per request, requests
-   per column, escalation levels, pool size — and every exit is a named
-   milestone.
-3. **The 512 cap is a GPU budget and a diversity ceiling**, on purpose.
-   Cardinality comes from patterns and templates; the LLM supplies
-   meaning. Keys are refused before launch.
-4. **Novelty is checked against the full source domain**, not the sample,
-   and `freetext.copy_fraction` is a run-level BLOCKER. A pool can be
-   short or empty; it cannot be a copy.
-5. **`pattern` beats prose.** A samplable pattern is enforced by
-   construction; prose is a request the gate then polices.
-6. **Examples are judged before they are used**, by the same gate that
-   judges the model.
-7. **RAG seeds prompts; it does not generate rows.** Eight exemplars per
-   column, retrieved once per pool build.
-8. **Pools persist per reference digest**, are taint-checked before reuse,
-   and gate the generate stage behind a barrier.
-9. **`strict_freetext` is the default with a real model.** No silent
-   fallback lands data.
-10. **The 10k sample sizes the estimate, not the output.** It is
-    deterministic and cheap, blind to rare categories, tails and
-    cardinality — and cardinality and privacy are answered against the
-    full table, never against the sample.
+1. **Five exits, one LLM route.** Codes, identifiers and patterns never need the model.
+2. **The ladder is bounded on every axis,** and every exit has a name in the logs.
+3. **The 512 cap is a GPU budget and a ceiling on variety.** Cardinality comes from patterns
+   and shapes.
+4. **Novelty is checked against the source domain,** not against the sample. The rate of copies in what
+   landed is measured after the run.
+5. **`pattern` beats prose,** and the engine judges your examples before it uses them.
+6. **RAG seeds prompts.** It does not generate rows.
+7. **No silent fallback lands data.**
 
 ## Where this goes next
 
-Part 3 is the common runtime: the CPU/GPU split, vLLM inside the Beam
-DoFn lifecycle, the multi-process SDK topology that took a 10M-row
-relational job from 94 to under 50 minutes, uniqueness enforcement modes,
-the DLQ, capped autoscaling. Part 4 opens the B.1 engine's retrieval
-geometry; Part 5 does the same for `b2_library`.
+[Part 3](03-common-runtime-cpu-gpu-vllm.md) is the common runtime: the CPU/GPU split, vLLM inside
+the Beam worker, uniqueness, the DLQ and autoscaling. [Part 4](04-b1-rag-deep-dive.md) opens the
+retrieval of `b1_rag`.
 
-If you run Beam or Dataflow in production, work on synthetic data or LLM
-serving, or think a gate here is in the wrong place — say so. The
-comment section is part of the project: corrections, experiment ideas
-and "have you tried X" feed the backlog (a Tier S seed-and-expand route
-and B.2 routing parity are the two candidates this article touches).
+Is one of these gates in the wrong place? Say so in the comments. A route that expands a small LLM pool with
+templates is one candidate for the backlog. Constraint routing in `b2_library` is another.
 
 ## References
 
@@ -885,10 +523,10 @@ and B.2 routing parity are the two candidates this article touches).
 
 - Xu, Skoularidou, Cuesta-Infante, Veeramachaneni — *Modeling Tabular
   Data using Conditional GAN* (CTGAN), NeurIPS 2019 —
-  [arXiv 1907.00503](https://arxiv.org/abs/1907.00503). The model behind
-  `b2_library`'s default backend.
+  [arXiv 1907.00503](https://arxiv.org/abs/1907.00503). The model that
+  `sdgx` implements.
 - [`sdgx` — Synthetic Data Generator](https://github.com/hitsz-ids/synthetic-data-generator)
-  (hitsz-ids, Apache-2.0), the library `b2_library` wraps; the
+  (hitsz-ids, Apache-2.0), the library `b2_library` was built for; the
   [Synthetic Data Vault](https://sdv.dev/) is the family it belongs to.
 - Devroye — *Non-Uniform Random Variate Generation*, Springer 1986
   ([full text](https://luc.devroye.org/rnbookindex.html)), ch. II for
@@ -908,14 +546,14 @@ and B.2 routing parity are the two candidates this article touches).
 
 **The LLM side of tabular and free-text synthesis**
 
-- Borisov, Seßler, Leemann, Pawelczyk, Kasneci — *Language Models are
+- Borisov et al. — *Language Models are
   Realistic Tabular Data Generators* (GReaT), ICLR 2023 —
   [arXiv 2210.06280](https://arxiv.org/abs/2210.06280). Row-as-text
   serialization; the per-row generation cost this pipeline avoids.
 - Nguyen, Schafft, Hale et al. — *FASTGEN: Fast and Cost-Effective
   Synthetic Tabular Data Generation with LLMs*, 2025 —
   [arXiv 2507.15839](https://arxiv.org/abs/2507.15839). The
-  "LLM infers, statistics sample" spine both engines follow.
+  "LLM infers, statistics sample" design that both engines follow.
 - Yang, Zhang, Prenkaj et al. — *Doubling Your Data in Minutes: Ultra-fast
   Tabular Data Generation via LLM-Induced Dependency Graphs*, 2025 —
   [arXiv 2507.19334](https://arxiv.org/abs/2507.19334). The ~9,500×
@@ -924,10 +562,10 @@ and B.2 routing parity are the two candidates this article touches).
   Using Large Language Models*, 2025 —
   [arXiv 2505.02659](https://arxiv.org/abs/2505.02659). Why per-cell LLM
   sampling flattens distributions toward uniform.
-- Carlini, Tramèr, Wallace et al. — *Extracting Training Data from Large
+- Carlini et al. — *Extracting Training Data from Large
   Language Models*, USENIX Security 2021 —
   [arXiv 2012.07805](https://arxiv.org/abs/2012.07805). Why an echoed
-  seed is a leak, and why the novelty gate runs against the full domain.
+  example is a leak.
 - Willard & Louf — *Efficient Guided Generation for Large Language
   Models*, 2023 — [arXiv 2307.09702](https://arxiv.org/abs/2307.09702).
   The finite-state guided decoding behind `pattern` → grammar.
@@ -944,21 +582,11 @@ and B.2 routing parity are the two candidates this article touches).
   model card; Xiao, Liu, Zhang, Muennighoff — *C-Pack: Packed Resources
   for General Chinese Embeddings*, 2023 —
   [arXiv 2309.07597](https://arxiv.org/abs/2309.07597).
-- Apache Beam — [ML inference in Beam pipelines](https://beam.apache.org/documentation/ml/about-ml/)
-  (`RunInference`, the transform the model handler plugs into).
 
 ---
 
-*Provenance (dropped on Medium): sources and figures per front-matter;
-claims verified at repo commit `9bf595a` (v0.2.0). Figures:
-`generation-plan-routing.png`, `freetext-resolution-flow.png`,
-`freetext-pool-ladder.png`, `freetext-components.png` (drawio sources
-committed side-by-side in `docs/articles/assets/`; exported with the
-next-ai-drawio MCP plugin); the `constraint-router-*`, `r6-scale-*` and
-`prompt-constraints-*` figures are generated by `scripts/doc/` figure
-scripts from their `MEASURED` / `CONCEPT` blocks — every measured number
-quoted above is typed once, in those scripts. Tables are pasted to Medium
-as images or lists. Configuration constants (pool cap 512, 32 × 4 values
-per round, 8 seeds, 1M-value domain cap, 1,024-row/value chunk caps,
-32-value B.2 pools) are the defaults at the synced commit. External
-links retrieved 2026-09-08.*
+*Provenance (dropped on Medium): sources and figures are in the front-matter. Claims about the
+code were verified at commit `0c15757`. The measurements come from the runs named with them, and
+every number in a generated figure is typed once, in the `MEASURED` block of its
+`scripts/doc/` script. The constants are defaults at that commit. External links
+retrieved 2026-09-08.*
