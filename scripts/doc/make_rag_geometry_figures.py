@@ -39,7 +39,7 @@ Writes into docs/designs/assets/:
                                              strategies), generate, gate, pool
   rag-setup-cost.png              evidence — where one worker's setup went
   prefix-vs-kcenter-coverage.png  concept  — which 1,024 rows get indexed
-                                             (owned by the 2026-07-25 design;
+                                             (shown by article 4;
                                              regenerated here since 2026-09-21,
                                              it had no committed generator)
 

@@ -20,7 +20,7 @@ indirection — no GCP credentials, no network.
 
 Design: docs/DESIGN.md §5 Fidelity; §7 Validation and the dead-letter queue;
 §11 Evaluation (sdfb-evaluation)
-(ADR 0020, 0041, 0044).
+(ADR 0020, 0022, 0041, 0044).
 """
 
 # Test module: pytest fixtures and white-box access are intentional.
@@ -259,7 +259,7 @@ def test_committed_pool_schema_matches_the_contract():
 
 
 # --------------------------------------------------------------------------- #
-# step 11 — source stats store (WS8, 2026-08-05 spec WS-B)
+# step 11 — source stats store (ADR 0022)
 # --------------------------------------------------------------------------- #
 def _stats_ctx(fqn):
   args = argparse.Namespace(

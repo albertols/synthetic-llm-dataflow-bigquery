@@ -319,7 +319,7 @@ class GenerationContext(BaseModel):
   # the cheapest lever on novel-yield-per-call there is. One build, three
   # arms — the runs differ in exactly one variable.
   pool_seed_strategy: str = DEFAULT_CONFIG.free_text.pool_seed_strategy
-  # Shape-preserving expander (2026-08-05 spec C3): "off" draws from the
+  # Shape-preserving expander (ADR 0026): "off" draws from the
   # bounded pool only (distinct capped at pool size — the 10M-run
   # diversity ceiling), "identifiers" (default) expands code-like columns
   # from their observed shape mix, "all" expands every free-text column:
@@ -353,7 +353,7 @@ class GenerationContext(BaseModel):
   # log shows the same model the driver planned from — no second graph
   # implementation, nothing to drift.
   relationship_card: str = ""
-  # Design 2026-09-10 (ADR 0036): a DRIVEN child's recipe — the
+  # ADR 0036: a DRIVEN child's recipe — the
   # `FanoutPlan.to_payload()` dict (driving edge columns, the SOURCE
   # fan-out histogram, the PK-completing cell table). None = this table
   # generates from `--num_rows` batch requests as before.
@@ -515,7 +515,7 @@ class GenerationEngine(ABC):
       matches: Mapping[str, Sequence[Sequence[Sequence]]] | None = None,
       spans: Sequence[Sequence[int]] | None = None,
   ) -> Iterator[GeneratedRecord]:
-    """Yield the children of ``keys`` (design 2026-09-10, ADR 0036):
+    """Yield the children of ``keys`` (ADR 0036):
         per key, the fan-out and the PK-completing cells come from
         ``ctx.fanout`` (`sdfb_core.engines.fanout.expand_keys`), inherited
         columns are copied from the key tuple, and every other column is
@@ -523,7 +523,7 @@ class GenerationEngine(ABC):
         sampled at once (chunked emission). Engines that cannot be driven
         keep this default.
 
-        ``matches`` (design 2026-09-11 §4, ADR 0037) resolves
+        ``matches`` (ADR 0037) resolves
         ``ctx.fanout``'s ``conditional`` edges: ``matches[edge.id][i]`` is
         the candidate list for ``keys[i]`` — a missing edge id, ``None``,
         or a too-short list means no candidates for that key. Child row
@@ -552,8 +552,8 @@ class GenerationEngine(ABC):
 
 
 # ---------------------------------------------------------------------------
-# `generate_for_keys` conditional-edge wiring (design 2026-09-11 §4,
-# ADR 0037), shared between `engines/b1_rag/engine.py` and
+# `generate_for_keys` conditional-edge wiring
+# (ADR 0037), shared between `engines/b1_rag/engine.py` and
 # `engines/b2_library/engine.py` so the two engines resolve
 # `ctx.fanout.conditional` identically. Not part of the ABC — both engines
 # call these from their own `generate_for_keys`.

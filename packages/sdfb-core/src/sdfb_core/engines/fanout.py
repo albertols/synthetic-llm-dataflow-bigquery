@@ -11,7 +11,7 @@
 #  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
-"""Parent-driven fan-out (design 2026-09-10, ADR 0036).
+"""Parent-driven fan-out (ADR 0036).
 
 A child table generated from its parent's landed keys: per key, how many
 children (the SOURCE fan-out histogram, zero bucket included), which
@@ -223,8 +223,8 @@ def conditional_edge_id(cols: Sequence[str], ref: str) -> str:
 @dataclass(frozen=True)
 class ConditionalEdge:
   """A non-driving FK edge whose candidates come from a co-parent
-    joined on the driving key's overlap columns (design 2026-09-11 §4,
-    ADR 0037) — e.g. a child PK's remaining member is populated from a
+    joined on the driving key's overlap columns
+    (ADR 0037) — e.g. a child PK's remaining member is populated from a
     second parent that shares part of the driving key."""
 
   id: str
@@ -277,7 +277,7 @@ class FanoutPlan:
   # temporal) completes the PK and cells only need to follow weights.
   exact_cells: bool
   # Non-driving FK edges resolved per key via `conditional_values`
-  # (design 2026-09-11 §4, ADR 0037). Added at the end so positional
+  # (ADR 0037). Added at the end so positional
   # construction in existing tests/payloads keeps working.
   conditional: tuple[ConditionalEdge, ...] = ()
 
@@ -421,7 +421,7 @@ def joint_key_draw(
     candidates: Sequence[Sequence[Sequence]],
 ) -> KeyDraw:
   """One key's children over the CROSS PRODUCT of its BOUNDED
-    dimensions (design 2026-09-11 §4, ADR 0037).
+    dimensions (ADR 0037).
 
     ``candidates[j]`` is edge ``plan.conditional[j]``'s candidate list
     for this key (empty = no candidates; the NULL policy is the caller's).

@@ -344,7 +344,7 @@
     {
       "name": "freetext_expansion",
       "label": "Free-text shape expander",
-      "helpText": "off = pool draws only (distinct capped at pool size). identifiers (default) = code-like columns expand from their observed shape mix, breaking the pool-size distinct ceiling. all = every free-text column does: prose then repeats source texts, so use it for codes only. Never adds an LLM call (2026-08-05 spec C3).",
+      "helpText": "off = pool draws only (distinct capped at pool size). identifiers (default) = code-like columns expand from their observed shape mix, breaking the pool-size distinct ceiling. all = every free-text column does: prose then repeats source texts, so use it for codes only. Never adds an LLM call (ADR 0026).",
       "isOptional": true,
       "regexes": [
         "^(off|identifiers|all)?$"

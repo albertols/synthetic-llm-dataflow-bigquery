@@ -897,8 +897,8 @@ default_dag_params = {
             type="string",
             enum=["sample", "off"],
             description="Per-column source_table_stats from the reference "
-            "sample, computed driver-side before the graph (WS8 "
-            "spec WS-B; zero DAG cost). Ignored table-write-wise "
+            "sample, computed driver-side before the graph (ADR "
+            "0022; zero DAG cost). Ignored table-write-wise "
             "when the overlay leaves io.source_stats_table empty.",
         ),
     "fk_parent_landing":

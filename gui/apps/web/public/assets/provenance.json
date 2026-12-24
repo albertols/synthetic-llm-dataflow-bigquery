@@ -157,7 +157,7 @@
       "sha256": "88de7ce03287a20666d5fc81fee6e032e4d4123f61b1c4d8346058f2c8648eb8",
       "bytes": 228330,
       "generator": "scripts/doc/make_pk_capacity_figures.py",
-      "documentedIn": "docs/designs/2026-09-10-parent-driven-fanout-generation.md"
+      "documentedIn": null
     },
     {
       "file": "stats-entropy-skew.png",
@@ -245,7 +245,7 @@
       "sha256": "5775f807c1687d381b286c9bf3e9ae99f12054b39924247d908b3defb6b8e795",
       "bytes": 248508,
       "generator": "scripts/doc/make_rag_geometry_figures.py",
-      "documentedIn": "docs/designs/2026-07-25-rag-retrieval-geometry-roadmap.md"
+      "documentedIn": "docs/articles/04-b1-rag-deep-dive.md"
     },
     {
       "file": "embedding-geometry-topk.png",
@@ -253,7 +253,7 @@
       "sha256": "fc1117869deff0293e579f53c9d06c61050f8ce10d4f5f99fed59e0ad8d61c00",
       "bytes": 169327,
       "generator": null,
-      "documentedIn": "docs/designs/2026-07-07-rag-layer-design.md"
+      "documentedIn": "docs/articles/04-b1-rag-deep-dive.md"
     },
     {
       "file": "centroid-vs-perquery.png",
@@ -261,7 +261,7 @@
       "sha256": "a638367cfbfc0a4aea51dc9a6d2a24e3b4b2923fc8f5953af59fb2597cc5895d",
       "bytes": 115104,
       "generator": null,
-      "documentedIn": "docs/designs/2026-07-07-rag-layer-design.md"
+      "documentedIn": "docs/articles/04-b1-rag-deep-dive.md"
     },
     {
       "file": "eval-noise-floor.png",
