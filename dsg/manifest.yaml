@@ -75,6 +75,8 @@ include:
   # pinned to it, and docs/DESIGN.md maps every ADR number the code cites.
   - docs/DESIGN.md
   - docs/GLOSSARY.md
+  - docs/designs/assets/eval-levels.png
+  - docs/designs/assets/eval-noise-floor.png
   - docs/designs/assets/fanout-generation.png
   - docs/designs/assets/fk-orphan-rate.png
   - docs/designs/assets/multi-parent-candidate-cap.png
