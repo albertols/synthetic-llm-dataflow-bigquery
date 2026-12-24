@@ -342,9 +342,10 @@ def test_rewrite_links_refuses_a_figure_that_does_not_ship(tmp_path):
   dsg = tmp_path / "dsg"
   dsg.mkdir()
   _write(staging, f"{_PIPE}/docs/b.svg")
-  _write(staging, f"{_PIPE}/README.md",
-         "![Shipped](docs/b.svg)\n![Not shipped](docs/a.svg)\n"
-         "[a link to it](docs/a.svg)\n")
+  _write(
+      staging, f"{_PIPE}/README.md",
+      "![Shipped](docs/b.svg)\n![Not shipped](docs/a.svg)\n"
+      "[a link to it](docs/a.svg)\n")
   broken = sync.rewrite_links(
       staging, dsg, _manifest(), sha="d" * 40, export_root=src)
   assert broken == [
