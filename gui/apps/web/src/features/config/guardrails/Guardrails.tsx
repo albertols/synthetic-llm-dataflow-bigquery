@@ -177,9 +177,9 @@ function LinesOfDefence() {
           </Card>
           <Callout tone="info" title="The load itself has no reject output">
             <p>
-              A FILE_LOADS load aborts on one invalid row, and the pipeline reads no FailedRows output. So line 1 rejects
-              the values that the load cannot read, such as non-finite floats (schema.non_finite), before the load.
-              Line 3 is uniqueness. DESIGN.md §7 lists the checks in the order they run.
+              A FILE_LOADS load aborts on one invalid row, and the pipeline reads no FailedRows output. So line 1
+              rejects the values that the load cannot read, such as non-finite floats (schema.non_finite), before the
+              load. Line 3 is uniqueness. DESIGN.md §7 lists the checks in the order they run.
             </p>
             <ul className="mt-2 grid gap-1">
               <li>
