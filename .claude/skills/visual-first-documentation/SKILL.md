@@ -13,9 +13,11 @@ A diagram is drawn once, in a `.drawio` or `.d2` file. Everything else shows the
 
 ## Work in this order
 
-1. **Read the code** that the document describes. Old text is a claim, not evidence.
+1. **Read the code** that the document describes, and run its examples. Old text is
+   a claim, not evidence.
 2. **Write the claim** of each figure in one sentence. No claim, no figure.
-3. **Choose the form** (next table) and draw it.
+3. **Choose the form** (next table). Search `docs/assets/diagrams/` and
+   `docs/designs/assets/` first, and reuse a figure that exists.
 4. **Write the text** around the figures, with the English rules below.
 5. **Look at every figure** you rendered, at the width a page gives it (900 px).
 6. **Run the checks** (last section).
@@ -75,21 +77,23 @@ The rules follow [ASD-STE100](https://www.asd-ste100.org/), adapted to software.
 | `docs/DESIGN.md` section | the claim, one figure, what follows from it, the code | 400 |
 | ADR | context, decision, consequences, alternatives | 500 |
 | Design doc | evidence and geometry behind one ADR | 1,500 |
-| How-to | one task from start to a checked result | 800 |
-| Reference | every value of one thing, in tables | no limit |
+| How-to, or a page for one flag | one task from start to a checked result | 800 |
+| Reference, or a guide made of examples | every value of one thing | no limit |
 
-A document over its limit has two jobs. Split it, or link the page that owns the
+The count is `wc -w` of the file, tables and links included. A document over its limit has two jobs. Split it, or link the page that owns the
 other one. Another page owns the fact? Link it, do not repeat it ([ADR 0007](../../../docs/adr/0007-dry-documentation-policy.md)).
 
-**A config flag** needs its default and a figure with one group per value. Name
+**A config flag** needs its default and a figure with one group per value. For a
+number, draw the cases that behave differently: below, at and above a limit. Name
 the log line or column that shows which value ran, and the code that reads it.
 
 ## Shorten a document
 
 1. List its decisions, numbers, limits and warnings before you cut.
-2. Check each against the code. Report what is out of date; do not carry it over.
-3. Rewrite. Keep each item of the list, or name the page that now holds it.
-4. For an ADR, the decision must not change. Link the full text at the last tag
+2. Check each against the code. Leave out what is out of date, and report it to the user.
+3. Rewrite. Keep each item of the list, or link the page that now holds it.
+4. For an ADR, the decision must not change. When a later ADR replaced part of it,
+   write "Amended by" with a link in the status, and keep the original decision. Link the full text at the last tag
    that held it: `https://github.com/albertols/synthetic-llm-dataflow-bigquery/blob/<tag>/docs/adr/<file>`.
 5. Find who links to or quotes the old text: headings are anchors, code cites
    `DESIGN.md` sections, and GUI tests compare quotes word for word.
@@ -109,7 +113,7 @@ uv run python scripts/doc/check_docs.py --english <file>    # Vale; fix the erro
 uv run python scripts/doc/sync_design_refs.py               # after an edit of docs/DESIGN.md
 ```
 
-- Add a rewritten document to `plain_english` in `scripts/doc/docs_checks.yaml`.
+- Add a new or rewritten document to `plain_english` in `scripts/doc/docs_checks.yaml`.
 - A figure shown by a page that ships to the Dataflow Solution Guides must ship
   too: add its `.svg` to `include` in `dsg/manifest.yaml`.
 - No private name in a figure, a caption or an example. `docs/` is public.

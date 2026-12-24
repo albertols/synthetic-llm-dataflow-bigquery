@@ -74,6 +74,7 @@ include:
   # per-topic design docs stay in the source repository: links to them are
   # pinned to it, and docs/DESIGN.md maps every ADR number the code cites.
   - docs/DESIGN.md
+  - docs/GLOSSARY.md
   - docs/designs/assets/fanout-generation.png
   - docs/designs/assets/fk-orphan-rate.png
   - docs/designs/assets/multi-parent-candidate-cap.png
@@ -85,6 +86,13 @@ include:
   # it needs the shared style and the icon folder.
   - docs/assets/diagrams/architecture-overview.*
   - docs/assets/diagrams/b5-fit-stage.svg
+  - docs/assets/diagrams/batch-verdicts.svg
+  - docs/assets/diagrams/engines-overview.svg
+  - docs/assets/diagrams/evaluation-job.svg
+  - docs/assets/diagrams/gui-read-path.svg
+  - docs/assets/diagrams/pool-loop.svg
+  - docs/assets/diagrams/relationship-shapes.svg
+  - docs/assets/diagrams/validation-lines.svg
   - docs/assets/diagrams/vllm-start-sequence.svg
   - docs/DDL_CONTRACT_GUIDE.md
   - docs/DEPLOYMENT_PREREQUISITES.md

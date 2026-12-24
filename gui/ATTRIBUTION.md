@@ -82,11 +82,12 @@ The terms, quoted:
 
 `apps/web/public/assets/` holds byte-identical copies of repository figures,
 made by `npm run assets:sync`. `apps/web/public/assets/provenance.json`
-records, per file, the source path, its SHA-256, the script or `.drawio`
-file that produces it, and the doc that shows it. These draw.io exports may
+records, per file, the source path, its SHA-256, the script, `.drawio`
+or `.d2` file that produces it, and the doc that shows it. These draw.io exports may
 embed the Beam firefly and Google Cloud icons (terms above):
 
-- `architecture-overview.png` (`docs/assets/architecture-overview.drawio`)
+- `architecture-overview.svg`, `gui-read-path.svg` (`docs/assets/diagrams/`), which may
+  also embed the vLLM logo; [`icons.yaml`](../docs/assets/icons/icons.yaml) lists every icon
 - `rag-end-to-end-flow.png`, `rag-faiss-data-path.png`, `rag-chunk-identity.png`,
   `validation-guardrails.png`, `generation-plan-routing.png`,
   `freetext-pool-ladder.png`, `runtime-fleet-topology.png`,

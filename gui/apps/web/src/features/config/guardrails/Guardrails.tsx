@@ -180,7 +180,8 @@ function LinesOfDefence() {
               Article 1 and the validation-mode-a skill call line 3 the BigQuery load's rejects (BigQueryIO FailedRows,
               rule schema.bq_reject). The code labels uniqueness as line 3 and wires no FailedRows handler; no DoFn
               emits schema.bq_reject. A FILE_LOADS load aborts on one invalid row instead, which is why line 1 blocks
-              non-finite floats before the load (schema.non_finite). README's list matches the code.
+              non-finite floats before the load (schema.non_finite). DESIGN.md §7 lists the checks in the order they
+              run.
             </p>
             <ul className="mt-2 grid gap-1">
               <li>
@@ -196,7 +197,7 @@ function LinesOfDefence() {
                 <CodeLink source={CITES.skillLineThree.source} />
               </li>
               <li>
-                <CodeLink source={CITES.readmeUniqueness.source} />
+                <CodeLink source={CITES.designUniqueness.source} />
               </li>
             </ul>
           </Callout>

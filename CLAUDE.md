@@ -178,6 +178,7 @@ M1 is complete end to end, laptop and Dataflow. The work since has been relation
 - **How to validate a run after it lands** (duplication/memorization/schema defects traced to code + Dataflow observability) → [`.github/prompts/end_to_end_validation_report_generation.prompt.md`](.github/prompts/end_to_end_validation_report_generation.prompt.md).
 - **How good is what landed, for one evaluation or a fleet of them** (engine status per level and family on a fixed rubric, configuration quick wins, code-level candidates; a judge over the deterministic digest of `scripts/e2e/evaluation_digest.py`, `oss/` aliased for every table) → [`.github/prompts/end_to_end_evaluation_report_generation.prompt.md`](.github/prompts/end_to_end_evaluation_report_generation.prompt.md); on the code side, the `evaluation-interpreter` agent.
 - **Did PK/FK enforcement actually happen on a relational job** (registry-derived contract, launch milestones, read-only `bq` PK-duplicate / orphan / fan-out queries cross-checked against `validation_runs`) → [`.github/prompts/e2e_fk_pk_validator.prompt.md`](.github/prompts/e2e_fk_pk_validator.prompt.md).
+- **What a term means** → [`docs/GLOSSARY.md`](docs/GLOSSARY.md).
 - **What was decided and why** → [`docs/adr/`](docs/adr/) (durable ADRs).
 - **What changed in a release, and where to write it** (the `[Unreleased]` block the release Action promotes into the tag's GitHub Release) → [`CHANGELOG.md`](CHANGELOG.md).
 - **What's the current scope and what's deferred** → [`docs/ROADMAP.md`](docs/ROADMAP.md).

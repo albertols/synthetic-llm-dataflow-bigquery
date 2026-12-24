@@ -1,0 +1,40 @@
+# Claim: one parent drives each child, and any other edge gets a role instead
+# of stopping the launch. Arrows go from a child up to its parent.
+# Code: sdfb_core/contracts/relationships.py::RelationshipRegistry.edge_roles;
+#       tests/unit/contracts/test_relationship_shapes.py
+...@_style
+vars: {d2-config: {layout-engine: elk}}
+grid-columns: 3
+grid-gap: 24
+
+star: "Star" {
+  class: group
+  direction: up
+  fact: "fact\nA, B, LINE" {class: data}
+  a: "dim_a\nA" {class: data}
+  b: "dim_b\nB" {class: data}
+  fact -> a: "driving" {class: flow}
+  fact -> b: "independent" {class: flow}
+}
+diamond: "Diamond" {
+  class: group
+  direction: up
+  d1: "bottom\nT, L, R" {class: data}
+  d2: "left\nT, L" {class: data}
+  d3: "right\nT, R" {class: data}
+  d4: "top\nT" {class: data}
+  d1 -> d2: "driving" {class: flow}
+  d1 -> d3: "conditional" {class: flow}
+  d2 -> d4: "driving" {class: flow}
+  d3 -> d4: "driving" {class: flow}
+}
+ancestor: "Parent and grandparent" {
+  class: group
+  direction: up
+  c: "child\nG, P, C" {class: data}
+  p: "parent\nG, P" {class: data}
+  g: "grandparent\nG" {class: data}
+  c -> p: "driving" {class: flow}
+  p -> g: "driving" {class: flow}
+  c -> g: "implied" {class: flow}
+}

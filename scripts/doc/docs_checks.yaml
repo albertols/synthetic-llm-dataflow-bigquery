@@ -20,6 +20,9 @@ plain_english:
   - .claude/skills/visual-first-documentation/SKILL.md
   - .claude/skills/visual-first-documentation/references/charts.md
   - .claude/skills/visual-first-documentation/references/diagrams.md
+  - README.md
+  - docs/DESIGN.md
+  - docs/GLOSSARY.md
   - docs/adr/0057-diagrams-and-plain-english.md
 
 # Mermaid blocks still to be redrawn, per file. `--fix` lowers a count after
@@ -29,10 +32,8 @@ mermaid_allowed:
   .claude/skills/nemo-engine.md: 1
   .github/prompts/end_to_end_evaluation_report_generation.prompt.md: 1
   MAC_SETUP_FROM_SCRATCH.md: 2
-  README.md: 1
   docs/DDL_CONTRACT_GUIDE.md: 2
   docs/DEPLOYMENT_PREREQUISITES.md: 1
-  docs/DESIGN.md: 20
   docs/LOCAL_STACK.md: 6
   docs/MODEL_LAYOUT.md: 1
   docs/RUN_PLAYBOOK.md: 10

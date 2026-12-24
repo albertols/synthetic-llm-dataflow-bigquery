@@ -21,6 +21,9 @@ Measured numbers behind these releases live in [`docs/releases/`](docs/releases/
 ### 📗 Docs
 - **Diagrams are draw.io or D2 files with official icons** ([ADR 0057](docs/adr/0057-diagrams-and-plain-english.md)), rendered to SVG by [`scripts/doc/render_diagrams.py`](scripts/doc/render_diagrams.py). Three CI gates are new: stale diagrams and unlisted icons, broken links and new mermaid blocks, and Vale on the rewritten documents.
 - The README's architecture figure shows children generated from their parent's keys, as they are since ADR 0036.
+- **README and `DESIGN.md` are rewritten**: short plain English, ten diagrams and no mermaid. The glossary moves to [`docs/GLOSSARY.md`](docs/GLOSSARY.md).
+- Statements that the code contradicts are corrected. The generation job has no gate for copied source rows: post-run probes and the evaluation measure them. `fk.orphan` rows go to the DLQ, but the blocker gate does not count them. `b1_rag` samples numbers through the whole sorted sample, and only `b2_library` through 11 deciles.
+- The [`visual-first-documentation`](.claude/skills/visual-first-documentation/SKILL.md) skill now covers draw.io, D2, icons, word limits and how to shorten a document.
 
 ## [v0.14.0] — 2026-12-22
 
