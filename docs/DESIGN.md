@@ -424,7 +424,7 @@ summarizes the decision and the full record.
 | 0036 | [§4 Relational generation](#4-relational-generation) | [Parent-driven fan-out generation](adr/0036-parent-driven-fanout-generation.md) |
 | 0037 | [§4 Relational generation](#4-relational-generation) | [Multi-parent children](adr/0037-multi-parent-children.md) |
 | 0038 | [§4 Relational generation](#4-relational-generation) | [Measured conflicts adjust the model](adr/0038-measured-conflicts-adjust-the-model.md) |
-| 0039 | [§4 Relational generation](#4-relational-generation) | [Row projection before the graph (proposed)](adr/0039-row-projection-before-the-graph.md) |
+| 0039 | [§4 Relational generation](#4-relational-generation) | [Row projection before the graph](adr/0039-row-projection-before-the-graph.md) |
 | 0040 | [§9 ADR reference map](#9-adr-reference-map) | [Publishing this design to the Dataflow Solution Guides](adr/0040-dsg-donation-golden-source-sync.md) |
 | 0041 | [§11 Evaluation (sdfb-evaluation)](#11-evaluation-sdfb-evaluation) | [Evaluation is a standalone package and a separate job](adr/0041-evaluation-standalone-package.md) |
 | 0042 | [§12 Platform GUI](#12-platform-gui) | [A self-hosted GUI; managed dashboards stay out](adr/0042-self-hosted-platform-gui.md) |

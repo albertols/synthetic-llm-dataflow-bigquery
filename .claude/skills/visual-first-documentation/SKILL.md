@@ -1,6 +1,6 @@
 ---
 name: visual-first-documentation
-description: Use when writing, updating or shortening any document of this repository (README, DESIGN.md, ADR, design doc, how-to, article, report, PR description with a figure), when drawing or redrawing an architecture, module, flow or sequence diagram, when replacing a mermaid block, and when adding a config flag that needs an explanation.
+description: Use when writing, updating or shortening any document of this repository (README, DESIGN.md, ADR, design doc, how-to, report, PR description with a figure), when drawing or redrawing an architecture, module, flow or sequence diagram, when replacing a mermaid block, and when adding a config flag that needs an explanation.
 ---
 
 # Visual-first documentation
@@ -78,7 +78,7 @@ The rules follow [ASD-STE100](https://www.asd-ste100.org/), adapted to software.
 | :-- | :-- | --: |
 | README | what it is, proof, first command, where to go next | 1,200 |
 | `docs/DESIGN.md` section | the claim, one figure, what follows from it, the code | 400 |
-| ADR | context, decision, consequences, alternatives | 500 |
+| ADR | context, decision, what was explored, consequences, alternatives | no limit |
 | Design doc | evidence and geometry behind one ADR | 1,500 |
 | How-to, or a page for one flag | one task from start to a checked result | 800 |
 | Reference, or a guide made of examples | every value of one thing | no limit |
@@ -95,11 +95,20 @@ the log line or column that shows which value ran, and the code that reads it.
 1. List its decisions, numbers, limits and warnings before you cut.
 2. Check each against the code. Leave out what is out of date, and report it to the user.
 3. Rewrite. Keep each item of the list, or link the page that now holds it.
-4. For an ADR, the decision must not change. When a later ADR replaced part of it,
+   Compact means fewer words for the same content, not less content.
+4. **An ADR keeps its explorations:** the options with their arguments, the
+   measurement or failure behind a decision, dead ends, dated revisions and open items. Cut
+   repetition, code narration, test lists and task history.
+   [ADR 0036](../../../docs/adr/0036-parent-driven-fanout-generation.md) is the model.
+   A long ADR usually keeps half of its words. At a quarter, something is missing.
+5. For an ADR, the decision must not change. When a later ADR replaced part of it,
    write "Amended by" with a link in the status, and keep the original decision. Link the full text at the last tag
    that held it: `https://github.com/albertols/synthetic-llm-dataflow-bigquery/blob/<tag>/docs/adr/<file>`.
-5. Find who links to or quotes the old text: headings are anchors, code cites
+6. Find who links to or quotes the old text: headings are anchors, code cites
    `DESIGN.md` sections, and GUI tests compare quotes word for word.
+
+**Do not rewrite `docs/articles/`.** The owner keeps the articles in their own voice, with PNG
+figures for Medium. Repair a dead link there, and nothing else.
 
 ## Cite
 

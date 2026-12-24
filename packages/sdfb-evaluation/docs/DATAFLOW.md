@@ -104,7 +104,7 @@ A Flex Template launch has [12 minutes](https://docs.cloud.google.com/dataflow/d
 | `evaluation <id>: panel staging: <n> objects, <size>, <s>s (<w>s in the writes)` | the panel objects, written while the graph was built (part of `graph`) |
 | `evaluation <id>: pipeline run: Starting GCS upload to …` | Beam's own upload lines, relayed |
 
-[`RUN_PLAYBOOK.md` §5a](../../../docs/RUN_PLAYBOOK.md#5a-evaluate-a-run) says what a full-size launch must show. [ADR 0041, note of 2026-10-11](../../../docs/adr/0041-evaluation-standalone-package.md#the-launch-that-did-not-fit-2026-10-11) has the measured launch that did not fit.
+[ADR 0041, note of 2026-10-11](../../../docs/adr/0041-evaluation-standalone-package.md#the-launch-that-did-not-fit-2026-10-11) has the measured launch that did not fit.
 
 ## Three budgets
 

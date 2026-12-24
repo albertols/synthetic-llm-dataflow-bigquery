@@ -203,7 +203,7 @@ export const ADRS: readonly AdrRef[] = [
   {
     number: "0039",
     section: 4,
-    title: "Row projection before the graph (proposed)",
+    title: "Row projection before the graph",
     file: "0039-row-projection-before-the-graph.md",
   },
   {
