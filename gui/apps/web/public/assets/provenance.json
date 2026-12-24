@@ -20,6 +20,15 @@
       "attribution": "draw.io or D2 diagram that may embed the Apache Beam firefly mascot (© The Apache Software Foundation), the vLLM logo and Google Cloud product icons; see docs/assets/icons/icons.yaml and gui/ATTRIBUTION.md."
     },
     {
+      "file": "package-map.svg",
+      "source": "docs/assets/diagrams/package-map.svg",
+      "sha256": "75e4d0ac7f6c1cfd748ce0caba2d95dc5087be71cf035faeb9ca0104fc4ab9a4",
+      "bytes": 15211,
+      "generator": "docs/assets/diagrams/package-map.d2",
+      "documentedIn": null,
+      "attribution": "draw.io or D2 diagram that may embed the Apache Beam firefly mascot (© The Apache Software Foundation), the vLLM logo and Google Cloud product icons; see docs/assets/icons/icons.yaml and gui/ATTRIBUTION.md."
+    },
+    {
       "file": "fanout-generation.png",
       "source": "docs/designs/assets/fanout-generation.png",
       "sha256": "24e1640b2543ed303edf9dd2605fed7596e4b3e7b8ec4f5c792b26054ac4d160",

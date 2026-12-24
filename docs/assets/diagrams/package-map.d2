@@ -1,0 +1,25 @@
+# Claim: only sdfb-beam and the tests import sdfb-core; the evaluator, the
+# NeMo runtime and the GUI meet the generator through files and tables.
+# Code: packages/*/pyproject.toml; scripts/gui/export_knobs.py;
+#       sdfb_beam/nemo/; packages/sdfb-evaluation/tests (import rule)
+...@_style
+direction: down
+
+tests: "sdfb-tests\nunit, DirectRunner" {class: code}
+beam: "sdfb-beam\npipeline, DoFns, vLLM client" {class: beam}
+core: "sdfb-core\nengines, contracts, statistics" {class: code}
+nemo: "sdfb-nemo\nfine-tuning, own process" {class: nvidia}
+eval: "sdfb-evaluation\nown Dataflow job" {class: beam}
+gui: "gui\nbrowser app and backend" {class: code}
+bq: "BigQuery\nlanding, quality, evaluation" {
+  class: [gcp; with-icon]
+  width: 300
+  icon: ../icons/BigQuery-512-color.svg
+}
+tests -> beam: "imports" {class: flow}
+tests -> core: "imports" {class: flow}
+beam -> core: "imports" {class: flow}
+beam -> nemo: "job file, manifest" {class: flow; style.stroke-dash: 4}
+beam -> bq: "writes" {class: flow; style.stroke-dash: 4}
+eval -> bq: "reads, writes scores" {class: flow; style.stroke-dash: 4}
+gui -> bq: "reads" {class: flow; style.stroke-dash: 4}

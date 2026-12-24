@@ -24,6 +24,7 @@ export const ASSETS = [
   // DESIGN.md §1–§8 (INTRO "How it works" cards).
   "docs/assets/diagrams/architecture-overview.svg",
   "docs/assets/diagrams/gui-read-path.svg",
+  "docs/assets/diagrams/package-map.svg",
   "docs/designs/assets/fanout-generation.png",
   "docs/designs/assets/multi-parent-candidate-cap.png",
   "docs/designs/assets/fk-orphan-rate.png",

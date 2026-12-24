@@ -58,7 +58,6 @@ The props are the TypeScript types in each file. This table has what the types d
 | `@/components/ChartFrame`                      | ECharts                                                        | Memoise `option`, `data` and `onEvents`: a new `option` draws the chart again from zero                  |
 | `@/components/DeckFrame`                       | deck.gl                                                        | One canvas. Without WebGL2 it calls `onWebglUnavailable` once and shows `fallback`                       |
 | `@/components/DataTableFallback`               | the table behind "View data"                                   | Each visual has one                                                                                      |
-| `@/components/Mermaid`                         | mermaid diagrams                                               | Lazy. `securityLevel` is `strict`                                                                        |
 | `@/components/StatusPill`                      | a metric, run or scope status                                  | An unknown status shows as neutral text                                                                  |
 | `@/components/RunStatusPill`                   | the status of an evaluation                                    | Use it, not `StatusPill`: it knows [stale runs](UX.md#status-levels-data-source)                         |
 | `@/components/AdjustmentPill`                  | the verdict on an [adjusted key](UX.md#adjusted-keys-adr-0038) | Used by EVALUATION and CONFIG                                                                            |
@@ -105,7 +104,7 @@ A budget covers a chunk, its CSS and each chunk it imports statically, from Vite
 | Lazy deck.gl core and layers       | 200 kB | 169.35 kB |
 
 - **The shell is the fullest budget.** A new import in `main.tsx`, `router.tsx`, a route module or a shared component goes there.
-- **The same file is a gate.** It fails when the shell holds mermaid, KaTeX, ECharts, deck.gl or umap-js. mermaid and umap-js have no budget of their own.
+- **The same file is a gate.** It fails when the shell holds KaTeX, ECharts, deck.gl or umap-js. umap-js has no budget of its own.
 - **Fonts are files, never `data:` URIs.** The browser then loads only the character ranges on the page.
 
 ## Dependencies (pinned exactly; `.npmrc` `save-exact=true`)
@@ -118,7 +117,7 @@ The versions are in the `package.json` files. This table has the role of each on
 | `zod`, `yaml`                                                                   | contracts and the metric catalogue                                                                   |
 | `tailwindcss`, `radix-ui`, `class-variance-authority`, `clsx`, `tailwind-merge` | styles and accessible primitives                                                                     |
 | `lucide-react`                                                                  | icons, without brand marks                                                                           |
-| `katex`, `mermaid`, `motion`                                                    | formulas, diagrams, animation                                                                        |
+| `katex`, `motion`                                                               | formulas, animation                                                                                  |
 | `echarts`, `@deck.gl/*`, `umap-js`                                              | charts, point clouds, the UMAP projection. `@deck.gl/widgets` is a required peer of `@deck.gl/react` |
 | `@fontsource-variable/*`                                                        | the two fonts, from our own server                                                                   |
 | `fastify`, `@fastify/static`, `lru-cache`                                       | the BFF, the built app, the cache in memory                                                          |
@@ -128,8 +127,6 @@ The versions are in the `package.json` files. This table has the role of each on
 | `typescript`                                                                    | pinned below 7: `typescript-eslint` 8.70 supports `<6.1`                                             |
 | `eslint` and its plugins, `prettier`                                            | pinned below 10: `eslint-plugin-jsx-a11y` 6.10.2 supports `<=9`                                      |
 | `size-limit`, `tsx`, `concurrently`                                             | budgets, TypeScript at run time, `npm run dev`                                                       |
-
-`overrides` sets `lodash-es` to 4.18.1. mermaid pulls 4.17.23, which has two high-severity advisories.
 
 ## Ownership map
 
@@ -376,12 +373,12 @@ One floor alone is no floor, and a NULL bound is no bound. The view adds two rul
 
 A policy would need these values, from what the build does today. Start with `Content-Security-Policy-Report-Only`.
 
-| Directive                                              | Value                    | Why                                                                    |
-| :----------------------------------------------------- | :----------------------- | :--------------------------------------------------------------------- |
-| `default-src`, `connect-src`, `worker-src`, `font-src` | `'self'`                 | the BFF serves everything; there is no CDN                             |
-| `script-src`                                           | `'self'`                 | `theme-init.js` is a file, and `#brand-packs` is data                  |
-| `style-src`                                            | `'self' 'unsafe-inline'` | KaTeX and mermaid write inline styles; a brand pack adds one `<style>` |
-| `img-src`                                              | `'self' data:`           | the logos of a brand pack and exported charts are `data:` URIs         |
-| `frame-ancestors`                                      | `'none'`                 | the same as `x-frame-options: DENY`                                    |
+| Directive                                              | Value                    | Why                                                            |
+| :----------------------------------------------------- | :----------------------- | :------------------------------------------------------------- |
+| `default-src`, `connect-src`, `worker-src`, `font-src` | `'self'`                 | the BFF serves everything; there is no CDN                     |
+| `script-src`                                           | `'self'`                 | `theme-init.js` is a file, and `#brand-packs` is data          |
+| `style-src`                                            | `'self' 'unsafe-inline'` | KaTeX writes inline styles; a brand pack adds one `<style>`    |
+| `img-src`                                              | `'self' data:`           | the logos of a brand pack and exported charts are `data:` URIs |
+| `frame-ancestors`                                      | `'none'`                 | the same as `x-frame-options: DENY`                            |
 
-mermaid (`securityLevel: "strict"`) and KaTeX (`trust: false`) do not need `'unsafe-eval'`. To remove `'unsafe-inline'`, both would need nonces in their HTML.
+KaTeX (`trust: false`) does not need `'unsafe-eval'`. To remove `'unsafe-inline'`, it would need nonces in its HTML.

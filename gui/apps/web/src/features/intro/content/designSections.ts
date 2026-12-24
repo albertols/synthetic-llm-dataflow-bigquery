@@ -31,11 +31,7 @@ export type ImageVisual = {
   caption?: string;
 };
 
-export type SectionVisual =
-  | ImageVisual
-  | { kind: "mermaid"; chart: string; ariaLabel: string; caption?: string }
-  | { kind: "adr-map" }
-  | { kind: "figure-mosaic" };
+export type SectionVisual = ImageVisual | { kind: "adr-map" } | { kind: "figure-mosaic" };
 
 export type DesignSection = {
   number: number;
