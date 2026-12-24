@@ -3105,7 +3105,7 @@ export const knobs: KnobsFile = {
           "excerpt": "# bge uses mean pooling over the last hidden state."
         },
         {
-          "source": "docs/articles/04-b1-rag-deep-dive.md:186",
+          "source": "docs/articles/04-b1-rag-deep-dive.md:380",
           "role": "docs",
           "excerpt": "bge was trained for `[CLS]` pooling"
         }
@@ -4212,7 +4212,7 @@ export const knobs: KnobsFile = {
     }
   ],
   "exported_from": {
-    "commit": "4c8a3814c226f93224614ed7b14867cacb810e4e",
+    "commit": "c316e4a83dc04a2bc609a545a54ebc5e25e63afe",
     "dirty": []
   }
 };
