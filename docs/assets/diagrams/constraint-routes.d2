@@ -9,13 +9,25 @@ text: "Free text,\nor route: llm?" {class: data; shape: diamond}
 pattern: "Pattern that can\nbe sampled?" {class: data; shape: diamond}
 code: "Fixed-length code,\nno route: llm?" {class: data; shape: diamond}
 
-typed: "Typed sampler\nconstraint not used" {class: code}
-sampler: "Pattern sampler\nevery value matches, no model" {class: code}
-template: "Shape template\nconstraint not used" {class: code}
+typed: "Typed sampler\nconstraint not used" {
+  class: [code; small-icon]
+  width: 250
+  icon: ../icons/chart.svg
+}
+sampler: "Pattern sampler\nevery value matches, no model" {
+  class: [code; small-icon]
+  width: 330
+  icon: ../icons/pattern.svg
+}
+template: "Shape template\nconstraint not used" {
+  class: [code; small-icon]
+  width: 250
+  icon: ../icons/fingerprint.svg
+}
 pool: "LLM pool\nconstraint in the prompt" {
-  class: [vllm; with-icon]
+  class: [vllm; small-icon]
+  width: 280
   icon: ../icons/vLLM-Logo.png
-  width: 270
 }
 
 text -> typed: "no" {class: flow}
@@ -24,3 +36,9 @@ pattern -> sampler: "yes" {class: flow}
 pattern -> code: "no" {class: flow}
 code -> template: "yes" {class: flow}
 code -> pool: "no" {class: flow}
+legend: "" {
+  class: legend
+  near: bottom-center
+  a: "No model" {class: [code; key]}
+  b: "Calls the model" {class: [vllm; key]}
+}

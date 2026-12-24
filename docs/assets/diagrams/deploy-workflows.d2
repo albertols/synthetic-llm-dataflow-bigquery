@@ -6,20 +6,52 @@
 ...@_style
 direction: down
 
-w1: "Workflow 1\nbuild the image" {class: code}
-w2: "Workflow 2\nbuild the template" {class: code}
-w3: "Workflow 3\nfill the overlay, import the DAG" {class: code}
-image: "Worker image\nlauncher and workers" {class: gcp}
-nemo: "NeMo worker image\nonly for b5" {class: nvidia}
-template: "Flex Template\nCloud Storage" {
-  class: [gcp; with-icon]
+w1: "GitHub Actions, workflow 1\nbuild the image" {
+  class: [code; small-icon]
+  width: 330
+  icon: ../icons/github-actions.png
+}
+w2: "GitHub Actions, workflow 2\nbuild the template" {
+  class: [code; small-icon]
+  width: 330
+  icon: ../icons/github-actions.png
+}
+w3: "GitHub Actions, workflow 3\nfill the overlay, import the DAG" {
+  class: [code; small-icon]
+  width: 350
+  icon: ../icons/github-actions.png
+}
+image: "Worker image\nlauncher and workers" {
+  class: [gcp; small-icon]
+  width: 260
+  icon: ../icons/package.svg
+}
+nemo: "NeMo worker image\nonly for b5" {
+  class: [nvidia; small-icon]
   width: 240
+  icon: ../icons/package.svg
+}
+template: "Flex Template\nCloud Storage" {
+  class: [gcp; small-icon]
+  width: 230
   icon: ../icons/Cloud_Storage-512-color.svg
 }
-dags: "Composer DAGs folder\nDAG, helpers, 2 YAML files" {class: gcp}
+dags: "Composer DAGs folder\nDAG, helpers, 2 YAML files" {
+  class: [gcp; small-icon]
+  width: 310
+  icon: ../icons/airflow-pinwheel.png
+}
 w1 -> image: {class: flow}
 image -> nemo: "base image" {class: flow}
 image -> w2: {class: flow}
 w2 -> template: {class: flow}
 template -> w3: "must exist first" {class: wait}
 w3 -> dags: {class: flow}
+legend: "" {
+  class: legend
+  near: bottom-center
+  a: "GitHub Actions" {class: [code; key]}
+  b: "Google Cloud" {class: [gcp; key]}
+  c: "NVIDIA NeMo" {class: [nvidia; key]}
+  line0: "dashed: must exist first" {class: [data; key]; style.stroke: "#eb6834"; style.stroke-dash: 5; style.font-color: "#9c3d18"}
+}

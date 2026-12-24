@@ -9,21 +9,56 @@ horizontal-gap: 110
 vertical-gap: 36
 
 vllm: "vLLM decoder\nJSON schema, and a pattern if set" {
-  class: vllm
-  icon: ../icons/vLLM-Logo.png
-  icon.near: center-left
-  label.near: center-center
+  class: [vllm; small-icon]
   width: 400
+  icon: ../icons/vLLM-Logo.png
 }
-vllm_out: "Not possible to write" {class: data}
-cut: "Width of a fixed-width column" {class: code}
-cut_out: "Cut to the width" {class: data}
-format: "Format of the source\nlength, characters or mask" {class: code}
-format_out: "Dropped and counted" {class: data}
-novel: "New value\nnot in the sample, the source\nor the examples" {class: code}
-novel_out: "Dropped and counted" {class: data}
-pool: "Pool\nat most 512 values" {class: data}
-pool_out: "Filled from the column's shapes;\nwith no usable value, the run fails" {class: data}
+vllm_out: "Not possible to write" {
+  class: [data; small-icon]
+  width: 310
+  icon: ../icons/check.svg
+}
+cut: "Width of a fixed-width column" {
+  class: [code; small-icon]
+  width: 400
+  icon: ../icons/cut.svg
+}
+cut_out: "Cut to the width" {
+  class: [data; small-icon]
+  width: 310
+  icon: ../icons/cut.svg
+}
+format: "Format of the source\nlength, characters or mask" {
+  class: [code; small-icon]
+  width: 400
+  icon: ../icons/pattern.svg
+}
+format_out: "Dropped and counted" {
+  class: [data; small-icon]
+  width: 310
+  icon: ../icons/drop.svg
+}
+novel: "New value\nnot in the sample, the source\nor the examples" {
+  class: [code; small-icon]
+  width: 400
+  icon: ../icons/fingerprint.svg
+  height: 84
+}
+novel_out: "Dropped and counted" {
+  class: [data; small-icon]
+  width: 310
+  icon: ../icons/drop.svg
+}
+pool: "Pool\nat most 512 values" {
+  class: [data; small-icon]
+  width: 400
+  icon: ../icons/layers.svg
+}
+pool_out: "Filled from the column's shapes;\nwith no usable value, the run fails" {
+  class: [data; small-icon]
+  width: 360
+  icon: ../icons/alert.svg
+}
 
 vllm -> cut: "lists of values" {class: flow}
 cut -> format: {class: flow}
@@ -34,3 +69,10 @@ cut -> cut_out: "too long" {class: flow}
 format -> format_out: "no match" {class: flow}
 novel -> novel_out: "a copy" {class: flow}
 pool -> pool_out: "too short" {class: flow}
+legend: "" {
+  class: legend
+  near: bottom-center
+  a: "vLLM" {class: [vllm; key]}
+  b: "Check in our Python" {class: [code; key]}
+  c: "Outcome" {class: [data; key]}
+}

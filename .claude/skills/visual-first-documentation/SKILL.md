@@ -51,6 +51,9 @@ skeleton, the classes, the icons, how to render and what goes wrong.
 - **At most 9 boxes, 3 lines per box, 5 words per arrow.** More means two figures.
 - **Icons come from `docs/assets/icons/`** and always have a name beside them.
   Not allowed: the NVIDIA logo, the Beam logo, an icon that is not in `icons.yaml`.
+- **Every box that names a technology or a kind of data has its icon.** GitHub
+  Actions and Airflow have theirs; a neutral shape serves the rest.
+- **Add a legend row** when a colour or a dashed line carries the meaning.
 - **Alt text says what the figure says**, not what it is ("Architecture diagram").
 
 For a chart, load the `dataviz` skill first. Then follow

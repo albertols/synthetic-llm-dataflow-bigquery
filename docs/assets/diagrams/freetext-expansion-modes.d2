@@ -9,9 +9,21 @@ grid-gap: 24
 off: "off" {
   class: [code; group]
   direction: right
-  col: "Every free-text\ncolumn" {class: data}
-  pool: "Pool of model values\nat most 512" {class: vllm}
-  out: "Values repeat\ndistinct ≤ pool size" {class: data}
+  col: "Every free-text\ncolumn" {
+    class: [data; small-icon]
+    width: 220
+    icon: ../icons/text.svg
+  }
+  pool: "Pool of model values\nat most 512" {
+    class: [vllm; small-icon]
+    width: 260
+    icon: ../icons/vLLM-Logo.png
+  }
+  out: "Values repeat\ndistinct ≤ pool size" {
+    class: [data; small-icon]
+    width: 250
+    icon: ../icons/copy.svg
+  }
   col -> pool: {class: flow}
   pool -> out: "draw" {class: flow}
 }
@@ -19,10 +31,26 @@ identifiers: "identifiers (default)" {
   class: [code; group]
   direction: right
   col: "Code-like?" {class: data; shape: diamond}
-  mask: "Observed shape\nnew characters" {class: code}
-  pool: "Pool of model values\nat most 512" {class: vllm}
-  many: "Distinct grows\nwith the rows" {class: data}
-  few: "Values repeat\ndistinct ≤ pool size" {class: data}
+  mask: "Observed shape\nnew characters" {
+    class: [code; small-icon]
+    width: 220
+    icon: ../icons/pattern.svg
+  }
+  pool: "Pool of model values\nat most 512" {
+    class: [vllm; small-icon]
+    width: 260
+    icon: ../icons/vLLM-Logo.png
+  }
+  many: "Distinct grows\nwith the rows" {
+    class: [data; small-icon]
+    width: 220
+    icon: ../icons/chart.svg
+  }
+  few: "Values repeat\ndistinct ≤ pool size" {
+    class: [data; small-icon]
+    width: 250
+    icon: ../icons/copy.svg
+  }
   col -> mask: "yes" {class: flow}
   col -> pool: "no" {class: flow}
   mask -> many: "fill" {class: flow}
@@ -31,9 +59,27 @@ identifiers: "identifiers (default)" {
 all: "all" {
   class: [code; group]
   direction: right
-  col: "Every free-text\ncolumn" {class: data}
-  mask: "Observed shape\nnew characters" {class: code}
-  out: "No model call. A shape seen\nonce repeats its source text" {class: data}
+  col: "Every free-text\ncolumn" {
+    class: [data; small-icon]
+    width: 220
+    icon: ../icons/text.svg
+  }
+  mask: "Observed shape\nnew characters" {
+    class: [code; small-icon]
+    width: 220
+    icon: ../icons/pattern.svg
+  }
+  out: "No model call. A shape seen\nonce repeats its source text" {
+    class: [data; small-icon]
+    width: 310
+    icon: ../icons/alert.svg
+  }
   col -> mask: {class: flow}
   mask -> out: "fill" {class: flow}
+}
+legend: "" {
+  class: legend
+  near: bottom-center
+  a: "Calls the model" {class: [vllm; key]}
+  b: "No model" {class: [code; key]}
 }

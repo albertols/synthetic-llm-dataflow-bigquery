@@ -61,4 +61,22 @@ classes: {
     icon.near: center-left
     label.near: center-center
   }
+  # The same, smaller: for a step in a row or a panel. Set its width.
+  small-icon: {
+    height: 64
+    icon.near: center-left
+    label.near: center-center
+  }
+  # One row of keys under the figure: `legend: "" {class: legend; near: bottom-center}`.
+  legend: {
+    grid-rows: 1
+    grid-gap: 14
+    style: {fill: transparent; stroke: transparent}
+  }
+  # One key: add the class of the boxes it explains, or the colour and the
+  # dash of the arrows.
+  key: {
+    height: 34
+    style: {font-size: 14; bold: false}
+  }
 }

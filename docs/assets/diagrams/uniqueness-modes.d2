@@ -9,12 +9,36 @@ grid-gap: 24
 exact: "exact (default): one full-row shuffle" {
   class: [beam; group]
   direction: right
-  rows: "Rows" {class: data}
-  bar: "Group rows\nby digest" {class: beam}
-  keys: "Group digests\nby key" {class: beam}
-  res: "Keep one\nper key" {class: beam}
-  land: "Landing\ntable" {class: gcp}
-  dlq: "DLQ\nduplicates" {class: gcp}
+  rows: "Rows" {
+    class: [data; small-icon]
+    width: 120
+    icon: ../icons/table.svg
+  }
+  bar: "Group rows\nby digest" {
+    class: [beam; small-icon]
+    width: 190
+    icon: ../icons/shuffle.svg
+  }
+  keys: "Group digests\nby key" {
+    class: [beam; small-icon]
+    width: 200
+    icon: ../icons/hash.svg
+  }
+  res: "Keep one\nper key" {
+    class: [beam; small-icon]
+    width: 160
+    icon: ../icons/check.svg
+  }
+  land: "Landing\ntable" {
+    class: [gcp; small-icon]
+    width: 150
+    icon: ../icons/BigQuery-512-color.svg
+  }
+  dlq: "DLQ\nduplicates" {
+    class: [gcp; small-icon]
+    width: 160
+    icon: ../icons/BigQuery-512-color.svg
+  }
   rows -> bar: {class: flow}
   rows -> keys: {class: flow}
   bar -> res: {class: flow}
@@ -25,21 +49,64 @@ exact: "exact (default): one full-row shuffle" {
 chained: "exact_chained: three full-row shuffles" {
   class: [beam; group]
   direction: right
-  rows: "Rows" {class: data}
-  a: "Group rows\nby digest" {class: beam}
-  b: "Group rows\nby key" {class: beam}
-  c: "Group rows\nby identity" {class: beam}
-  land: "Landing\ntable" {class: gcp}
+  rows: "Rows" {
+    class: [data; small-icon]
+    width: 120
+    icon: ../icons/table.svg
+  }
+  a: "Group rows\nby digest" {
+    class: [beam; small-icon]
+    width: 180
+    icon: ../icons/shuffle.svg
+  }
+  b: "Group rows\nby key" {
+    class: [beam; small-icon]
+    width: 180
+    icon: ../icons/shuffle.svg
+  }
+  c: "Group rows\nby identity" {
+    class: [beam; small-icon]
+    width: 180
+    icon: ../icons/shuffle.svg
+  }
+  land: "Landing\ntable" {
+    class: [gcp; small-icon]
+    width: 150
+    icon: ../icons/BigQuery-512-color.svg
+  }
   rows -> a -> b -> c -> land: {class: flow}
 }
 streaming: "streaming: no full-row shuffle, duplicates land" {
   class: [beam; group]
   direction: right
-  rows: "Rows" {class: data}
-  land: "Landing\ntable" {class: gcp}
-  count: "Count digests" {class: beam}
-  gate: "Blocker gate" {class: beam}
+  rows: "Rows" {
+    class: [data; small-icon]
+    width: 120
+    icon: ../icons/table.svg
+  }
+  land: "Landing\ntable" {
+    class: [gcp; small-icon]
+    width: 150
+    icon: ../icons/BigQuery-512-color.svg
+  }
+  count: "Count digests" {
+    class: [beam; small-icon]
+    width: 190
+    icon: ../icons/hash.svg
+  }
+  gate: "Blocker gate" {
+    class: [beam; small-icon]
+    width: 180
+    icon: ../icons/check.svg
+  }
   rows -> land: {class: flow}
   rows -> count: {class: flow}
   count -> gate: "duplicates" {class: flow}
+}
+legend: "" {
+  class: legend
+  near: bottom-center
+  a: "Beam step" {class: [beam; key]}
+  b: "BigQuery table" {class: [gcp; key]}
+  line0: "dashed: side input" {class: [data; key]; style.stroke: "#eb6834"; style.stroke-dash: 5; style.font-color: "#9c3d18"}
 }

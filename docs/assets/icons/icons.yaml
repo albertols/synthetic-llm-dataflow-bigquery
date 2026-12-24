@@ -18,7 +18,8 @@
 # Third-party marks name the technology they belong to and nothing else. They
 # are not altered. Two are left out on purpose: the NVIDIA logo, which needs
 # written authorization, and the Apache Beam logo, which the ASF allows
-# without approval only as a link to the project.
+# without approval only as a link to the project. The Airflow pinwheel is in
+# because its product logo names a service that the DAG runs on.
 
 terms:
   google: >-
@@ -31,6 +32,16 @@ terms:
   vllm: >-
     The vLLM project's media kit. Used unmodified, only to identify vLLM. The
     PNG, because D2 cannot read the filters of the SVG.
+  airflow: >-
+    (c) The Apache Software Foundation, ASF trademark. Its trademark FAQ allows
+    a product logo for software that integrates with the product, unmodified
+    (https://www.apache.org/foundation/marks/faq/). Only to identify Apache
+    Airflow.
+  github: >-
+    (c) GitHub, Inc. Its brand page allows a permitted logo to show that a
+    project integrates with GitHub (https://brand.github.com/foundations/logo).
+    That page does not name the Actions icon. Used unmodified, only to identify
+    GitHub Actions.
   lucide: >-
     ISC licence, (c) Lucide Icons and Contributors (https://lucide.dev/license).
     Neutral shapes, not marks: recolouring is allowed.
@@ -112,5 +123,131 @@ icons:
     shows: 'a command line'
     sha256: 6d18acd0195deaa96d3ea770b07778429591163e65915810a2670776a2d0e0e8
     source: 'Lucide 1.48.0, terminal.svg, recoloured'
+    retrieved: 2026-12-24
+    terms: lucide
+  airflow-pinwheel.png:
+    shows: 'Apache Airflow (Cloud Composer)'
+    sha256: 2da334cc389b24494079532fd6eeccefd8caefbc8de15d7260ac440ceff1b867
+    source: 'https://github.com/apache/airflow, airflow-core/src/airflow/ui/public/pin_100.png'
+    retrieved: 2026-12-24
+    terms: airflow
+  github-actions.png:
+    shows: 'GitHub Actions'
+    sha256: 6dc300c66feb7f7944d49ac60e5e0629f28a00c61b79cc8e26e409840868c330
+    source: 'https://github.com/actions (the avatar of the organization)'
+    retrieved: 2026-12-24
+    terms: github
+  alert.svg:
+    shows: 'a warning or a risk'
+    sha256: 9f92ce28870a70f5275f7bd1b5401bb7d03e737928b853407a2c1104053627cb
+    source: 'Lucide 1.48.0, triangle-alert.svg, recoloured'
+    retrieved: 2026-12-24
+    terms: lucide
+  browser.svg:
+    shows: 'a browser app'
+    sha256: a34c0ade20b605de1c90a052b2e078764f1408394afc6ada13133783678cc91a
+    source: 'Lucide 1.48.0, monitor.svg, recoloured'
+    retrieved: 2026-12-24
+    terms: lucide
+  chart.svg:
+    shows: 'metrics or a score'
+    sha256: 9b2c772d119954b0009ef967a9d8c963e45c6b843c697f272797678feae58447
+    source: 'Lucide 1.48.0, chart-column.svg, recoloured'
+    retrieved: 2026-12-24
+    terms: lucide
+  clock.svg:
+    shows: 'a wait or a time limit'
+    sha256: 2855aa1c11edcb9fe75bfda08c4c554be73a9746bcf137d78cd0012a2f5cd7f6
+    source: 'Lucide 1.48.0, clock.svg, recoloured'
+    retrieved: 2026-12-24
+    terms: lucide
+  copy.svg:
+    shows: 'a copied value'
+    sha256: 941300d1fcb2e4718405c2a77591a7db39d3c7bf32e25bb454db29159d9a78eb
+    source: 'Lucide 1.48.0, copy.svg, recoloured'
+    retrieved: 2026-12-24
+    terms: lucide
+  cut.svg:
+    shows: 'a cut or a split'
+    sha256: 5ecc8fe6f1dce6742d425b519a2ca9fff9ab5aa695830c4a5dfcc79c86140e47
+    source: 'Lucide 1.48.0, scissors.svg, recoloured'
+    retrieved: 2026-12-24
+    terms: lucide
+  dice.svg:
+    shows: 'a random draw'
+    sha256: d5b4b0133168288ffc5f0185deb314f3a57aadc9722f8be257df7cd840562275
+    source: 'Lucide 1.48.0, dices.svg, recoloured'
+    retrieved: 2026-12-24
+    terms: lucide
+  drop.svg:
+    shows: 'a dropped value'
+    sha256: d2ee7384254f64c84b3dd4bdd519e9b500f0e5f621a89a1b9fbe4c819201f901
+    source: 'Lucide 1.48.0, trash-2.svg, recoloured'
+    retrieved: 2026-12-24
+    terms: lucide
+  fingerprint.svg:
+    shows: 'an identity value'
+    sha256: 726f302bf09261ee332c2a1c1e1f6c0516f182e6928a4f92034c866eaa77f52d
+    source: 'Lucide 1.48.0, fingerprint.svg, recoloured'
+    retrieved: 2026-12-24
+    terms: lucide
+  hash.svg:
+    shows: 'a digest'
+    sha256: ad218b1e7fa8636655c906ebf925670e40bd2e3e54205aaf36b0083256fd54c8
+    source: 'Lucide 1.48.0, hash.svg, recoloured'
+    retrieved: 2026-12-24
+    terms: lucide
+  json.svg:
+    shows: 'JSON'
+    sha256: 3b63ec6dd0c42f78aabc121c3f23bfdd90a10c02e1947669e237a4be148934c3
+    source: 'Lucide 1.48.0, braces.svg, recoloured'
+    retrieved: 2026-12-24
+    terms: lucide
+  layers.svg:
+    shows: 'a pool of values'
+    sha256: a0ed665912db75538c2c9375cabc85acabd87dc76b0ea90067b6e64e3346284a
+    source: 'Lucide 1.48.0, layers.svg, recoloured'
+    retrieved: 2026-12-24
+    terms: lucide
+  memory.svg:
+    shows: 'memory'
+    sha256: 554b3e76bb37507137a66762e2a885a98d42e9264287e2c406fff62efd923245
+    source: 'Lucide 1.48.0, memory-stick.svg, recoloured'
+    retrieved: 2026-12-24
+    terms: lucide
+  package.svg:
+    shows: 'a container image or a package'
+    sha256: dc4678d03d7daeaf3941a492993a6bd6e9e287e423f61e4bac88137eb2244b58
+    source: 'Lucide 1.48.0, package.svg, recoloured'
+    retrieved: 2026-12-24
+    terms: lucide
+  pattern.svg:
+    shows: 'a pattern (regular expression)'
+    sha256: 5c4858d21a1e6ea2892d3ea627de2212c278ea07ee3b65b4421c4133aa80fead
+    source: 'Lucide 1.48.0, regex.svg, recoloured'
+    retrieved: 2026-12-24
+    terms: lucide
+  send.svg:
+    shows: 'a submission'
+    sha256: ae01b311feebc659c0dd07f8a501cc1427ae34231d48e2160deb221468fa0e1b
+    source: 'Lucide 1.48.0, send.svg, recoloured'
+    retrieved: 2026-12-24
+    terms: lucide
+  shuffle.svg:
+    shows: 'a Beam shuffle (group by key)'
+    sha256: 89818c9080eaf4e83410e254ee70c6d9c10b69a086b7540f0019fe5f51d8f38c
+    source: 'Lucide 1.48.0, shuffle.svg, recoloured'
+    retrieved: 2026-12-24
+    terms: lucide
+  test.svg:
+    shows: 'a test suite'
+    sha256: d00d083a830b27f04350e787532efb1cb19812015cf5ebe3749f3fcd6673ae62
+    source: 'Lucide 1.48.0, flask-conical.svg, recoloured'
+    retrieved: 2026-12-24
+    terms: lucide
+  text.svg:
+    shows: 'free text'
+    sha256: b2051b862029cb076fef145cf5c2a7c86f3cf540813d06d5188e767f9de987f1
+    source: 'Lucide 1.48.0, text.svg, recoloured'
     retrieved: 2026-12-24
     terms: lucide

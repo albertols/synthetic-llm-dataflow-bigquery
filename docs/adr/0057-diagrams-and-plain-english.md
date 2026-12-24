@@ -11,9 +11,10 @@ The documents held 261 mermaid diagrams and about 450,000 words. Mermaid cannot 
 
 1. **Two tools.** draw.io draws the main architecture figures. [D2](https://d2lang.com) draws modules, flows and sequences. A source and its SVG share one name in [`docs/assets/diagrams/`](../assets/diagrams/). Documents show the SVG.
 2. **Colour names the technology.** Orange is Apache Beam, blue is Google Cloud, purple is vLLM, green is NVIDIA. Slate is this repository's Python, and white is plain data.
-3. **Icons are official and listed.** [`icons.yaml`](../assets/icons/icons.yaml) records the source, terms and SHA-256 of each one. A green chip stands for an NVIDIA GPU, because the logo needs [written authorization](https://www.nvidia.com/en-us/about-nvidia/legal-info/logo-brand-usage/). The mascot stands for Beam, because the [ASF](https://www.apache.org/foundation/marks/) allows its logo without approval only as a link.
-4. **Short plain English.** The rules follow [ASD-STE100](https://www.asd-ste100.org/): at most 25 words in a sentence and 20 in an instruction, active voice, one name per thing, no hyperbole. Acronyms and common GenAI, Big Data and full-stack terms stay.
-5. **An ADR may be shortened** when its decision stays the same. It then links its full text at the last tag that held it.
+3. **Icons are official and listed.** [`icons.yaml`](../assets/icons/icons.yaml) records the source, terms and SHA-256 of each one. A green chip stands for an NVIDIA GPU, because the logo needs [written authorization](https://www.nvidia.com/en-us/about-nvidia/legal-info/logo-brand-usage/). The mascot stands for Beam, because the [ASF](https://www.apache.org/foundation/marks/) allows its logo without approval only as a link. Airflow and GitHub Actions keep their own marks: the [ASF FAQ](https://www.apache.org/foundation/marks/faq/) and [GitHub](https://brand.github.com/foundations/logo) allow a logo that shows an integration.
+4. **A legend explains colour and line style.** It is one row of keys under the figure. A figure whose labels already say it needs none.
+5. **Short plain English.** The rules follow [ASD-STE100](https://www.asd-ste100.org/): at most 25 words in a sentence and 20 in an instruction, active voice, one name per thing, no hyperbole. Acronyms and common GenAI, Big Data and full-stack terms stay.
+6. **An ADR may be shortened** when its decision stays the same. It then links its full text at the last tag that held it.
 
 ## Consequences
 

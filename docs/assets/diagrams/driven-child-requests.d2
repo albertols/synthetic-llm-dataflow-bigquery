@@ -5,16 +5,52 @@
 ...@_style
 direction: down
 
-driving: "Driving parent\nlanded rows" {class: data}
-cond: "Conditional parent\nlanded rows" {class: data}
-indep: "Independent parent\nlanded rows" {class: data}
+driving: "Driving parent\nlanded rows" {
+  class: [data; small-icon]
+  width: 220
+  icon: ../icons/key.svg
+}
+cond: "Conditional parent\nlanded rows" {
+  class: [data; small-icon]
+  width: 240
+  icon: ../icons/table.svg
+}
+indep: "Independent parent\nlanded rows" {
+  class: [data; small-icon]
+  width: 240
+  icon: ../icons/table.svg
+}
 
-keys: "Distinct keys" {class: beam}
-cands: "Candidates per\nshared value, capped" {class: beam}
-rows: "Draw the row count\nof each key" {class: beam}
-slices: "Cut hot keys, spread,\npack by rows" {class: beam}
-gen: "Generate child rows\none request, one batch" {class: beam}
-pool: "Pool of whole keys\nside input" {class: beam}
+keys: "Distinct keys" {
+  class: [beam; small-icon]
+  width: 200
+  icon: ../icons/key.svg
+}
+cands: "Candidates per\nshared value, capped" {
+  class: [beam; small-icon]
+  width: 250
+  icon: ../icons/layers.svg
+}
+rows: "Draw the row count\nof each key" {
+  class: [beam; small-icon]
+  width: 250
+  icon: ../icons/dice.svg
+}
+slices: "Cut hot keys, spread,\npack by rows" {
+  class: [beam; small-icon]
+  width: 260
+  icon: ../icons/cut.svg
+}
+gen: "Generate child rows\none request, one batch" {
+  class: [beam; small-icon]
+  width: 270
+  icon: ../icons/beam-firefly-mascot.png
+}
+pool: "Pool of whole keys\nside input" {
+  class: [beam; small-icon]
+  width: 240
+  icon: ../icons/layers.svg
+}
 
 driving -> keys: {class: flow}
 cond -> cands: {class: flow}
@@ -24,3 +60,9 @@ rows -> slices: {class: flow}
 slices -> gen: {class: flow}
 indep -> pool: {class: flow}
 pool -> gen: {class: flow}
+legend: "" {
+  class: legend
+  near: bottom-center
+  a: "Rows that landed" {class: [data; key]}
+  b: "Beam step" {class: [beam; key]}
+}

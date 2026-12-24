@@ -11,7 +11,11 @@ model: "Relationship model\ntables with enabled: true" {
   width: 310
   icon: ../icons/file.svg
 }
-plan: "Plan batches\nat most K tables" {class: code}
+plan: "Plan batches\nat most K tables" {
+  class: [code; small-icon]
+  width: 230
+  icon: ../icons/cut.svg
+}
 b0: "Batch job 0" {
   class: [beam; group]
   a: "accounts, logins\nPASSED" {class: data}
@@ -27,7 +31,11 @@ runs: "validation_runs\none verdict per table" {
   width: 280
   icon: ../icons/BigQuery-512-color.svg
 }
-report: "DAG task\nfails and names each table" {class: gcp}
+report: "Airflow task\nfails and names each table" {
+  class: [gcp; small-icon]
+  width: 290
+  icon: ../icons/airflow-pinwheel.png
+}
 model -> plan: {class: flow}
 plan -> b0: {class: flow}
 plan -> b1: {class: flow}

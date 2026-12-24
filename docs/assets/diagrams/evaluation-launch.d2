@@ -6,20 +6,65 @@ direction: down
 
 launcher: "Launcher VM, 12 minutes in all" {
   class: [gcp; group]
-  direction: right
-  pull: "Pull the image" {class: gcp}
-  plan: "Plan\nscan 8 tables at once" {class: code}
-  row: "Write RUNNING\nprepare the tables" {class: code}
-  graph: "Build the graph\nstage the panel" {class: code}
-  submit: "Submit" {class: gcp}
-  pull -> plan -> row -> graph -> submit: {class: flow}
+  grid-rows: 1
+  grid-gap: 34
+  pull: "Pull the\nimage" {
+    class: [gcp; small-icon]
+    width: 150
+    icon: ../icons/package.svg
+  }
+  plan: "Plan: scan\n8 tables at once" {
+    class: [code; small-icon]
+    width: 200
+    icon: ../icons/table.svg
+  }
+  row: "Write RUNNING\nprepare the tables" {
+    class: [code; small-icon]
+    width: 210
+    icon: ../icons/BigQuery-512-color.svg
+  }
+  graph: "Build the graph\nstage the panel" {
+    class: [code; small-icon]
+    width: 200
+    icon: ../icons/settings.svg
+  }
+  submit: "Submit" {
+    class: [gcp; small-icon]
+    width: 130
+    icon: ../icons/send.svg
+  }
+  pull -> plan: {class: flow}
+  plan -> row: {class: flow}
+  row -> graph: {class: flow}
+  graph -> submit: {class: flow}
 }
 job: "Dataflow job, CPU workers" {
   class: [beam; group]
-  direction: right
-  read: "Read both sides\nand the panel" {class: beam}
-  metrics: "Compute metrics\nprofiles, row flags" {class: beam}
-  final: "Write FINAL\nafter the loads" {class: beam}
-  read -> metrics -> final: {class: flow}
+  grid-rows: 1
+  grid-gap: 50
+  read: "Read both sides\nand the panel" {
+    class: [beam; small-icon]
+    width: 210
+    icon: ../icons/beam-firefly-mascot.png
+  }
+  metrics: "Compute metrics\nprofiles, row flags" {
+    class: [beam; small-icon]
+    width: 220
+    icon: ../icons/chart.svg
+  }
+  final: "Write FINAL\nafter the loads" {
+    class: [beam; small-icon]
+    width: 210
+    icon: ../icons/BigQuery-512-color.svg
+  }
+  read -> metrics: {class: flow}
+  metrics -> final: {class: flow}
 }
 launcher -> job: "job graph" {class: flow}
+legend: "" {
+  class: legend
+  near: bottom-center
+  a: "Google Cloud" {class: [gcp; key]}
+  b: "Our Python" {class: [code; key]}
+  c: "Beam step" {class: [beam; key]}
+}

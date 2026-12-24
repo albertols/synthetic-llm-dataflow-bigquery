@@ -5,15 +5,39 @@
 ...@_style
 direction: down
 
-tests: "sdfb-tests\nunit, DirectRunner" {class: code}
-beam: "sdfb-beam\npipeline, DoFns, vLLM client" {class: beam}
-core: "sdfb-core\nengines, contracts, statistics" {class: code}
-nemo: "sdfb-nemo\nfine-tuning, own process" {class: nvidia}
-eval: "sdfb-evaluation\nown Dataflow job" {class: beam}
-gui: "gui\nbrowser app and backend" {class: code}
-bq: "BigQuery\nlanding, quality, evaluation" {
-  class: [gcp; with-icon]
-  width: 300
+tests: "sdfb-tests\nunit, DirectRunner" {
+  class: [code; small-icon]
+  width: 240
+  icon: ../icons/test.svg
+}
+beam: "sdfb-beam\npipeline, DoFns" {
+  class: [beam; small-icon]
+  width: 220
+  icon: ../icons/beam-firefly-mascot.png
+}
+core: "sdfb-core\nengines, contracts" {
+  class: [code; small-icon]
+  width: 240
+  icon: ../icons/settings.svg
+}
+nemo: "sdfb-nemo\nfine-tuning" {
+  class: [nvidia; small-icon]
+  width: 190
+  icon: ../icons/gpu-chip.svg
+}
+eval: "sdfb-evaluation\nown Dataflow job" {
+  class: [beam; small-icon]
+  width: 230
+  icon: ../icons/chart.svg
+}
+gui: "gui\nbrowser, backend" {
+  class: [code; small-icon]
+  width: 210
+  icon: ../icons/browser.svg
+}
+bq: "BigQuery\nresult tables" {
+  class: [gcp; small-icon]
+  width: 200
   icon: ../icons/BigQuery-512-color.svg
 }
 tests -> beam: "imports" {class: flow}
@@ -23,3 +47,12 @@ beam -> nemo: "job file, manifest" {class: flow; style.stroke-dash: 4}
 beam -> bq: "writes" {class: flow; style.stroke-dash: 4}
 eval -> bq: "reads, writes scores" {class: flow; style.stroke-dash: 4}
 gui -> bq: "reads" {class: flow; style.stroke-dash: 4}
+legend: "" {
+  class: legend
+  near: bottom-center
+  a: "Our Python" {class: [code; key]}
+  b: "Runs on Beam" {class: [beam; key]}
+  c: "Runs on the GPU" {class: [nvidia; key]}
+  line0: "solid: Python import" {class: [data; key]; style.stroke: "#475569"}
+  line1: "dashed: files or tables" {class: [data; key]; style.stroke: "#475569"; style.stroke-dash: 4}
+}

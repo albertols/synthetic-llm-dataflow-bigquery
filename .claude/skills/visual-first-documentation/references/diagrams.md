@@ -30,10 +30,24 @@ figure must change. `...@_style` brings the colours, the font sizes and the layo
 | `code` | this repository's Python that is not a Beam stage |
 | `data` | a value, a file, a decision or an outcome |
 | `with-icon` | add it to a box that has an `icon`. It is 350 px wide: set a smaller `width` for three in a row, and leave 60 px for the icon |
+| `small-icon` | the same for a step in a row or a panel, 64 px high. Always set its `width`: 60 px more than the text on each side |
+| `legend` `key` | the row of keys under the figure |
 | `group` | add it to a titled box around other boxes |
 | `flow` | every arrow |
 | `wait` | a dashed arrow: a gate, a wait, or a step of another run |
 
+- The legend is one row at the end of the file. A line key shows the colour and the dash of its arrow:
+
+  ```d2
+  legend: "" {
+    class: legend
+    near: bottom-center
+    a: "GitHub Actions" {class: [code; key]}
+    b: "dashed: must exist first" {class: [data; key]; style.stroke: "#eb6834"; style.stroke-dash: 5}
+  }
+  ```
+
+  Do not use `d2-legend`: it stands beside the figure, so the page shrinks the text.
 - A sequence starts with `layout: sequence`. Group its steps with `shape: edge-group`.
 - For panels that do not connect, set `grid-columns: 1` at the top level and
   give each panel one `group`.
@@ -73,6 +87,7 @@ echo "<body style='background:#fff'><img style='max-width:900px' \
 | You see | Do |
 | :-- | :-- |
 | An arrow crosses a label | shorten the label, or change `direction` |
+| An icon is larger than its neighbours | the grid stretched the box: use `direction`, or give the row one height |
 | Text touches the icon | add `with-icon`, or set a larger `width` |
 | Arrows cross each other | draw one arrow from the group, not one per box |
 | Text is smaller than the page's text | remove boxes, or use `direction: down` |

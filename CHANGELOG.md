@@ -22,7 +22,7 @@ Measured numbers behind these releases live in [`docs/releases/`](docs/releases/
 - The GUI no longer depends on `mermaid`. Its package map is a D2 figure, and the `lodash-es` override goes with the package.
 
 ### 📗 Docs
-- **Diagrams are draw.io or D2 files with official icons** ([ADR 0057](docs/adr/0057-diagrams-and-plain-english.md)), rendered to SVG by [`scripts/doc/render_diagrams.py`](scripts/doc/render_diagrams.py). Three CI gates are new: stale diagrams and unlisted icons, broken links and new mermaid blocks, and Vale on the rewritten documents.
+- **Diagrams are draw.io or D2 files with official icons** ([ADR 0057](docs/adr/0057-diagrams-and-plain-english.md)), rendered to SVG by [`scripts/doc/render_diagrams.py`](scripts/doc/render_diagrams.py). GitHub Actions and Airflow have their own icons, and a legend row explains colours and dashed lines. Three CI gates are new: stale diagrams and unlisted icons, broken links and new mermaid blocks, and Vale on the rewritten documents.
 - The README's architecture figure shows children generated from their parent's keys, as they are since ADR 0036.
 - **README and `DESIGN.md` are rewritten**: short plain English, ten diagrams and no mermaid. The glossary moves to [`docs/GLOSSARY.md`](docs/GLOSSARY.md).
 - **`RUN_PLAYBOOK.md` is five pages, each with one job**: launching and checking a run stays there, and [`LOG_MILESTONES.md`](docs/LOG_MILESTONES.md), [`DEPLOY_WORKFLOWS.md`](docs/DEPLOY_WORKFLOWS.md), [`NEMO_LAUNCH.md`](docs/NEMO_LAUNCH.md) and [`UPGRADE_ACCEPTANCE.md`](docs/UPGRADE_ACCEPTANCE.md) are new. The full acceptance checklists stay at tag v0.14.0.

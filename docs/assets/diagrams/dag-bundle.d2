@@ -5,22 +5,63 @@
 ...@_style
 direction: down
 
-route: "route\nplans the batches" {class: gcp}
+route: "route\nplans the batches" {
+  class: [gcp; small-icon]
+  width: 230
+  icon: ../icons/airflow-pinwheel.png
+}
 bundle: "One bundle per batch" {
   class: [gcp; group]
-  gate: "gate\nwaits for a free place" {class: gcp}
-  launch: "launch\nstarts the job" {class: gcp}
-  wait: "wait_generation\nrelaunches on no capacity" {class: gcp}
-  evaluate: "eval_body, trigger_eval,\nwait_eval_launch" {class: gcp}
+  icon: ../icons/airflow-pinwheel.png
+  icon.near: top-left
+  label.near: top-right
+  gate: "gate\nwaits for a free place" {
+    class: [gcp; small-icon]
+    width: 270
+    icon: ../icons/clock.svg
+  }
+  launch: "launch\nstarts the Dataflow job" {
+    class: [gcp; small-icon]
+    width: 280
+    icon: ../icons/DataAnalytics-512-color.svg
+  }
+  wait: "wait_generation\nrelaunches on no capacity" {
+    class: [gcp; small-icon]
+    width: 300
+    icon: ../icons/clock.svg
+  }
+  evaluate: "eval_body, trigger_eval,\nwait_eval_launch" {
+    class: [gcp; small-icon]
+    width: 290
+    icon: ../icons/chart.svg
+  }
   gate -> launch: {class: flow}
   launch -> wait: {class: flow}
   wait -> evaluate: "job DONE" {class: flow}
 }
-later: "gate of a later bundle" {class: gcp}
-batch: "fail_if_a_batch_failed" {class: gcp}
-table: "fail_if_a_table_failed" {class: gcp}
+later: "gate of a later bundle" {
+  class: [gcp; small-icon]
+  width: 270
+  icon: ../icons/clock.svg
+}
+batch: "fail_if_a_batch_failed" {
+  class: [gcp; small-icon]
+  width: 280
+  icon: ../icons/airflow-pinwheel.png
+}
+table: "fail_if_a_table_failed" {
+  class: [gcp; small-icon]
+  width: 280
+  icon: ../icons/airflow-pinwheel.png
+}
 
 route -> bundle.gate: {class: flow}
 bundle.wait -> later: "generation ended" {class: wait}
 bundle -> batch: {class: flow}
 bundle -> table: {class: flow}
+legend: "" {
+  class: legend
+  near: bottom-center
+  a: "Airflow task" {class: [gcp; key]}
+  line0: "dashed: a later bundle waits" {class: [data; key]; style.stroke: "#eb6834"; style.stroke-dash: 5; style.font-color: "#9c3d18"}
+}
