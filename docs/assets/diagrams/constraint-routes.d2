@@ -1,0 +1,26 @@
+# Claim: on b1_rag a constraint is used only on a free-text column; there a
+# samplable pattern needs no model, and everything else is a prompt.
+# Code: sdfb_core/engines/b1_rag/profile.py::_profile_one, _profile_string;
+#       sdfb_core/engines/b1_rag/engine.py::_route_constraint_samplers
+...@_style
+direction: down
+
+text: "Free text,\nor route: llm?" {class: data; shape: diamond}
+pattern: "Pattern that can\nbe sampled?" {class: data; shape: diamond}
+code: "Fixed-length code,\nno route: llm?" {class: data; shape: diamond}
+
+typed: "Typed sampler\nconstraint not used" {class: code}
+sampler: "Pattern sampler\nevery value matches, no model" {class: code}
+template: "Shape template\nconstraint not used" {class: code}
+pool: "LLM pool\nconstraint in the prompt" {
+  class: [vllm; with-icon]
+  icon: ../icons/vLLM-Logo.png
+  width: 270
+}
+
+text -> typed: "no" {class: flow}
+text -> pattern: "yes" {class: flow}
+pattern -> sampler: "yes" {class: flow}
+pattern -> code: "no" {class: flow}
+code -> template: "yes" {class: flow}
+code -> pool: "no" {class: flow}

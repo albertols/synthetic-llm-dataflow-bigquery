@@ -1,108 +1,112 @@
-# E2E integration test matrix — M4 / Dataflow runs
+# End-to-end test matrix for Dataflow
 
-Companion to [`docs/RUN_PLAYBOOK.md`](RUN_PLAYBOOK.md) §2. All runs are triggered via the Composer DAG (`composer/synthetic_beam_bigquery.py`); model selection is the `SDFB_MODEL_URI` Composer Variable pointed at the matching `gcs_uri` in [`config/models.yml`](../config/models.yml).
+The runs that prove a build on Dataflow, their settings and what each must show. [`RUN_PLAYBOOK.md`](RUN_PLAYBOOK.md) says how to launch and how to read a run.
 
-**Defaults (only overrides are listed per run):** `num_rows=1000`, `batch_size=16`, `similarity=0.5`, `seed=""` (derived per run_id/batch), `vllm_dtype=auto`, `client_type=vllm`, `identity_cols=<ID_COL>`, `pk_cols=<PK_COL>,<PK_COL_2>` (real columns of the target table), landing table truncated between runs (or fresh `run_id` verified in `validation_runs`).
+**Short of GPU capacity?** Run this set: S0, R1', R2', R3', R4', R5', R6', N1, P6, P7.
 
-**After every run:** `scripts/e2e/e2e_gcp_probe.py` → `scripts/e2e/e2e_validation_analysis.py` → `scripts/e2e/e2e_bundle_export.py`, then the report prompt. Check the **Dataflow job state** (`gcloud dataflow jobs describe <job_id>`), not Airflow green (DAG launches with `wait_until_finished=False`).
+## Before you start
 
----
+- **Launch** with the Composer DAG `composer/synthetic_beam_bigquery.py`, or with `run_e2e.sh` on a [personal project](../public_cloud/deploy/gcp/README.md). There, `R1'` is named `R1p`.
+- **Choose the model** with `serving.model_uri`, in the environment overlay (`SDFB_MODEL_URI`) or in a config file. [`config/models.yml`](../config/models.yml) holds the model keys used below.
+- **Settings that a row does not name** keep the defaults of [`config/generator.yaml`](../config/generator.yaml): 1,000 rows, `batch_size` 16, `similarity` 0.5, an empty `seed`, `client_type=vllm`.
+- **Set `gpu`, and leave `vllm_dtype` unset.** The dtype follows the GPU: `t4` gives float16, `l4` gives bfloat16.
+- **Set `pk_cols` and `identity_cols`** to real columns of the table.
+- **Empty the landing table between runs,** or check that each `run_id` in `validation_runs` is new.
 
-## Tier 0 — CPU smoke (no GPU quota burned)
+After each run:
 
-| ID | Engine | Model | client_type / GPU | Overrides | Purpose |
-|----|--------|-------|-------------------|-----------|---------|
-| S0 | b1_rag | (none — fake client) | `client_type=fake` (e2-standard-8, no accelerator) | — | Full Dataflow→BigQuery write path, `validation_runs` row, DLQ schema, Flex Template params (`identity_cols`, `pk_cols`, `seed` all reach the job). Run FIRST, before any GPU run. |
+1. Read the state of the Dataflow job with `gcloud dataflow jobs describe <job_id>`. The generation DAG does not wait for the job, so a green Airflow task proves nothing.
+2. Run the three report commands ([`RUN_PLAYBOOK.md`](RUN_PLAYBOOK.md) §5).
+3. Write the report with the [report prompt](../.github/prompts/end_to_end_validation_report_generation.prompt.md).
 
-**Pass:** job `JOB_STATE_DONE`; landing table has 1000 rows; `validation_runs.valid_count=1000`; `pk.duplicate` ~0.
+## Tier 0: without a GPU
 
----
+| ID | Engine | Settings | It proves | It passes when |
+| :-- | :-- | :-- | :-- | :-- |
+| S0 | `b1_rag` | `client_type=fake`, `e2-standard-8`, no accelerator | the write path to BigQuery, the DLQ and the template parameters | the job is `JOB_STATE_DONE`, 1,000 rows land, `valid_count` is 1000 and `pk.duplicate` is about 0 |
 
-## Tier 1 — Core playbook matrix (mandatory)
+Run S0 first, always.
 
-| ID | Engine | Model (registry key) | GPU | Overrides | Purpose |
-|----|--------|----------------------|-----|-----------|---------|
-| R1' | b1_rag | `qwen3_4b_instruct_2507` | t4 | `vllm_dtype=float16` | Real vLLM lifecycle on cheap GPU: `vllm_ready` present, zero `freetext_llm_fallback`, strict mode crashes instead of falling back. |
-| R2' | b1_rag | `qwen3_4b_instruct_2507` | t4 | `vllm_dtype=float16` (exact repeat of R1') | Anti-replay: output **differs** from R1' (salted run_id → fresh derived seeds). |
-| R3' | b2_library | `qwen3_4b_instruct_2507` | t4 | `vllm_dtype=float16` | B.2 path (empirical backend — sdgx never fits, see the b2 README — + LLM freetext patch) + `pk.duplicate` rule live. |
-| R4' | b1_rag | `gemma4_e4b` (it) | l4 | — (`vllm_dtype=auto` → bf16) | Fidelity profile: bf16 on L4; the Turing guard must **NOT** fire. |
+## Tier 1: mandatory
 
-**Pass criteria (all four):** the 8 checks in RUN_PLAYBOOK §2 — milestones `model_client_setup_start/done`, `model_pull_*`, `vllm_spawn`, `vllm_ready` present; zero `freetext_llm_fallback`; `copy_ratio < 0.3` on non-constant STRING columns with `source_distinct > 100`; unique salted `run_id`; `pk.duplicate` ≈ 0; `b1_embed_done rows=1024` (`rag_row_docs_limit`) of `rows_total=10000`; Dataflow job state checked directly; `valid_count == num_rows`.
+| ID | Engine | Model | GPU | It proves |
+| :-- | :-- | :-- | :-- | :-- |
+| R1' | `b1_rag` | `qwen3_4b_instruct_2507` | t4 | the real vLLM server on a low-cost GPU; a failure stops the job and never falls back |
+| R2' | `b1_rag` | `qwen3_4b_instruct_2507` | t4 | a repeat of R1' gives different rows, because each `run_id` gives new seeds |
+| R3' | `b2_library` | `qwen3_4b_instruct_2507` | t4 | the second engine, with its NumPy sampler and model-written text; `pk.duplicate` is active |
+| R4' | `b1_rag` | `gemma4_e4b` | l4 | Gemma in bfloat16; the GPU check does not stop it |
 
----
+Each run must pass the eight universal checks of [`RUN_PLAYBOOK.md`](RUN_PLAYBOOK.md) §2.
 
-## Tier 2 — Cross-model / cross-engine coverage
+## Tier 2: other models and engines
 
-| ID | Engine | Model (registry key) | GPU | Overrides | Purpose |
-|----|--------|----------------------|-----|-----------|---------|
-| R5' | b1_rag | `qwen2_5_7b_instruct` | **l4 only** | — (`vllm_dtype=auto` → native bf16) | Cross-family 7B on L4. Qwen2.5 is **VRAM-limited to L4** (14.2 GB weights > T4's 13.6 GB budget — never pair with t4). Also exercises the no-`special_tokens_map.json` tokenizer path and the renamed `qwen2.5` local dir staging. |
-| R6' | b2_library | `qwen3_4b_instruct_2507` | l4 | — (`vllm_dtype=auto` → bf16) | Same engine/model as R3' but on Ampere+ with **auto dtype**: proves the bf16 path and the dtype guard's compute-capability branch (R3' only proves the fp16 downcast). |
-| R7' | b2_library | `gemma4_e4b` (it) | l4 | — | Engine × fidelity-model cross: B.2 freetext patching with Gemma's chat template / guided JSON (R4' only covers B.1 with Gemma). |
-| R8' *(optional)* | b1_rag | `qwen2_5_7b_instruct` | l4 | `similarity=0.5`, compare vs R4'/R5' reports | Cross-model fidelity comparison input for the evaluation-framework spec (tiered metrics). Only if R5' passes and L4 capacity allows. |
+| ID | Engine | Model | GPU | It proves |
+| :-- | :-- | :-- | :-- | :-- |
+| R5' | `b1_rag` | `qwen2_5_7b_instruct` | l4 | a 7B model of another family, whose tokenizer has no `special_tokens_map.json` |
+| R6' | `b2_library` | `qwen3_4b_instruct_2507` | l4 | the bfloat16 path of the model that R3' runs in float16 |
+| R7' | `b2_library` | `gemma4_e4b` | l4 | Gemma's chat template and guided JSON with the second engine |
+| R8' (optional) | `b1_rag` | `qwen2_5_7b_instruct` | l4 | a comparison of models, against the reports of R4' and R5' |
 
----
+## Tier 3: other settings
 
-## Tier 3 — Non-default inputs (run on the cheapest passing config: b1_rag + qwen3-4b + t4 + `vllm_dtype=float16`, unless stated)
+Use the configuration of R1'.
 
-| ID | Overrides | Purpose / what to assert |
-|----|-----------|--------------------------|
-| P1 | `similarity=0.9` | Memorization stress at high mimic: `copy_ratio` must **still** be < 0.3; identity/uniqueness gates hold; DLQ doesn't explode. |
-| P2 | `similarity=0.1` | Low anchoring: Pandera pass-rate stays healthy (schema validity without strong exemplar signal); `valid_count == num_rows`. |
-| P3 | `batch_size=4` | Fine-grained `engine_failure` weighting (lost-batch-size gate) + more vLLM roundtrips; assert per-batch milestones count = ceil(1000/4). |
-| P4 | `batch_size=64` | KV/context pressure at `max_model_len=8192`; guided-JSON stability at batch scale; watch for vLLM OOM / truncation — must fail loudly if it can't fit, not degrade. |
-| P5 | `num_rows=10000` | Scale: `valid_count=10000`, FILE_LOADS batching, DLQ ratio stable vs 1000-row runs, wall-clock for capacity planning. |
-| P6 | `seed=42`, run **twice** | Explicit-seed reproducibility: non-identity columns identical across both runs; identity columns still unique per row; `run_id` still differs (salt is independent of seed). |
-| P7 | `identity_cols=""` (disabled), `pk_cols` set | PK gate tested independently of identity synthesis: any collisions must land in DLQ as `pk.duplicate` (BLOCKER) — proves the gate isn't masked by identity synthesis. |
-| P8 | `pk_cols=""` | Rule-idle path: **no** `pk.duplicate` entries in `dlq_by_rule`; run otherwise green. |
+| ID | Settings | What to check |
+| :-- | :-- | :-- |
+| P1 | `similarity=0.9` | `copy_ratio` stays below 0.3, keys stay unique and the DLQ does not grow |
+| P2 | `similarity=0.1` | rows still match the schema, and `valid_count` equals `num_rows` |
+| P3 | `batch_size=4` | 250 batches; a lost batch counts for its 4 rows |
+| P4 | `batch_size=64` | guided JSON holds at a context of 8,192 tokens; if it does not fit, the run fails and says so |
+| P5 | `num_rows=10000` | `valid_count` is 10000, and the DLQ ratio is the one of the 1,000-row runs |
+| P6 | `seed=42`, run twice | columns that are not identity columns are identical in both runs; identity columns are unique; the `run_id` differs |
+| P7 | `identity_cols=""`, `pk_cols` set | each key collision goes to the DLQ as `pk.duplicate` |
+| P8 | `pk_cols=""` | `dlq_by_rule` has no `pk.duplicate`, and the rest passes |
 
----
+## Tier 4: wrong settings
 
-## Tier 4 — Negative / guard tests (expected: loud, fast failure — a "pass" here is a FAILED Dataflow job with the right error)
+A launch now corrects three settings that used to fail on the worker ([ADR 0055](adr/0055-serving-compatibility-registry.md)). So N1 to N3 pass when the job **succeeds** with the corrected value and logs `serving_adjusted`. N4 passes when the job **fails**.
 
-| ID | Config | Expected outcome |
-|----|--------|------------------|
-| N1 | `gemma4_e4b` + `gpu=t4` | `ModelGpuIncompatibleError` at `VLLMModelClient.setup()` **before** the vLLM subprocess spawns; Dataflow job FAILS; zero rows written; no 22-minute stall. |
-| N2 | `gemma4_e4b` + `gpu=l4` + `vllm_dtype=float16` | Worker refuses fp16 for gemma-family checkpoints (silent-empty-output guard); job fails with the explicit refusal message. |
-| N3 | `qwen2_5_7b_instruct` + `gpu=t4` (+ `vllm_dtype=float16`) | VRAM failure (weights exceed the 13.6 GB T4 budget) — must surface as a diagnosable startup failure in the probe output, not a hang. |
-| N4 | `SDFB_MODEL_URI` → nonexistent GCS path | `model_pull_*` milestone fails → strict mode kills the job; **zero** fallback rows in the landing table; probe extracts the `error=` payload. |
+| ID | What you ask | What must happen |
+| :-- | :-- | :-- |
+| N1 | `gemma4_e4b` with `gpu=t4` | the DAG logs `COMPATIBILITY \| gpu t4 -> l4`, and the job runs on an L4 |
+| N2 | `gemma4_e4b` with `gpu=l4` and `vllm_dtype=float16` | the launcher changes the dtype to bfloat16 |
+| N3 | `qwen2_5_7b_instruct` with `gpu=t4` | the same as N1: the 7B weights do not fit a T4 |
+| N4 | a model path that does not exist | the model pull fails, the job fails, and no fallback row lands |
 
----
+- **The move to another GPU has not run on Composer yet.** It is an open box of ADR 0055, and N1 closes it.
+- **A script chooses its own machine.** If it launches N1 or N3 on a T4, the launcher stops the job and names the GPU to pass.
+- **The worker keeps its own check.** `ModelGpuIncompatibleError` stops a model that the registry does not hold, before the server starts.
 
-## Tier 5 — Relational / FK integrity (ADR 0029–0038)
+## Tier 5: relational launches
 
-Requires a relationship model in `config/relationships/` declaring the
-enforced edge, and the parent's landing table populated (never truncate it
-between the parent run and the child run). Full config recipe:
-[`RUN_PLAYBOOK.md`](RUN_PLAYBOOK.md) §9b.
+You need a model in `config/relationships/` with an enforced edge. The recipe is in [`RUN_PLAYBOOK.md`](RUN_PLAYBOOK.md) §9b. If the child runs in a second job, do not empty the parent's landing table between the two.
 
-**Which path an edge takes decides what to assert** (ADR 0036/0037): a child
-generated from an IN-JOB parent is *driven* — its driving edge has no key
-pool at all, so look for `fk_fanout_measured` + `fanout_bound` + derived
-`rows_detail`, not `fk_key_pool_bound`. `fk_key_pool_bound` is the signal for
-the edges that still sample a pool: `independent` (a second parent sharing no
-column) and `external` (a parent outside the launch).
+**The role of an edge decides which log line to look for.** `fk_edge_role` names it.
 
-| ID | Config | Purpose / what to assert |
-|----|--------|--------------------------|
-| F1 | parent + child, enforced edge, `fk_parent_landing` set | Referential integrity by construction: launcher `relationship_model` card shows ≥1 enforced edge; `fk_edge_role` names the role of every enforced edge; per edge, `fk_key_pool_bound` (pool path) **or** `fk_fanout_measured`/`fanout_bound` (driven path); RUN_PLAYBOOK §8.4 orphan query = **0 rows**; `pk.duplicate` gate ACTIVE via the model's `pk`. |
-| F2 | F1 at `num_rows=10000000` (warm digest) | FK integrity + pool-ladder integrity at scale (ADR 0033 gate): 0 orphans at 10M, no failed pool-branch work item, `freetext_pools_warm` on warm setups. |
-| F3 | three-table chain, parent at 10M rows, children driven (ADR 0036 acceptance) | Parent-driven fan-out on Dataflow: both children DERIVE their row counts (`rows_detail=`), `pk.duplicate` = 0 on both driven tables (measured, `streaming` mode), the orphan query returns 0 on both driven edges, and `fk_fanout_measured` / `fk_edge_role` / `fanout_bound` read as [ADR 0036](adr/0036-parent-driven-fanout-generation.md) predicts. |
-| F4 | a model declaring a star **and** a diamond (`config/relationships/example_star_diamond.yaml` shape, ADR 0037 acceptance) | Multi-parent children: `fk_edge_role … role=independent\|conditional overlap=` and `relational_fk_edge mode=conditional` present; the whole-tuple orphan query returns 0 on **every** enforced edge, conditional and implied included; `fk.unmatched` in `validation_runs.dlq_by_rule` is 0 or explained by a branch the source genuinely lacks. Verify with [`/e2e_fk_pk_validator`](../.github/prompts/e2e_fk_pk_validator.prompt.md). |
-| F5 | the F3/F4 model with a declared `pk:` the source repeats (ADR 0038 acceptance) | A measured conflict adjusts instead of stopping: `MODEL ADJUSTED` banner + `model_adjusted` milestone, the launch LANDS rows, `validation_runs.excluded_blocker_rules` names the adjusted table's `pk.duplicate`, and `repeat_share_within_tolerance = true` (source vs landing key-repeat share, ±0.05). `--on_model_conflict=stop` on the same model refuses at preflight P4 — run it once to confirm the escape hatch. |
+| Edge | Look for |
+| :-- | :-- |
+| the child is generated from a parent in the same job (driving) | `fk_fanout_measured`, `fanout_bound`, and the row counts in `rows_detail` |
+| a second parent that shares no column, or a parent outside the launch | `fk_key_pool_bound` |
+| a second parent that shares columns with the first (conditional) | `relational_fk_edge mode=conditional` |
 
----
+| ID | Settings | What to check |
+| :-- | :-- | :-- |
+| F1 | a parent and a child, with `fk_parent_landing` set | the `relationship_model` card shows an enforced edge; the orphan query (`RUN_PLAYBOOK.md` §8) returns 0 rows; `pk.duplicate` is active |
+| F2 | F1 with 10 million rows, on a warm digest | 0 orphans, no failed pool step, `freetext_pools_warm` on each warm worker ([ADR 0033](adr/0033-pool-ladder-integrity-at-scale.md)) |
+| F3 | a chain of three tables, 10 million parent rows | both children derive their row counts, `pk.duplicate` is 0 and both edges have 0 orphans ([ADR 0036](adr/0036-parent-driven-fanout-generation.md)) |
+| F4 | a star and a diamond, as in [`example_star_diamond.yaml`](../config/relationships/example_star_diamond.yaml) | 0 orphans on each enforced edge, on the whole key; `fk.unmatched` is 0, or the source lacks that branch ([ADR 0037](adr/0037-multi-parent-children.md)) |
+| F5 | F3 or F4, with a `pk:` that repeats in the source | the `MODEL ADJUSTED` banner, rows that land, the rule in `excluded_blocker_rules`, and `repeat_share_within_tolerance = true` (±0.05). With `--on_model_conflict=stop`, the launch refuses ([ADR 0038](adr/0038-measured-conflicts-adjust-the-model.md)) |
 
-## Suggested execution order
+To check the keys of F4, use [`/e2e_fk_pk_validator`](../.github/prompts/e2e_fk_pk_validator.prompt.md).
 
-1. **S0** (free, validates plumbing + new Flex Template params).
-2. **R1' → R2' → R3'** on T4 (cheap, holds no L4 capacity).
-3. **N1, N4** on T4 (cheap negative tests while quota is warm).
-4. **R4' → R5' → R6' → R7'** on L4 (per the L4 stockout strategy in RUN_PLAYBOOK §4 — batch them into one capacity window).
-5. **P1–P8** on the T4 config once Tier 1 is green (P4/P5 last — they're the slow ones).
-6. **N2, N3** opportunistically alongside the L4/T4 windows.
-7. **F1–F2** once a parent table's baseline is green (they hold the parent's landing table between runs), then **F3–F5** — the open Dataflow acceptance for ADRs 0036–0038; F5 rides on the F3 or F4 model rather than needing its own.
-8. Report per run via the [report prompt](../.github/prompts/end_to_end_validation_report_generation.prompt.md); attach bundles from `e2e_bundle_export.py`.
+A five-table launch on Dataflow met the acceptance of ADRs 0037 and 0038 on 2026-09-13. F3 at 10 million parent rows is still an open box of ADR 0036.
 
-## Minimal must-do set (if capacity is tight)
+## Order
 
-S0 · R1' · R2' · R3' · R4' · R5' (qwen2.5 × b1_rag) · R6' (qwen3 × b2_library, auto dtype) · N1 · P6 (seed repro) · P7 (pk gate isolated).
+1. S0.
+2. R1', R2', R3' and N4, on a T4.
+3. R4' to R7', in one window of L4 capacity ([`RUN_PLAYBOOK.md`](RUN_PLAYBOOK.md) §4). N1 to N3 also run on an L4 now.
+4. P1 to P8 on a T4, after Tier 1 passes. P4 and P5 are the slow ones.
+5. F1 and F2, then F3 to F5.
+
+The tiers for `b5_nemo_safe_synthesizer` (`B5S0`, `B5T4`, `B5T4w`) are in [`tiers.yaml`](../public_cloud/deploy/gcp/tiers.yaml).
