@@ -18,14 +18,21 @@ Measured numbers behind these releases live in [`docs/releases/`](docs/releases/
   - Measured on a laptop CPU and on the local loop. **Not yet run on a GPU or on Dataflow.**
 - **A `diffusion` section in `generator.yaml`**: `fit_steps`, `fit_seconds_max`, `batch_rows`, `hidden_width`, `layers`, `sample_steps`, `max_categories`, `max_encoded_width`. They are file keys (`--config_uri`). None shapes a cache key, so stored rows stay valid.
 - **Opt-in pytest marker `torch`** for the tests that fit the `b3_diffusion` model. The default selection needs no PyTorch.
-- **The DSG sync refuses a page whose figure does not ship** ([ADR 0040](docs/adr/0040-dsg-donation-golden-source-sync.md)). Before, it turned the figure into a link to a web page, and the shipped document showed nothing.
 
 ### 🔧 Changed
 
 ### ⚡ Performance
 
 ### 🐛 Fixed
-- **Two tests no longer assume that the checkout is this repository.** `test_ci_gates.py` skips its two checks of the CI workflow when `.github/workflows/ci.yml` is absent. The local stack's store check compares the stores only with tables of their own datasets in `config/bq_schema/`. A synced copy with its own CI or landing-table schemas stays green.
+
+### 🗑️ Removed
+
+### 📗 Docs
+
+## [v0.14.1] — 2026-12-25
+
+### 🚀 Added
+- **The DSG sync refuses a page whose figure does not ship** ([ADR 0040](docs/adr/0040-dsg-donation-golden-source-sync.md)). Before, it turned the figure into a link to a web page, and the shipped document showed nothing.
 
 ### 🗑️ Removed
 - **Superseded documents are deleted:** 14 designs from July to September and `docs/M4_SETUP.md`. ADRs and the kept designs hold what is still true, and the files stay readable at [tag `v0.14.0`](https://github.com/albertols/synthetic-llm-dataflow-bigquery/tree/v0.14.0/docs/designs). Code comments that cited them name the ADR.
