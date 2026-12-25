@@ -269,7 +269,7 @@ export const models: ModelsFile = {
     }
   ],
   "exported_from": {
-    "commit": "24fddd7e910f1b04d68fee82e5ceb964a81cc507",
+    "commit": "af0722cc5de6553d0503ee4dfb112a445d7f77ae",
     "dirty": []
   }
 };
