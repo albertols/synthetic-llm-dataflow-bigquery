@@ -47,7 +47,7 @@ pytestmark = pytest.mark.skipif(
 
 _CHANNELS = {
     "io", "launch", "sampling", "generation", "free_text", "rag", "diffusion",
-    "guardrails", "relational", "serving", "evaluation"
+    "nemo", "guardrails", "relational", "serving", "evaluation"
 }
 
 
@@ -552,8 +552,10 @@ def test_every_generator_knob_has_a_guide(outputs):
   # 97 + serving.launcher_machine_type (gpu and sdk_containers were knobs)
   # + launch.generator_defaults_digest + ADR 0048's four (row_structure,
   # row_structure_llm, min_value_count, closed_vocabulary_unseen_mass)
-  # + ADR 0052's eight (the `diffusion` section).
-  assert len(ids) == 111
+  # + ADR 0050's three (pool_max_sequences, vllm_server_args,
+  # code_max_mean_len) + ADR 0052's eight (the `diffusion` section)
+  # + ADR 0054's nine (the `nemo` section).
+  assert len(ids) == 123
 
 
 def test_knob_values_are_unchanged(knobs_module, outputs):

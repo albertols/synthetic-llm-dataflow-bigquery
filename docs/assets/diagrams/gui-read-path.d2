@@ -1,0 +1,35 @@
+# Claim: the browser sends a query name, never SQL, and nothing goes back to
+# the pipeline.
+# Code: gui/apps/web/src/router.tsx; gui/apps/server/
+...@_style
+direction: right
+
+web: "Browser app\nno credentials" {
+  class: [data; with-icon]
+  width: 240
+  icon: ../icons/table.svg
+}
+bff: "Backend on 127.0.0.1\nnamed queries, bytes cap" {
+  class: [code; with-icon]
+  width: 310
+  icon: ../icons/terminal.svg
+}
+bq: "Project tables\nBigQuery" {
+  class: [gcp; with-icon]
+  width: 230
+  icon: ../icons/BigQuery-512-color.svg
+}
+mock: "Seeded mock data\nno Google Cloud needed" {
+  class: [data; with-icon]
+  width: 310
+  icon: ../icons/file.svg
+}
+job: "Dataflow job" {
+  class: [beam; with-icon]
+  width: 210
+  icon: ../icons/beam-firefly-mascot.png
+}
+web -> bff: "query name" {class: flow}
+bff -> bq: "read-only SELECT" {class: flow}
+bff -> mock: "or" {class: flow}
+job -> bq: "loads" {class: flow}

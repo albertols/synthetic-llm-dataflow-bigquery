@@ -46,6 +46,7 @@ import {
   type RunFilterParsed,
   type SourceStats,
   type SourceTableStatsRow,
+  type Sweep,
   type TrendPoint,
   type TrendQueryParsed,
   type ValidationRun,
@@ -73,6 +74,7 @@ import {
   buildAdjustments,
   buildComparison,
   buildFacets,
+  buildSweeps,
   hasAdjustmentKeys,
   parseCounts,
   parseJsonText,
@@ -91,6 +93,27 @@ import {
   type RagChunksFilter,
   type SourceStatsFilter,
 } from "./types";
+
+/** The rows of `evaluations.sweepCandidates`: the registry's columns a sweep is keyed on and reads. */
+const sweepCandidateSchema = evaluationDataHistoryRowSchema.pick({
+  evaluation_id: true,
+  evaluated_at: true,
+  status: true,
+  engine: true,
+  generator_version: true,
+  tables: true,
+  num_rows_requested: true,
+  seed: true,
+  generation_params: true,
+  generator_config_digest: true,
+  overall_score: true,
+  fidelity_score: true,
+  privacy_score: true,
+  integrity_score: true,
+  diversity_score: true,
+  metrics_fail: true,
+  metrics_warn: true,
+});
 
 /** The slice of `@google-cloud/bigquery` the provider uses (a stub implements it in tests). */
 export interface BigQueryJob {
@@ -455,6 +478,11 @@ export class BigQueryProvider implements DataProvider {
         )
       : [];
     return buildComparison(ids, evaluations, metrics);
+  }
+
+  async sweeps(ctx = newContext()): Promise<Sweep[]> {
+    const rows = await this.run("evaluations.sweepCandidates", {}, z.array(sweepCandidateSchema), ctx);
+    return buildSweeps(rows);
   }
 
   async runs(q: RunFilterParsed, ctx = newContext()): Promise<ValidationRun[]> {

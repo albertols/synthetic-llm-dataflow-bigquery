@@ -32,7 +32,7 @@ generate format-preserving values from a per-position character template.
 Shared between B.1 and B.2 (like `engines/identity.py`). Pure stdlib.
 
 Design: docs/DESIGN.md §5 Fidelity
-(ADR 0018, 0023, 0033).
+(ADR 0018, 0023, 0026, 0033).
 """
 
 from __future__ import annotations
@@ -762,7 +762,7 @@ def mutate_digit_runs(value: str, pick: Callable[[int], int]) -> str:
   """Replace every maximal run of ≥2 digits with fresh digits of the same
     length. The first digit keeps its zero/nonzero-ness so fixed prefixes
     like ``0001…`` survive; runs of one digit and non-digits are untouched.
-    The cardinality lever of `--freetext_expansion=all` (2026-08-05 spec C3).
+    The cardinality lever of `--freetext_expansion=all` (ADR 0026).
     """
 
   def _fresh(m: re.Match[str]) -> str:

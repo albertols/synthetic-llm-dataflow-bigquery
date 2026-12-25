@@ -218,7 +218,7 @@ test("guardrails: lines of defence, DLQ rules as emitted, uniqueness and the env
   await expect(rules.locator('[data-rule="null.required"]')).toContainText("counted");
   await expect(rules.locator('[data-rule="fk.orphan"]')).toContainText("not counted");
   await expect(page.getByText(/Docs differ: fk\.orphan is BLOCKER/)).toBeVisible();
-  await expect(page.getByText("Docs differ: what line 3 is")).toBeVisible();
+  await expect(page.getByText("The load itself has no reject output")).toBeVisible();
   await expect(page.getByTestId("dedup-minutes-exact")).toHaveText(/14\.3 min \(single\) · 6\.4 min \(multi\)/);
   const ratios = page.getByTestId("blocker-ratios");
   await expect(ratios).toContainText("20%");

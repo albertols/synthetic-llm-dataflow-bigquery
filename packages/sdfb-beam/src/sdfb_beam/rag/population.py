@@ -11,13 +11,13 @@
 #  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
-"""`--build_rag_layer` population branch (WS2 §4b.1; 2026-07-07 design §3).
+"""`--build_rag_layer` population branch (ADR 0017).
 
 Chunk reference rows → embed → `rag_chunks` BQ rows. The embed stage is a
 DoFn with a setup()-built embedder (the same GCS warm-pull + local-only
 loading as `GenerateRecordsDoFn`) rather than a RunInference ModelHandler
-— one embedding code path, one lifecycle pattern; the rewritten RAG
-design doc records this delta from the 2026-07-07 diagram.
+— one embedding code path,
+one lifecycle pattern (ADR 0017).
 
 **Scope — the consumers' read contract, never the full sample or table.**
 Since 2026-07-25 (ADR 0019) the branch writes `row_doc` chunks only for the
@@ -52,7 +52,7 @@ reads back) at most `rag_row_docs_limit` rows of the sample (see
 topped up with only the rows it lacks (`run_pipeline.plan_rag_population`).
 
 Design: docs/DESIGN.md §2 Engines
-(ADR 0013, 0019).
+(ADR 0013, 0017, 0019).
 """
 
 # Heavy or optional dependencies are imported lazily, where they are used.

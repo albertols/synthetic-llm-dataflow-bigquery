@@ -30,9 +30,10 @@ REFs:
   - https://beam.apache.org/documentation/programming-guide/#additional-outputs
 
 Design: docs/DESIGN.md §2 Engines; §4 Relational generation; §5 Fidelity;
-§6 Throughput; §7 Validation and the dead-letter queue; §8 Configuration
-(ADR 0019, 0022, 0023, 0024, 0028, 0030, 0031, 0032, 0034, 0036, 0037, 0038,
-0039, 0043, 0044, 0045, 0046).
+§6 Throughput; §7 Validation and the dead-letter queue; §8 Configuration;
+§11 Evaluation (sdfb-evaluation)
+(ADR 0019, 0022, 0023, 0024, 0026, 0028, 0030, 0031, 0032, 0034, 0036, 0037,
+0038, 0039, 0043, 0044, 0045, 0046, 0051, 0054).
 """
 
 # Heavy or optional dependencies are imported lazily, where they are used.
@@ -54,12 +55,19 @@ from typing import Any
 import apache_beam as beam
 from apache_beam.metrics import Metrics
 from apache_beam.transforms import combiners
+from apache_beam.transforms.window import GlobalWindows
 from sdfb_core.config.model import DEFAULT_CONFIG, GeneratorConfig
 from sdfb_core.contracts import TableSchema
 from sdfb_core.contracts.model_adjustment import ModelAdjustment
 from sdfb_core.engines import GenerationContext, ModelClient
-from sdfb_core.engines.fanout import FanoutPlan, conditional_edge_id
+from sdfb_core.engines.fanout import (
+    FanoutPlan,
+    conditional_edge_id,
+    key_rows,
+    spans_of,
+)
 from sdfb_core.observability import log_milestone
+from sdfb_core.validation.landing_type import landing_type_columns
 from sdfb_core.rag.chunking import (
     MAX_ROW_DOC_ROWS,
     chunk_free_text_value,
@@ -69,7 +77,11 @@ from sdfb_core.rag.chunking import (
 from sdfb_core.record import LaunchRecord
 from sdfb_core.version import generator_version
 from sdfb_core.validation import (
+    GATE_FAILED_STATUSES,
     STATUS_FAILED_BLOCKER,
+    STATUS_FAILED_NO_ROWS,
+    STATUS_PASSED,
+    TableLandedNoRows,
     BlockerThresholdExceeded,
     Thresholds,
     build_run_summary,
@@ -82,6 +94,8 @@ from sdfb_beam.dofns import (
     PanderaValidateBatchDoFn,
     ValidateRecordDoFn,
 )
+from sdfb_beam.dofns.adapters import FitAdapterDoFn
+from sdfb_beam.dofns.empty_landing import TruncateEmptyLandingDoFn
 from sdfb_beam.dofns.fk_integrity import EnforceFkIntegrityDoFn
 from sdfb_beam.dofns.pools import BuildFreeTextPoolsDoFn
 from sdfb_beam.io.digest import compute_reference_digest
@@ -155,6 +169,10 @@ class PipelineConfig:
   # False when the live validation_runs table lacks status_reason, so
   # FILE_LOADS gets no unknown field.
   write_status_reason: bool = True
+  # The landing write replaces the table's rows (WRITE_TRUNCATE). It does
+  # so through a load job, and a table that lands no row has none: the
+  # pipeline then empties the table itself (ADR 0039, `empty_landing`).
+  truncate_empty_landing: bool = False
   # RAG layer (WS2 §4b). rag_chunks_table threads the READ path into the
   # worker ctx (self-gating on data); embedder identity pins the vector
   # space and must come from the ORIGINAL embedder URI (driver-side).
@@ -182,7 +200,7 @@ class PipelineConfig:
   freetext_pools_table: str = ""
   # WS5 §3 seeding experiment: centroid | kcenter | kcenter_rotate.
   pool_seed_strategy: str = DEFAULT_CONFIG.free_text.pool_seed_strategy
-  # Shape-preserving expander (2026-08-05 spec C3): off | identifiers
+  # Shape-preserving expander (ADR 0026): off | identifiers
   # (default) | all. See GenerationContext.freetext_expansion.
   freetext_expansion: str = DEFAULT_CONFIG.free_text.freetext_expansion
   # Attach per-column llm_prompt_constraint (from column-description
@@ -246,6 +264,12 @@ class PipelineConfig:
       default_factory=lambda: DEFAULT_CONFIG)
   # A1 ruling R14 — the pool store key the launcher computed once.
   pool_store_key: str = ""
+  # ADR 0054 — `b5_nemo_safe_synthesizer`: where fitted adapters are kept
+  # (`sdfb_beam.nemo.store.AdapterStore`, a location and no client) and
+  # the key of this table's adapter as the launcher computed it. Threaded
+  # to `GenerationContext`; None and empty for every other engine.
+  adapter_store: Any = None
+  adapter_key: str = ""
   # ADR 0044 — this job's generation record as the launcher built it.
   # None writes exactly master's 21-column summary row (the launcher passes
   # None when validation_runs lacks the record columns).
@@ -275,62 +299,15 @@ def _default_requests(p: beam.Pipeline, config: PipelineConfig,
   return p | f"{label_prefix}CreateRequests" >> beam.Create(request_specs)
 
 
-def build_pipeline(
-    p: beam.Pipeline,
-    *,
-    reference_rows: list[dict],
-    config: PipelineConfig,
-    landing_sink: beam.PTransform,
-    dlq_sink: beam.PTransform,
-    validation_runs_sink: beam.PTransform | None = None,
-    rag_chunks_sink: beam.PTransform | None = None,
-    freetext_pools_store: Any = None,
-    source_value_store: Any = None,
-    label_prefix: str = "",
-    fk_side: Any = None,
-    requests: Any = None,
-    defer_shared_writes: bool = False,
-) -> dict[str, Any]:
-  """Wire the synthesis DAG onto an existing Beam Pipeline.
-
-    Returns a metadata dict with the reference digest, run id, and
-    handles to the resulting PCollections (`valid`, `dlq`) for callers
-    that want to attach further transforms (metrics, additional sinks).
-
-    ``label_prefix`` namespaces every transform label so N tables can
-    share ONE pipeline (ADR 0030 single-job relational mode); ``fk_side``
-    is that mode's parent-keys side input (`AsSingleton` of a list of
-    ``{"cols", "keys"}`` edge payloads, ADR 0031) — it defers the child's
-    engine build to the first bundle (`GenerateRecordsDoFn.expect_fk_side`).
-    ``requests`` is ADR 0036's DRIVEN-child alternative: a PCollection of
-    request dicts (`_fanout_requests`) that REPLACES the driver-built
-    ``Create(request_specs)`` below — a driven child has no `--num_rows`
-    batch plan, only its parent's landed key batches.
-
-    ``defer_shared_writes`` leaves the three writes N tables share (the RAG
-    chunks, the DLQ, the validation_runs row) and the BLOCKER gate to the
-    caller: the result carries ``rag_chunks``, ``dlq`` and
-    ``validation_run`` for `build_relational_pipeline` to write ONCE per
-    destination (`_SharedWrites`; one load job per table per job, not one
-    per generated table).
-    """
-  for label, cols in (
-      ("identity_columns", config.identity_columns),
-      ("pk_columns", config.pk_columns),
-      ("pk_measure_columns", config.pk_measure_columns),
-  ):
-    if cols:
-      valid_columns = {c.name for c in config.table_schema.columns}
-      unknown = [c for c in cols if c not in valid_columns]
-      if unknown:
-        raise ValueError(f"{label} not found on {config.table_schema.fqn}: "
-                         f"{unknown}. Valid columns: {sorted(valid_columns)}")
-
-  digest = compute_reference_digest(reference_rows)
-  ctx = GenerationContext(
+def generation_context(config: PipelineConfig,
+                       reference_rows: list[dict]) -> GenerationContext:
+  """What an engine is set up with for one table: the launch's config and
+    the reference sample. Built here for the job, and by the launcher when
+    it asks an engine for its column plan before the job (ADR 0051)."""
+  return GenerationContext(
       table_schema=config.table_schema,
       reference_rows=reference_rows,
-      reference_digest=digest,
+      reference_digest=compute_reference_digest(reference_rows),
       pipeline_run_id=config.run_id,
       model_uri=config.model_uri,
       embedder_uri=config.embedder_uri,
@@ -360,7 +337,142 @@ def build_pipeline(
       candidate_keys=[dict(e) for e in config.candidate_keys],
       generator_config=config.generator_config,
       pool_store_key=config.pool_store_key,
+      adapter_store=config.adapter_store,
+      adapter_key=config.adapter_key,
+      landing_types=landing_type_columns(config.table_schema,
+                                         config.landing_schema),
   )
+
+
+@dataclass(frozen=True)
+class AdapterFit:
+  """One table's adapter fit as the launcher planned it (ADR 0054): what to
+    fit (``plan``, a `FitPlan` whose key the launch has already given the
+    model server and the engines), where adapters are kept (``store``) and
+    what fits one (``trainer``: NeMo Safe Synthesizer in a process of its
+    own, or the fake)."""
+
+  plan: Any
+  store: Any
+  trainer: Any
+
+
+def adapter_branch(p: beam.Pipeline,
+                   config: PipelineConfig,
+                   reference_rows: list[dict],
+                   fit: AdapterFit,
+                   label_prefix: str = ""):
+  """One table's fit branch (ADR 0054): one trigger element, one fit, one
+    row that says how it went.
+
+    The free-text pool branch's shape, for the same reason: fitted in an
+    engine's `setup()`, the adapter would be trained once per SDK process.
+    A root of its own, so no shuffle is added and nothing upstream has to
+    finish first; what waits on it is the generation, through a side input
+    (`build_pipeline`'s ``adapter_gate``)."""
+  return (p
+          | f"{label_prefix}AdapterTrigger" >> beam.Create([None])
+          | f"{label_prefix}FitAdapter" >> beam.ParDo(
+              FitAdapterDoFn(
+                  fit.plan,
+                  reference_rows,
+                  fit.store,
+                  fit.trainer,
+                  model_client=config.model_client,
+                  log_table_prefix=config.log_table_prefix,
+              )))
+
+
+def _await_adapters(p: beam.Pipeline, requests, config: PipelineConfig,
+                    reference_rows: list[dict], adapter_fit: AdapterFit | None,
+                    adapter_gate, label_prefix: str):
+  """``requests``, held back until the adapter fits have finished (ADR
+    0054); unchanged when the launch has none.
+
+    ``adapter_gate`` is a job's fit rows when `build_relational_pipeline`
+    built the branches; otherwise this table's own branch is built here
+    from ``adapter_fit``. Like the pool gate, the AsList side input is a
+    runner-level barrier: no Generate bundle is scheduled, and so no model
+    server started, until the fits it names have finished and published."""
+  if adapter_gate is None and adapter_fit is not None:
+    adapter_gate = adapter_branch(p, config, reference_rows, adapter_fit,
+                                  label_prefix)
+  if adapter_gate is None:
+    return requests
+  return requests | f"{label_prefix}AwaitAdapters" >> beam.Map(
+      lambda spec, _adapters: spec, _adapters=beam.pvalue.AsList(adapter_gate))
+
+
+def build_pipeline(
+    p: beam.Pipeline,
+    *,
+    reference_rows: list[dict],
+    config: PipelineConfig,
+    landing_sink: beam.PTransform,
+    dlq_sink: beam.PTransform,
+    validation_runs_sink: beam.PTransform | None = None,
+    rag_chunks_sink: beam.PTransform | None = None,
+    freetext_pools_store: Any = None,
+    source_value_store: Any = None,
+    label_prefix: str = "",
+    fk_side: Any = None,
+    requests: Any = None,
+    defer_shared_writes: bool = False,
+    adapter_fit: AdapterFit | None = None,
+    adapter_gate: Any = None,
+    planned: Any = None,
+    parent_run: Any = None,
+) -> dict[str, Any]:
+  """Wire the synthesis DAG onto an existing Beam Pipeline.
+
+    Returns a metadata dict with the reference digest, run id, and
+    handles to the resulting PCollections (`valid`, `dlq`) for callers
+    that want to attach further transforms (metrics, additional sinks).
+
+    ``label_prefix`` namespaces every transform label so N tables can
+    share ONE pipeline (ADR 0030 single-job relational mode); ``fk_side``
+    is that mode's parent-keys side input (`AsSingleton` of a list of
+    ``{"cols", "keys"}`` edge payloads, ADR 0031) — it defers the child's
+    engine build to the first bundle (`GenerateRecordsDoFn.expect_fk_side`).
+    ``requests`` is ADR 0036's DRIVEN-child alternative: a PCollection of
+    request dicts (`_fanout_requests`) that REPLACES the driver-built
+    ``Create(request_specs)`` below — a driven child has no `--num_rows`
+    batch plan, only its parent's landed key batches. ``planned`` is that
+    child's plan, the singleton its keys' draws add up to
+    (`_driven_requests`), and ``parent_run`` its driving parent's
+    `validation_runs` row: with them the child's own row is held to the
+    rows it was really to land, and fails with its parent when the parent
+    landed none (ADR 0039).
+
+    ``defer_shared_writes`` leaves the three writes N tables share (the RAG
+    chunks, the DLQ, the validation_runs row) and the BLOCKER gate to the
+    caller: the result carries ``rag_chunks``, ``dlq`` and
+    ``validation_run`` for `build_relational_pipeline` to write ONCE per
+    destination (`_SharedWrites`; one load job per table per job, not one
+    per generated table).
+
+    ``adapter_fit`` (ADR 0054, `b5_nemo_safe_synthesizer`) adds this table's
+    fit branch and makes its generation wait on it. ``adapter_gate`` is the
+    relational form: the PCollection of EVERY table's fit rows, built by
+    `build_relational_pipeline`, which this table's generation waits on in
+    place of a branch of its own. A fit takes the whole GPU and so does the
+    model server the first generation starts, so no table generates before
+    every table is fitted.
+    """
+  for label, cols in (
+      ("identity_columns", config.identity_columns),
+      ("pk_columns", config.pk_columns),
+      ("pk_measure_columns", config.pk_measure_columns),
+  ):
+    if cols:
+      valid_columns = {c.name for c in config.table_schema.columns}
+      unknown = [c for c in cols if c not in valid_columns]
+      if unknown:
+        raise ValueError(f"{label} not found on {config.table_schema.fqn}: "
+                         f"{unknown}. Valid columns: {sorted(valid_columns)}")
+
+  ctx = generation_context(config, reference_rows)
+  digest = ctx.reference_digest
 
   if requests is None:
     requests = _default_requests(p, config, label_prefix)
@@ -412,6 +524,9 @@ def build_pipeline(
             )))
     requests = requests | f"{label_prefix}AwaitFreeTextPools" >> beam.Map(
         lambda spec, _pools: spec, _pools=beam.pvalue.AsList(pool_rows))
+
+  requests = _await_adapters(p, requests, config, reference_rows, adapter_fit,
+                             adapter_gate, label_prefix)
 
   generated = (
       requests
@@ -466,6 +581,14 @@ def build_pipeline(
 
   # Landing sink — valid, unique records only.
   _ = uniq["unique"] | f"{label_prefix}WriteLanding" >> landing_sink
+  if config.truncate_empty_landing:
+    # The write replaces the table's rows through its load job, and no row
+    # is no load job: what an earlier launch landed would stay.
+    _ = (
+        uniq["unique"]
+        | f"{label_prefix}CountLanded" >> beam.combiners.Count.Globally()
+        | f"{label_prefix}TruncateEmptyLanding" >> beam.ParDo(
+            TruncateEmptyLandingDoFn(config.landing_table)))
 
   # DLQ — flatten every failure tag (five with the FK gate wired),
   # then normalize the heterogeneous envelopes into the uniform
@@ -534,6 +657,11 @@ def build_pipeline(
             ),
             valid_count=beam.pvalue.AsSingleton(valid_count),
             dlq_by_rule=beam.pvalue.AsSingleton(dlq_by_rule),
+            **{
+                name: beam.pvalue.AsSingleton(side) for name, side in (
+                    ("planned", planned),
+                    ("parent_run", parent_run)) if side is not None
+            },
         ))
     if not defer_shared_writes:
       write_result = summary_rows | f"{label_prefix}WriteValidationRun" >> validation_runs_sink
@@ -645,7 +773,14 @@ class FkEdgeSpec:
   # with the driving edge, so its remaining columns are CO-PARTITIONED —
   # joined on the shared values instead of drawn from a pool.
   mode: str = "side_input"
+  # Fanout edges only (ADR 0036 D7). A request of a driven child holds
+  # about `rows_per_batch` child rows, `generation.batch_size` as a root's
+  # does: keys with few children are packed up to it and a key with more is
+  # cut into slices of it. `keys_per_batch` is the most keys one request
+  # carries, whatever their rows: the bound on the candidates that ride
+  # with them (ADR 0037 §7).
   keys_per_batch: int = 100
+  rows_per_batch: int = DEFAULT_CONFIG.generation.batch_size
   # ADR 0037 — conditional edges only. `overlap` is the child columns
   # this edge shares with the driving edge (child names, in
   # `child_cols` order); the rest come from a parent row that holds the
@@ -686,6 +821,10 @@ class TableSpec:
   freetext_pools_store: Any = None
   source_value_store: Any = None
   parent_edges: tuple[FkEdgeSpec, ...] = ()
+  # ADR 0054 — this table's adapter fit (`AdapterFit`), None for every
+  # engine but `b5_nemo_safe_synthesizer` and for a table with no model
+  # column.
+  adapter_fit: Any = None
   # ADR 0038 — what the full-source measurement forced on this table's
   # DECLARED relationship model. The launcher collects them across
   # every spec and announces the launch's adjustments once.
@@ -826,7 +965,7 @@ def _candidate_rank(element: tuple, run_id: str) -> tuple:
 def _conditional_candidates(parent_valid, edge: FkEdgeSpec, prefix: str,
                             run_id: str) -> Any:
   """One conditional edge's co-parent → ``(join_key, [rest_value, …])``
-    (design 2026-09-11 §4).
+    (ADR 0037).
 
     ``join_key`` is the edge's SHARED columns (the ones the driving key
     already fixes), ``rest_value`` everything else the edge owns, so the
@@ -922,22 +1061,48 @@ def _fanout_requests(
     parent_valid,
     edge: FkEdgeSpec,
     prefix: str,
-    mean_fanout: float,
+    fanout: dict,
     conditional: tuple[tuple[int, FkEdgeSpec, Any], ...] = (),
     run_id: str = "",
 ) -> Any:
-  """The parent's landed key tuples as key-batch requests for a DRIVEN
-    child (ADR 0036): project, Distinct only when the tuple lacks the
-    parent PK, join each conditional edge's candidates on the shared
-    columns (ADR 0037), Reshuffle off the parent's write path, batch.
+  """`_driven_requests`, without the plan."""
+  return _driven_requests(parent_valid, edge, prefix, fanout, conditional,
+                          run_id)[0]
 
-    Each request carries ``n`` — the batch's EXPECTED child-row count
-    (``len(keys) * mean_fanout``, never below 1) — alongside ``keys``.
-    ``GenerateRecordsDoFn`` prefers ``keys`` for actual generation, but
+
+def _driven_requests(
+    parent_valid,
+    edge: FkEdgeSpec,
+    prefix: str,
+    fanout: dict,
+    conditional: tuple[tuple[int, FkEdgeSpec, Any], ...] = (),
+    run_id: str = "",
+) -> tuple[Any, Any]:
+  """The parent's landed key tuples as requests for a DRIVEN child (ADR
+    0036): project, Distinct only when the tuple lacks the parent PK, join
+    each conditional edge's candidates on the shared columns (ADR 0037),
+    read each key's fan-out, Reshuffle off the parent's write path, batch
+    by ROWS.
+
+    A request holds about ``edge.rows_per_batch`` child rows (ADR 0036 D7).
+    A key's fan-out is the first draw of its own seed (`key_rows`), so it
+    is known here, before any engine sees the key: keys with few children
+    are packed, and a key with more than a request holds is cut into
+    slices, each its own request on whichever worker takes it. Batching by
+    a key COUNT sized from the mean fan-out made one hot key one request:
+    two keys of 846 held 83 % of a table's rows and ran for six hours each
+    on one worker while three others had nothing to do (2026-12-15).
+
+    Each request carries ``n``, the child rows it is for (never below 1),
+    alongside ``keys``. ``GenerateRecordsDoFn`` generates from ``keys``;
     the BLOCKER gate weights an ``engine_failure`` DLQ envelope by
-    ``raw_request["n"]`` (`_dlq_rule_weight`): without it, a crashed key
-    batch would count as a single lost row instead of the ~mean_fanout
-    rows it was expected to produce.
+    ``raw_request["n"]`` (`_dlq_rule_weight`), so a crashed request counts
+    as the rows it was for and not as one.
+
+    Returns ``(requests, planned)``. ``planned`` is the one-element
+    PCollection `_FanoutStats` gives: ``(keys, keys with no child, rows,
+    most rows on one key)``. Its ``rows`` is what the child is to land,
+    which its `validation_runs` row is held to.
     """
   keys = parent_valid | f"{prefix}FanoutKeys" >> beam.Map(
       lambda r, rc=edge.ref_cols: tuple(
@@ -966,14 +1131,177 @@ def _fanout_requests(
         _key_by_overlap, positions=positions, paired=paired)
     keys = _attach_matches(keyed, candidates, cond, cond_prefix)
     paired = True
+  rows_per_item = max(1, int(edge.rows_per_batch))
+  sized = keys | f"{prefix}FanoutRows" >> beam.ParDo(
+      _KeyRowsDoFn(fanout, run_id, paired=paired))
+  planned = _log_fanout_planned(sized, edge, prefix, fanout, rows_per_item)
   batches = (
-      keys
+      sized
+      | f"{prefix}FanoutSlices" >> beam.FlatMap(
+          _key_slices, rows_per_item=rows_per_item)
       | f"{prefix}FanoutReshuffle" >> beam.Reshuffle()
-      | f"{prefix}FanoutBatch" >> beam.BatchElements(
-          min_batch_size=edge.keys_per_batch,
-          max_batch_size=edge.keys_per_batch))
+      | f"{prefix}FanoutBatch" >> beam.ParDo(
+          _PackSlicesDoFn(rows_per_item, edge.keys_per_batch)))
   return batches | f"{prefix}FanoutRequests" >> beam.Map(
-      _fanout_request_payload, mean_fanout=mean_fanout, paired=paired)
+      _fanout_request_payload, paired=paired), planned
+
+
+class _PackSlicesDoFn(beam.DoFn):
+  """Key slices into requests: as many as fit ``rows`` child rows, and
+    never more than ``keys`` of them.
+
+    A slice is at most ``rows`` long (`spans_of`), so a request never holds
+    more; a key with no child adds no row, so the keys with none, four in
+    five on a sparse edge, ride along up to the key bound instead of
+    costing a request each. `BatchElements` with a size function is not
+    used: after the first batch of a bundle it replays that batch's size as
+    the next target, and a slice longer than a small first batch then
+    flushes a batch with nothing in it.
+    """
+
+  def __init__(self, rows: int, keys: int) -> None:
+    super().__init__()
+    self._rows_cap = max(1, int(rows))
+    self._keys_cap = max(1, int(keys))
+    self._batch: list = []
+    self._rows = 0
+
+  def start_bundle(self):
+    self._batch, self._rows = [], 0
+
+  def process(self, element):  # pylint: disable=arguments-differ
+    n = int(element[2])
+    if self._batch and (self._rows + n > self._rows_cap or
+                        len(self._batch) >= self._keys_cap):
+      yield self._take()
+    self._batch.append(element)
+    self._rows += n
+
+  def finish_bundle(self):
+    if self._batch:
+      yield GlobalWindows.windowed_value_at_end_of_window(self._take())
+
+  def _take(self) -> list:
+    batch, self._batch, self._rows = self._batch, [], 0
+    return batch
+
+
+class _KeyRowsDoFn(beam.DoFn):
+  """Each driving key with the child rows it gets: ``(element, rows)``.
+
+    The fan-out is drawn from the key's own seed (`key_rows`), which is the
+    draw the engine makes again when it generates the key, so the two
+    agree. The plan is built once per worker, from the payload every
+    engine of this table reads (`GenerationContext.fanout`).
+    """
+
+  def __init__(self, fanout: dict, run_id: str, *, paired: bool) -> None:
+    super().__init__()
+    self._fanout = fanout
+    self._run_id = run_id
+    self._paired = paired
+    self._plan: FanoutPlan | None = None
+
+  def setup(self):
+    self._plan = FanoutPlan.from_payload(self._fanout)
+
+  def process(self, element):  # pylint: disable=arguments-differ
+    plan = self._plan
+    assert plan is not None
+    if self._paired:
+      key, matches = element
+      candidates = [matches.get(edge.id) or [] for edge in plan.conditional]
+    else:
+      key, candidates = element, None
+    yield element, key_rows(plan, tuple(key), self._run_id, candidates)
+
+
+def _key_slices(sized: tuple, rows_per_item: int):
+  """``(element, offset, n, rows)`` for each slice of one key: one for a
+    key a request holds, several for a key with more children (`spans_of`).
+    """
+  element, rows = sized
+  for offset, n in spans_of(rows, rows_per_item):
+    yield element, offset, n, rows
+
+
+class _FanoutStats(beam.CombineFn):
+  """``(keys, keys with no child, rows, most rows on one key)`` over a
+    driven child's keys."""
+
+  def create_accumulator(self):  # pylint: disable=arguments-differ
+    return (0, 0, 0, 0)
+
+  def add_input(self, mutable_accumulator, element):  # pylint: disable=arguments-differ
+    keys, zero, rows, most = mutable_accumulator
+    n = int(element[1])
+    return keys + 1, zero + (n == 0), rows + n, max(most, n)
+
+  def merge_accumulators(self, accumulators):  # pylint: disable=arguments-differ
+    keys = zero = rows = most = 0
+    for a_keys, a_zero, a_rows, a_most in accumulators:
+      keys, zero, rows = keys + a_keys, zero + a_zero, rows + a_rows
+      most = max(most, a_most)
+    return keys, zero, rows, most
+
+  def extract_output(self, accumulator):  # pylint: disable=arguments-differ
+    return accumulator
+
+
+def _log_fanout_planned(sized, edge: FkEdgeSpec, prefix: str, fanout: dict,
+                        rows_per_item: int):
+  """One ``fk_fanout_planned`` milestone per driven child (ADR 0036 D7):
+    the rows its keys were DRAWN for, beside the rows the launch projected
+    from the mean fan-out, and how hot its hottest key is. A fan-out with
+    a long tail has a mean no sample of keys reproduces; this is the
+    number the child's requests add up to. Two global combines beside the
+    request stream, each one accumulator a bundle. Returns the first, the
+    child's plan."""
+  stats = sized | f"{prefix}FanoutStats" >> beam.CombineGlobally(_FanoutStats())
+  split = (
+      sized
+      | f"{prefix}FanoutHot" >> beam.Filter(
+          lambda element, cap=rows_per_item: len(spans_of(element[1], cap)) > 1)
+      | f"{prefix}FanoutHotCount" >> beam.combiners.Count.Globally())
+  _ = stats | f"{prefix}FanoutPlanned" >> beam.Map(
+      _emit_fanout_planned,
+      split=beam.pvalue.AsSingleton(split),
+      mean_fanout=FanoutPlan.from_payload(fanout).histogram.mean,
+      parent=edge.parent_table or edge.parent_landing,
+      child=prefix.rstrip("/"),
+      rows_per_item=rows_per_item)
+  return stats
+
+
+def _emit_fanout_planned(stats: tuple, *, split: int, mean_fanout: float,
+                         parent: str, child: str, rows_per_item: int) -> None:
+  keys, zero, rows, most = stats
+  projected = round(keys * mean_fanout)
+  fields: dict[str, Any] = {}
+  if projected and rows < projected * ROW_SHORTFALL_TOLERANCE:
+    # A mean a few keys carry: a sample of keys rarely holds one of them.
+    fields = {
+        "drawn_share": round(rows / projected, 4),
+        "note": "these keys were drawn for fewer rows than the mean fan-out "
+                "projects: the mean is carried by a few source keys, which a "
+                "draw of this many keys rarely holds. rows is what the table "
+                "is to land, and what its validation_runs row is held to",
+    }
+  log_milestone(
+      "fk_fanout_planned",
+      level=logging.WARNING if split else logging.INFO,
+      table=parent,
+      child=child,
+      keys=int(keys),
+      zero_keys=int(zero),
+      rows=int(rows),
+      projected_rows=projected,
+      max_key_rows=int(most),
+      max_key_share=round(most / rows, 4) if rows else 0.0,
+      split_keys=int(split),
+      rows_per_request=rows_per_item,
+      **fields,
+  )
 
 
 # `ApproximateUnique` sample size for an anchor that is not the parent
@@ -1038,16 +1366,19 @@ def _emit_parent_key_collapse(landed: int, expected: int, *, parent: str,
   )
 
 
-def _fanout_request_payload(ks: list, mean_fanout: float, *,
-                            paired: bool) -> dict:
-  """One key-batch request. Stable ``batch_id`` — never Python's
-    process-salted `hash()` — so a retried bundle reproduces the same
-    seed (`derive_batch_seed`).
+def _fanout_request_payload(items: list, *, paired: bool) -> dict:
+  """One request of a driven child, from the key slices batched into it
+    (``(element, offset, n, rows)`` each). Stable ``batch_id`` — never
+    Python's process-salted `hash()` — so a retried bundle reproduces the
+    same seed (`derive_batch_seed`).
 
     63 bits, not 32: at the 100M-key ceiling a 32-bit id collides on the
     birthday bound long before the batch count does, and two batches
     sharing an id share a seed. The final ``>> 1`` keeps it positive so it
-    survives a BigQuery INT64 round trip in a DLQ envelope.
+    survives a BigQuery INT64 round trip in a DLQ envelope. The id is the
+    hash of the first key, and of where its slice starts when that is not
+    the key's first child: the slices of one hot key are requests of their
+    own, with seeds of their own.
 
     ``paired`` says whether a conditional join ran, so the elements are
     ``(key, matches)`` pairs rather than bare key tuples. It is a
@@ -1059,28 +1390,38 @@ def _fanout_request_payload(ks: list, mean_fanout: float, *,
 
     When paired, the payload gains ``"matches": {edge_id:
     [candidates_for_key_0, …]}``, POSITIONALLY aligned with ``keys`` — an
-    unmatched key holds ``[]`` rather than disappearing. Otherwise the
-    payload is byte for byte what ADR 0036 produced, so no downstream
-    seed moves.
+    unmatched key holds ``[]`` rather than disappearing.
+
+    ``"spans"`` (ADR 0036 D7) is there only when a key of the request is a
+    slice: ``[offset, n]`` per key, aligned with ``keys``. A request of
+    whole keys is what ADR 0036 produced, with ``n`` the rows its keys were
+    drawn for instead of their number times the mean fan-out.
     """
-  keys = [key for key, _ in ks] if paired else list(ks)
+  elements = [element for element, _, _, _ in items]
+  keys = [key for key, _ in elements] if paired else list(elements)
+  first_offset = items[0][1]
+  identity = repr(keys[0]) if not first_offset else repr(
+      (keys[0], first_offset))
   batch_id = (
       int.from_bytes(
-          hashlib.blake2b(repr(keys[0]).encode(), digest_size=8).digest(),
-          "big") >> 1)
+          hashlib.blake2b(identity.encode(), digest_size=8).digest(), "big") >>
+      1)
   payload = {
       "batch_id": batch_id,
       "keys": keys,
-      "n": max(1, round(len(ks) * mean_fanout)),
+      "n": max(1, sum(n for _, _, n, _ in items)),
   }
+  if any(n != rows for _, _, n, rows in items):
+    payload["spans"] = [[offset, n] for _, offset, n, _ in items]
   if not paired:
     return payload
   # Every element carries every edge id (each one went through the same
   # `_attach_matches` chain), so this is O(keys x edges) with O(1)
   # membership — and it still holds if a future chain skips one.
-  edge_ids = dict.fromkeys(edge_id for _, matches in ks for edge_id in matches)
+  edge_ids = dict.fromkeys(
+      edge_id for _, matches in elements for edge_id in matches)
   payload["matches"] = {
-      edge_id: [matches.get(edge_id, []) for _, matches in ks]
+      edge_id: [matches.get(edge_id, []) for _, matches in elements]
       for edge_id in edge_ids
   }
   return payload
@@ -1260,8 +1601,10 @@ def _side_input_pools(side_input_edges: list[tuple[int, FkEdgeSpec, Any]],
 
 
 def _route_parent_edges(spec: TableSpec, valid_by_landing: dict[str, Any],
-                        prefix: str) -> tuple[Any, Any]:
-  """``(fk_side, requests)`` for one table (ADR 0036/0037). The three
+                        prefix: str) -> tuple[Any, Any, Any, str]:
+  """``(fk_side, requests, planned, driving parent)`` for one table (ADR
+    0036/0037); the last two are None and "" for a table no parent drives
+    (`_driven_requests`). The three
     paths are independent, and a STAR-schema child takes two of them at
     once: a fanout edge supplies the request stream (with its conditional
     edges' candidates already joined on), while independent edges keep
@@ -1281,18 +1624,36 @@ def _route_parent_edges(spec: TableSpec, valid_by_landing: dict[str, Any],
                      f"edge needs PipelineConfig.fanout set (ADR 0036)")
   fk_side = _side_input_pools(side_input_edges, prefix)
   if fanout_edge is None or fanout_payload is None:
-    return fk_side, None
+    return fk_side, None, None, ""
   edge, parent = fanout_edge
-  mean_fanout = FanoutPlan.from_payload(fanout_payload).histogram.mean
-  requests = _fanout_requests(
+  requests, planned = _driven_requests(
       parent,
       edge,
       prefix,
-      mean_fanout,
+      fanout_payload,
       conditional=tuple(conditional_edges),
       run_id=spec.config.run_id,
   )
-  return fk_side, requests
+  return fk_side, requests, planned, edge.parent_landing
+
+
+def _adapter_gate(p: beam.Pipeline, specs: Sequence[TableSpec]):
+  """Every table's fit branch as ONE PCollection of fit rows, or None when
+    no table has one (ADR 0054). Each branch keeps its table's label; the
+    Flatten is not a shuffle. Every table of the job waits on it, a table
+    with no adapter of its own included: its free-text ladder would start
+    the model server beside a fit."""
+  branches = [
+      adapter_branch(p, spec.config, spec.reference_rows, spec.adapter_fit,
+                     f"{spec.config.landing_table.rsplit('.', 1)[-1]}/")
+      for spec in specs
+      if spec.adapter_fit is not None
+  ]
+  if not branches:
+    return None
+  if len(branches) == 1:
+    return branches[0]
+  return branches | "AdapterFits" >> beam.Flatten()
 
 
 def build_relational_pipeline(
@@ -1328,10 +1689,12 @@ def build_relational_pipeline(
   valid_by_landing: dict[str, Any] = {}
   results: dict[str, dict[str, Any]] = {}
   writes = _SharedWrites()
+  adapter_gate = _adapter_gate(p, specs)
   for spec in specs:
     name = spec.config.landing_table.rsplit(".", 1)[-1]
     prefix = f"{name}/"
-    side, requests = _route_parent_edges(spec, valid_by_landing, prefix)
+    side, requests, planned, driving = _route_parent_edges(
+        spec, valid_by_landing, prefix)
     result = build_pipeline(
         p,
         reference_rows=spec.reference_rows,
@@ -1346,6 +1709,9 @@ def build_relational_pipeline(
         fk_side=side,
         requests=requests,
         defer_shared_writes=True,
+        adapter_gate=adapter_gate,
+        planned=planned,
+        parent_run=results.get(driving, {}).get("validation_run"),
     )
     results[spec.config.landing_table] = result
     valid_by_landing[spec.config.landing_table] = result["valid"]
@@ -1625,14 +1991,25 @@ def _dlq_rule_weight(envelope: dict) -> tuple[str, int]:
 ROW_SHORTFALL_TOLERANCE = 0.9
 
 
-def _log_row_shortfall(summary, *, tolerance: float) -> None:
-  """`row_projection_shortfall` when ``valid_count / num_rows_requested``
-    is under ``tolerance`` — the run produced materially fewer rows than
-    the launch projected (ADR 0039), whatever the BLOCKER gate said."""
+def _log_row_shortfall(summary,
+                       *,
+                       tolerance: float,
+                       rows_planned: int | None = None) -> None:
+  """`row_projection_shortfall` when the table's valid rows are under
+    ``tolerance`` of what it was to land (ADR 0039), whatever the BLOCKER
+    gate said.
+
+    What it was to land is ``rows_planned`` for a driven child, the rows
+    its parent keys were drawn for (`fk_fanout_planned`), and the launch's
+    request otherwise. Held to the request, a child whose edge has a long
+    tail read as 24 % landed when every row it was drawn for had landed:
+    the request is keys times the MEAN fan-out, and the mean is carried by
+    keys a draw rarely holds (2026-12-17)."""
   requested = summary.num_rows_requested
-  if requested <= 0:
+  planned = requested if rows_planned is None else rows_planned
+  if planned <= 0:
     return
-  ratio = summary.valid_count / requested
+  ratio = summary.valid_count / planned
   if ratio >= tolerance:
     return
   log_milestone(
@@ -1640,16 +2017,19 @@ def _log_row_shortfall(summary, *, tolerance: float) -> None:
       level=logging.WARNING,
       table=summary.landing_table,
       requested=requested,
+      planned=planned,
       valid_count=summary.valid_count,
       dlq_count=summary.dlq_count,
       ratio=round(ratio, 4),
       tolerance=tolerance,
       status=summary.status,
-      note="the table landed materially fewer valid rows than the "
-      "launch requested; the status is unchanged (this is not a gate). "
-      "Read the launch's row_projection block and "
-      "model_adjustment_descendant_rows for the sizing, and dlq_by_rule "
-      "for the rows that diverted",
+      note="the table landed materially fewer valid rows than it was to "
+      "land (planned: the rows its parent keys were drawn for when a "
+      "parent drives it, the launch's request otherwise). A table that "
+      f"lands none is {STATUS_FAILED_NO_ROWS}; short of that the status "
+      "is unchanged (this is not a gate). Read dlq_by_rule for the rows "
+      "that diverted and the table's generation milestones for the rows "
+      "its engine did not produce",
   )
 
 
@@ -1670,6 +2050,8 @@ def _build_validation_run_row(
     source_repeat_share: float | None = None,
     repeat_share_tolerance: float,
     write_status_reason: bool = True,
+    rows_planned: int | None = None,
+    empty_parent: str = "",
 ) -> dict:
   """Driver of the single validation_runs row (side inputs are singletons).
 
@@ -1693,6 +2075,8 @@ def _build_validation_run_row(
       excluded_blocker_rules=excluded_blocker_rules,
       source_repeat_share=source_repeat_share,
       repeat_share_tolerance=repeat_share_tolerance,
+      rows_planned=rows_planned,
+      empty_parent=empty_parent,
   )
   if summary.source_repeat_share is not None:
     log_milestone(
@@ -1713,8 +2097,29 @@ def _build_validation_run_row(
         within_tolerance=summary.repeat_share_within_tolerance,
         excluded_blocker_rules=summary.excluded_blocker_rules,
     )
-  _log_row_shortfall(summary, tolerance=ROW_SHORTFALL_TOLERANCE)
+  _log_row_shortfall(
+      summary, tolerance=ROW_SHORTFALL_TOLERANCE, rows_planned=rows_planned)
+  if summary.status == STATUS_FAILED_NO_ROWS:
+    log_milestone(
+        "table_landed_no_rows",
+        level=logging.ERROR,
+        table=landing_table,
+        requested=num_rows,
+        planned=num_rows if rows_planned is None else rows_planned,
+        dlq_count=summary.dlq_count,
+        reason=summary.status_reason,
+    )
   return summary.to_bq_row(with_status_reason=write_status_reason)
+
+
+def _empty_parent(parent_run: dict | None) -> str:
+  """The driving parent's landing table when it failed with no valid row,
+    else "". A parent that passed with none had none to land, and neither
+    has its child."""
+  if (not parent_run or parent_run.get("status") == STATUS_PASSED or
+      parent_run.get("valid_count")):
+    return ""
+  return str(parent_run.get("landing_table") or "its driving parent")
 
 
 class _BuildValidationRunDoFn(beam.DoFn):
@@ -1758,7 +2163,12 @@ class _BuildValidationRunDoFn(beam.DoFn):
     self._worker = {"job_id": job_id, "generator_version": worker_version}
 
   # pylint: disable-next=arguments-renamed  # Beam passes the element positionally
-  def process(self, unused_seed, valid_count=None, dlq_by_rule=None):
+  def process(self,
+              unused_seed,
+              valid_count=None,
+              dlq_by_rule=None,
+              planned=None,
+              parent_run=None):
     if self._prebuilt_row is not None:
       row = dict(self._prebuilt_row)
     else:
@@ -1766,6 +2176,9 @@ class _BuildValidationRunDoFn(beam.DoFn):
           unused_seed,
           valid_count=valid_count,
           dlq_by_rule=dlq_by_rule,
+          # `_FanoutStats`: (keys, keys with no child, rows, most on a key).
+          rows_planned=None if planned is None else int(planned[2]),
+          empty_parent=_empty_parent(parent_run),
           **self._row_kwargs)
     if self._record is not None:
       row.update(self._record.columns)
@@ -1774,7 +2187,8 @@ class _BuildValidationRunDoFn(beam.DoFn):
 
 
 class _BlockerGateDoFn(beam.DoFn):
-  """Fails the Dataflow job when the run summary tripped the BLOCKER gate.
+  """Fails the Dataflow job when the run summary tripped the BLOCKER gate,
+    or its table landed none of the rows it was to land (`FAILED_NO_ROWS`).
 
     With ``fail_job=False`` (a whole-model batch) it logs
     ``blocker_gate_recorded`` and yields instead.
@@ -1796,19 +2210,25 @@ class _BlockerGateDoFn(beam.DoFn):
 
   # pylint: disable-next=arguments-renamed  # Beam passes the element positionally
   def process(self, row: dict, wait_on_write=None):  # pylint: disable=unused-argument
-    if row.get("status") == STATUS_FAILED_BLOCKER and not self._fail_job:
+    status = row.get("status")
+    if status in GATE_FAILED_STATUSES and not self._fail_job:
       log_milestone(
           "blocker_gate_recorded",
           level=logging.ERROR,
           table=(row.get("landing_table") or "").rsplit(".", 1)[-1],
           run_id=row.get("run_id"),
+          status=status,
           blocker_count=row.get("blocker_count"),
           observed=row.get("observed_blocker_ratio"),
           gate=row.get("blocker_failure_ratio"),
       )
-    elif row.get("status") == STATUS_FAILED_BLOCKER:
+    elif status == STATUS_FAILED_BLOCKER:
       raise BlockerThresholdExceeded(
           f"run_id={row.get('run_id')} blocker_count={row.get('blocker_count')} "
           f"observed={row.get('observed_blocker_ratio')} > "
           f"gate={row.get('blocker_failure_ratio')} (env={row.get('env')})")
+    elif status == STATUS_FAILED_NO_ROWS:
+      raise TableLandedNoRows(
+          f"run_id={row.get('run_id')} table={row.get('landing_table')} "
+          f"{row.get('status_reason') or 'landed none of its rows'}")
     yield row

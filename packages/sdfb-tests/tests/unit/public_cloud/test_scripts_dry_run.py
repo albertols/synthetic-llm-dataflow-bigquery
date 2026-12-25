@@ -189,6 +189,28 @@ def test_stage_models_dry_run_submits_build():
   assert "_MODELS_BUCKET=sdfb-e2e-test123-models" in r.stdout
 
 
+def test_the_nemo_base_model_is_staged_at_a_pinned_revision_and_verified():
+  cfg = yaml.safe_load(
+      (GCP_DIR / "cloudbuild" / "stage_nemo_model.yaml").read_text())
+  script = " ".join(s.get("script", "") for s in cfg["steps"])
+  # A revision and the weights' checksums: a setup download is repeatable.
+  assert re.search(r'REVISION = "[0-9a-f]{40}"', script)
+  assert len(re.findall(r'"[0-9a-f]{64}"', script)) == 2
+  assert "hashlib.sha256" in script and "sys.exit(1)" in script
+  # The path names the family NeMo Safe Synthesizer picks its template by.
+  assert "/workspace/models/smollm3/3b/v1" in script
+  upload = " ".join(cfg["steps"][1]["args"])
+  assert "gs://${_MODELS_BUCKET}/synthetic/models/" in upload
+  assert cfg["options"]["logging"] == "CLOUD_LOGGING_ONLY"
+
+  r = run_script("05b_stage_nemo_model.sh")
+  assert r.returncode == 0, r.stderr
+  assert "builds submit" in r.stdout and "stage_nemo_model.yaml" in r.stdout
+  assert "_MODELS_BUCKET=sdfb-e2e-test123-models" in r.stdout
+  assert ("gs://sdfb-e2e-test123-models/synthetic/models/smollm3/3b/v1/"
+          in r.stdout)
+
+
 def test_build_image_cloudbuild_yaml_builds_mainline_dockerfile_unmodified():
   cfg = yaml.safe_load(
       (GCP_DIR / "cloudbuild" / "build_image.yaml").read_text())
@@ -224,6 +246,16 @@ def test_build_and_template_scripts_dry_run():
   assert ("_IMAGE_URI=us-central1-docker.pkg.dev/sdfb-e2e-test123/sdfb/"
           "sdfb-python:testtag") in r.stdout
   assert "_GIT_COMMIT=" in r.stdout and "_GIT_BRANCH=" in r.stdout
+
+  # ADR 0054: the b5 worker image, on top of the one just built, under its
+  # own image name at the same tag.
+  r = run_script("06b_build_nemo_image.sh")
+  assert r.returncode == 0, r.stderr
+  assert "builds submit" in r.stdout and "build_nemo_image.yaml" in r.stdout
+  assert ("_NEMO_IMAGE_URI=us-central1-docker.pkg.dev/sdfb-e2e-test123/sdfb/"
+          "sdfb-python-nemo:testtag") in r.stdout
+  assert ("_IMAGE_URI=us-central1-docker.pkg.dev/sdfb-e2e-test123/sdfb/"
+          "sdfb-python:testtag") in r.stdout
 
   r = run_script("07_build_flex_template.sh")
   assert r.returncode == 0, r.stderr

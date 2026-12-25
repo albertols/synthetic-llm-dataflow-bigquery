@@ -17,7 +17,7 @@ import {
  * another) and a mode (dark by default; light or "system" on request), both
  * stored per browser. The stamps on <html> are updated synchronously in the
  * setters, before children re-render, so canvas renderers that read tokens
- * (ECharts, deck.gl, mermaid) see the new values on their next effect.
+ * (ECharts, deck.gl) see the new values on their next effect.
  */
 export function ThemeProvider({ children }: { children: ReactNode }) {
   const [head] = useState(readBrandHead);

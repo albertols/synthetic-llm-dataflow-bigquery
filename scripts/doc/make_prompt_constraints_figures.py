@@ -16,7 +16,7 @@
     uv run --no-sync python3 scripts/doc/make_prompt_constraints_figures.py
 
 Writes PNGs into docs/designs/assets/ for
-docs/designs/2026-08-10-prompt-constraints.md.
+ADR 0024 (its design document is at tag v0.14.0).
 
   1. prompt-constraints-evidence.png (MEASURED) — the three 0%-recall
      columns fail through three different mechanisms while six more sit at

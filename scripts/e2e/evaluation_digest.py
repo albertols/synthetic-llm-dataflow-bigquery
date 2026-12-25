@@ -202,7 +202,7 @@ _KNOB_KEYS = frozenset({
     "row_structure", "row_structure_llm", "min_value_count",
     "closed_vocabulary_unseen_mass", "freetext_expansion", "pool_seed_strategy",
     "prompt_constraints", "free_text_pool_max", "pool_values_per_call",
-    "pool_parallel_choices", "pool_stagnation_window",
+    "pool_parallel_choices", "pool_max_sequences", "pool_stagnation_window",
     "pool_stagnation_min_novel", "pool_format_collapse_rounds",
     "source_domain_cap", "free_text_unique_ratio", "free_text_min_mean_len",
     "free_text_max_categories", "rag_row_docs_limit",

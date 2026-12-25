@@ -1,0 +1,34 @@
+# Claim: multi runs one Python process per vCPU, and the GPU still has one
+# vLLM server. Each process builds its own engine.
+# Code: sdfb_beam/cli/run_pipeline.py (sdk_containers);
+#       sdfb_beam/handlers/vllm_client.py::_PortMutex
+...@_style
+direction: right
+
+single: "sdk_containers=single" {
+  class: group
+  direction: down
+  p: "One Python process\none engine, 8 threads, one GIL" {class: beam}
+  v: "One vLLM server\non the GPU" {
+    class: [vllm; with-icon]
+    width: 260
+    icon: ../icons/vLLM-Logo.png
+  }
+  p -> v: "HTTP" {class: flow}
+}
+multi: "sdk_containers=multi (default)" {
+  class: group
+  direction: down
+  p: "One Python process per vCPU\none engine and one GIL each" {
+    class: beam
+    style.multiple: true
+  }
+  m: "First process starts the server,\nthe others wait and reuse it" {class: code}
+  v: "One vLLM server\non the GPU" {
+    class: [vllm; with-icon]
+    width: 260
+    icon: ../icons/vLLM-Logo.png
+  }
+  p -> m: {class: flow}
+  m -> v: "HTTP" {class: flow}
+}

@@ -1,0 +1,42 @@
+# Claim: on a Mac the unchanged pipeline runs in one process, against a local
+# vLLM server and emulators of BigQuery and Cloud Storage.
+# Code: scripts/local/run_local.py, scripts/local/emulator_shims.py,
+#       scripts/local/compose.yaml, sdfb_beam/handlers/vllm_local_client.py
+...@_style
+direction: down
+
+run: "run_local.py\nthe pipeline, one process" {
+  class: [beam; with-icon]
+  icon: ../icons/beam-firefly-mascot.png
+  width: 300
+}
+disk: "models/\ndownloaded once" {
+  class: [data; with-icon]
+  icon: ../icons/folder.svg
+  width: 240
+}
+llm: "vllm-metal\n127.0.0.1:8000" {
+  class: [vllm; with-icon]
+  icon: ../icons/vLLM-Logo.png
+  width: 240
+}
+vm: "Colima VM" {
+  class: [data; group]
+  direction: right
+  bq: "BigQuery emulator\n127.0.0.1:9050" {
+    class: [gcp; with-icon]
+    icon: ../icons/BigQuery-512-color.svg
+    width: 240
+  }
+  gcs: "GCS emulator\n127.0.0.1:4443" {
+    class: [gcp; with-icon]
+    icon: ../icons/Cloud_Storage-512-color.svg
+    width: 240
+  }
+  gcs -> bq: "load jobs" {class: flow}
+}
+
+run -> llm: "guided JSON" {class: flow}
+run -> vm.bq: "queries" {class: flow}
+run -> vm.gcs: "files to load" {class: flow}
+disk -> llm: "weights" {class: flow}

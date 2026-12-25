@@ -31,11 +31,7 @@ export type ImageVisual = {
   caption?: string;
 };
 
-export type SectionVisual =
-  | ImageVisual
-  | { kind: "mermaid"; chart: string; ariaLabel: string; caption?: string }
-  | { kind: "adr-map" }
-  | { kind: "figure-mosaic" };
+export type SectionVisual = ImageVisual | { kind: "adr-map" } | { kind: "figure-mosaic" };
 
 export type DesignSection = {
   number: number;
@@ -57,25 +53,6 @@ export function designUrl(anchor?: string): string {
   return `${repoBlobUrl(DESIGN_PATH)}${anchor ? `#${anchor}` : ""}`;
 }
 
-/** DESIGN.md §12's first diagram, copied verbatim. */
-const GUI_CHART = `flowchart LR
-  classDef beam  fill:#eb6834,color:#fff,stroke:#b44f26
-  classDef cpu   fill:#1baf7a,color:#fff,stroke:#127a55
-  classDef store fill:#2a78d6,color:#fff,stroke:#1d5599
-
-  JOB["🔀 Dataflow job<br/>generate + validate"]:::beam
-  BQ[("🗄️ project tables<br/>quality, evaluation,<br/>source stats")]:::store
-  WEB["⚙️ browser app<br/>holds no credentials"]:::cpu
-  BFF["⚙️ local BFF<br/>named queries only"]:::cpu
-  CAP["🛡️ dry run<br/>+ bytes cap"]:::cpu
-  MOCK[("📄 seeded mock<br/>fixtures")]:::store
-
-  JOB -->|"FILE_LOADS"| BQ
-  WEB -->|"query name<br/>+ parameters"| BFF
-  BFF -->|"DATA_SOURCE=bigquery"| CAP
-  CAP -->|"read-only SELECT"| BQ
-  BFF -->|"DATA_SOURCE=mock"| MOCK`;
-
 export const DESIGN_SECTIONS: readonly DesignSection[] = [
   {
     number: 1,
@@ -83,10 +60,14 @@ export const DESIGN_SECTIONS: readonly DesignSection[] = [
     anchor: "1-architecture-and-the-cpugpu-split",
     quote: {
       kind: "claim",
-      text: "one Dataflow job reads a bounded sample, touches the GPU a bounded number of times, and writes validated rows; nothing leaves the project.",
+      text: "one Dataflow job reads a bounded sample, calls the GPU a bounded number of times and writes validated rows. Nothing leaves the project.",
       source: "DESIGN.md",
     },
-    visual: { kind: "image", file: "architecture-overview.png", alt: "Architecture overview" },
+    visual: {
+      kind: "image",
+      file: "architecture-overview.svg",
+      alt: "One Dataflow job between BigQuery tables, with a vLLM server on the GPU",
+    },
   },
   {
     number: 2,
@@ -94,13 +75,13 @@ export const DESIGN_SECTIONS: readonly DesignSection[] = [
     anchor: "2-engines-and-the-llm-as-a-distribution-estimator",
     quote: {
       kind: "claim",
-      text: "the LLM is asked what values a column can take, once, and rows are then sampled without it.",
+      text: "the engine asks the LLM once which values a column can take, and then samples rows without it.",
       source: "DESIGN.md",
     },
     visual: {
       kind: "image",
-      file: "generation-plan-routing.png",
-      alt: "generation_plan — how every column gets its synthesis strategy",
+      file: "engines-overview.svg",
+      alt: "b1_rag and b2_library build value pools and sample every row without the model; b5 fine-tunes once per table",
     },
     explore: { label: "Explore the RAG layer", target: { tab: "rag" } },
   },
@@ -110,20 +91,20 @@ export const DESIGN_SECTIONS: readonly DesignSection[] = [
     anchor: "3-serving-a-vllm-server-owned-by-the-engine",
     quote: {
       kind: "claim",
-      text: "each worker runs one vLLM OpenAI-compatible server, started by the first model call and sized to the GPU it finds",
+      text: "each worker runs one vLLM server, which the first model call starts and sizes to the GPU it finds.",
       source: "DESIGN.md",
     },
     more: [
       {
         kind: "claim",
-        text: "Beam's handlers run inference over a `PCollection` of prompts; here the prompts are decided one at a time by a loop that reads the previous answer, and a Beam graph has no loop.",
+        text: "Beam's handlers need every prompt before inference starts. Here, each answer decides the next prompt, and a Beam graph has no loop.",
         source: "DESIGN.md",
       },
     ],
     visual: {
       kind: "image",
-      file: "runtime-fleet-topology.png",
-      alt: "One worker pool, every stage — what Dataflow starts for a run, and what each GPU worker pulls",
+      file: "vllm-start-sequence.svg",
+      alt: "The first model call copies the weights and starts the vLLM server; later calls only send requests",
     },
     explore: {
       label: "Serving knobs",
@@ -136,7 +117,7 @@ export const DESIGN_SECTIONS: readonly DesignSection[] = [
     anchor: "4-relational-generation",
     quote: {
       kind: "claim",
-      text: "a child table is generated from its parent's landed keys, so the parent/child ratio, the child's key uniqueness and referential integrity hold by construction rather than by rejection.",
+      text: "the job generates a child table from the landed keys of its parent. The ratio, the key uniqueness and the referential integrity hold by construction.",
       source: "DESIGN.md",
     },
     visual: {
@@ -144,7 +125,7 @@ export const DESIGN_SECTIONS: readonly DesignSection[] = [
       file: "fanout-generation.png",
       alt: "Parent-driven fan-out",
       caption:
-        "Left: a child's size is the parent key count times the source's children-per-parent histogram, zero bucket included, so it is derived and not requested. Right: inside one parent key, drawing the key-completing cells at random collides; drawing them without replacement never does.",
+        "Left: the parent keys and the source's children-per-parent histogram give the size of a child table. Right: random draws inside one parent key collide, and draws without replacement never do.",
     },
     explore: {
       label: "Relational knobs",
@@ -164,7 +145,7 @@ export const DESIGN_SECTIONS: readonly DesignSection[] = [
       kind: "image",
       file: "stats-inverse-cdf.png",
       alt: "Inverse transform sampling through the 11-point decile vector",
-      caption: "Uniform-in-range sampling flattens a skewed column; sampling through its deciles preserves the shape.",
+      caption: "Uniform sampling flattens a skewed column; sampling through its quantiles keeps the shape.",
     },
     explore: {
       label: "Source-stats knobs",
@@ -177,7 +158,7 @@ export const DESIGN_SECTIONS: readonly DesignSection[] = [
     anchor: "6-throughput",
     quote: {
       kind: "claim",
-      text: "with the model called a bounded number of times, the job's time is CPU generation and shuffle, not the GPU.",
+      text: "the time of a job goes to CPU generation and shuffle, not to the GPU.",
       source: "DESIGN.md",
     },
     visual: {
@@ -185,7 +166,7 @@ export const DESIGN_SECTIONS: readonly DesignSection[] = [
       file: "throughput-where-time-went.png",
       alt: "Where time went",
       caption:
-        "Warming the pools removes only the pool branch; CPU generation and the uniqueness shuffle dominate both the cold and the warm job.",
+        "Stored pools remove only the pool branch. CPU generation and the uniqueness shuffle dominate both jobs.",
     },
     explore: {
       label: "Fleet knobs",
@@ -198,13 +179,13 @@ export const DESIGN_SECTIONS: readonly DesignSection[] = [
     anchor: "7-validation-and-the-dead-letter-queue",
     quote: {
       kind: "claim",
-      text: "no row is dropped silently; every rejection is queryable with its reason, and the audit row lands even when the run fails.",
+      text: "no row is dropped silently. Every rejection has a reason you can query, and the summary row lands even when the run fails.",
       source: "DESIGN.md",
     },
     visual: {
       kind: "image",
-      file: "validation-guardrails.png",
-      alt: "Three lines of defense — the guardrail between the LLM and the lakehouse",
+      file: "validation-lines.svg",
+      alt: "Valid rows land, rejected rows go to the DLQ, and the blocker gate runs after the load commits",
     },
     explore: {
       label: "Guardrail knobs",
@@ -245,7 +226,7 @@ export const DESIGN_SECTIONS: readonly DesignSection[] = [
     anchor: "10-figure-provenance",
     quote: {
       kind: "lead",
-      text: "Every figure is generated by a committed script and is shared with the design document that owns it; none was drawn for this page, and this page types no measured number of its own.",
+      text: "Every figure has a source in the repository, and this page types no measured number of its own.",
       source: "DESIGN.md",
     },
     visual: { kind: "figure-mosaic" },
@@ -256,7 +237,7 @@ export const DESIGN_SECTIONS: readonly DesignSection[] = [
     anchor: "11-evaluation-sdfb-evaluation",
     quote: {
       kind: "claim",
-      text: "evaluation is a separate CPU job, after generation, that scores each unit of the synthetic data against the full source and says whether the distance is more than sampling noise; it never gates or fails the generation run.",
+      text: "a separate CPU job scores the landed tables against the full source. It never fails the generation run.",
       source: "DESIGN.md",
     },
     visual: {
@@ -273,16 +254,13 @@ export const DESIGN_SECTIONS: readonly DesignSection[] = [
     anchor: "12-platform-gui",
     quote: {
       kind: "claim",
-      text: "a self-hosted app reads this project's BigQuery tables through named, read-only, bytes-capped queries; it writes nothing, and the pipeline does not depend on it.",
+      text: "a self-hosted app reads the project's BigQuery tables through named, read-only queries with a bytes cap. It writes nothing, and the pipeline does not depend on it.",
       source: "DESIGN.md",
     },
     visual: {
-      kind: "mermaid",
-      chart: GUI_CHART,
-      ariaLabel:
-        "The Dataflow job writes the project tables with FILE_LOADS. The browser app sends a query name and parameters to the local BFF, which dry-runs and caps the bytes before a read-only SELECT, or serves seeded mock fixtures.",
-      caption:
-        "Nothing points back from the GUI to the job: the pipeline writes its tables as before, and the GUI only reads them.",
+      kind: "image",
+      file: "gui-read-path.svg",
+      alt: "The browser sends a query name to a local backend, which reads BigQuery or serves mock data",
     },
   },
 ];

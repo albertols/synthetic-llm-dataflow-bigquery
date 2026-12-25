@@ -292,7 +292,7 @@ def _ctx_with_conditional(*, nullable: bool) -> GenerationContext:
 
 
 class TestConditionalMatchesNullPolicy:
-  """ADR 0037 / design 2026-09-11 §4 "NULL policy (ruling B)": a key
+  """ADR 0037 "NULL policy (ruling B)": a key
     with no candidate on a non-nullable conditional edge never reaches
     the engine — it is dropped, counted, and diverted as `fk.unmatched`
     before `generate_for_keys` is called."""

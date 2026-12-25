@@ -28,6 +28,7 @@ import { readToken, useTheme } from "@/lib/theme";
 import { FieldSelect } from "../FieldSelect";
 import { callBudget, idealRounds, inferPoolRoute, reuseAt, ROUTE_LABELS, type PoolRoute } from "../lib/pools";
 import { FREE_TEXT_POOL_MAX, type RagModel } from "../useRagModel";
+import { POOL_PREVIEW_VALUES, PoolValues } from "./PoolValues";
 
 const ROW_PRESETS = [1_000_000, 10_000_000, 100_000_000];
 
@@ -457,20 +458,11 @@ function PoolPreview({ pools }: { pools: readonly FreetextPool[] }) {
           onChange={setColumn}
         />
         <p className="text-xs text-text-3">
-          The first 24 of {formatCount(pool.distinct)} in insertion order. Rows draw from them uniformly, with
-          replacement.
+          The first {POOL_PREVIEW_VALUES} of {formatCount(pool.distinct)} in insertion order. Rows draw from them
+          uniformly, with replacement.
         </p>
       </div>
-      <ul className="flex flex-wrap gap-1.5" aria-label={`First values of the ${pool.column} pool`}>
-        {pool.values.slice(0, 24).map((v, i) => (
-          <li
-            key={`${v}-${i}`}
-            className="rounded-sm border border-border bg-surface-2 px-1.5 py-0.5 font-mono text-xs text-text-1"
-          >
-            {v}
-          </li>
-        ))}
-      </ul>
+      <PoolValues pool={pool} />
     </div>
   );
 }

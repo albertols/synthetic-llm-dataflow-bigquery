@@ -561,6 +561,12 @@ def test_generate_for_keys_lays_the_rows_over_the_parent_keys():
   # The model's columns keep their dependence under the keys.
   assert _corr(out, "QTY", "COST") > 0.9
   assert out == _dump(engine.generate_for_keys(keys, cfg))
+  # Slices of a key's children (ADR 0036 D7): two requests, each with its
+  # own slice of every key, give the children one request gives.
+  children = sorted((r["PID"], r["CAT"]) for r in out)
+  sliced = [(r["PID"], r["CAT"]) for span in ((0, 1), (1, 2)) for r in _dump(
+      engine.generate_for_keys(keys, cfg, spans=[span] * len(keys)))]
+  assert sorted(sliced) == children
   with pytest.raises(RuntimeError, match="fanout"):
     plain = B3DiffusionEngine()
     plain.setup(

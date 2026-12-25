@@ -39,6 +39,8 @@ from hypothesis import strategies as st
 from sdfb_beam.cli import run_pipeline as rp
 from sdfb_core.contracts.relationships import (RelationshipError,
                                                RelationshipRegistry)
+from sdfb_core.engines.b5_nemo_safe_synthesizer.artifact import BASE_FAMILIES
+from sdfb_core.engines.b5_nemo_safe_synthesizer.engine import ENGINE_NAME
 from sdfb_core.launch.batches import plan_model_launch
 from sdfb_tests.launch_surface import generator_flags
 from sdfb_tests.model_fixtures import forest_model_text
@@ -314,6 +316,60 @@ def test_a_config_file_the_model_dag_cannot_launch_is_refused(text, message):
     M.planning_inputs(_PARAMS, text)
 
 
+# -- b5's base model, checked when the launch is planned (ADR 0054) ----------
+_GEMMA = "gs://models/synthetic/models/gemma4/e4b-it/v1/"
+_SMOLLM3 = "gs://models/synthetic/models/smollm3/3b/v1/"
+_B5 = {**_PARAMS, "engine": "b5_nemo_safe_synthesizer"}
+
+
+def test_the_mirror_names_the_engine_and_families_sdfb_core_has():
+  assert M.NEMO_ENGINE == ENGINE_NAME
+  assert M.NEMO_BASE_FAMILIES == BASE_FAMILIES
+
+
+@pytest.mark.parametrize(
+    "params, text",
+    [
+        (_B5, None),
+        (_B5, "serving: {model_uri: gs://models/synthetic/models/m/v1/}\n"),
+        (_PARAMS, "generation: {engine: b5_nemo_safe_synthesizer}\n"),
+    ],
+    ids=["param-overlay", "file-model", "file-engine"],
+)
+def test_a_b5_base_model_that_names_no_family_is_refused(
+    params, text, deployed):
+  layers = M.load_layers(deployed(SDFB_MODEL_URI=_GEMMA))
+  with pytest.raises(M.PlanError, match="holds none of tinyllama"):
+    M.check_nemo_base(params, text, layers)
+
+
+@pytest.mark.parametrize(
+    "params, text",
+    [
+        (_B5, f"serving: {{model_uri: '{_SMOLLM3}'}}\n"),
+        ({
+            **_B5, "client_type": "fake"
+        }, None),
+        (_PARAMS, None),
+        (_B5, "generation: {engine: b1_rag}\n"),
+    ],
+    ids=["file-model-names-smollm3", "fake-client", "b1", "file-engine-b1"],
+)
+def test_a_launch_b5_can_fine_tune_or_that_is_not_b5_is_planned(
+    params, text, deployed):
+  layers = M.load_layers(deployed(SDFB_MODEL_URI=_GEMMA))
+  M.check_nemo_base(params, text, layers)
+
+
+def test_the_overlay_model_serves_b5_when_it_names_a_family(deployed):
+  M.check_nemo_base(_B5, None, M.load_layers(deployed()))
+
+
+def test_a_section_that_is_no_mapping_is_refused(deployed):
+  with pytest.raises(M.PlanError, match="section 'generation' must be"):
+    M.check_nemo_base(_B5, "generation: b5\n", M.load_layers(deployed()))
+
+
 @pytest.mark.parametrize(
     "uri",
     ["", "config/relationships", "gs://b/rel/", "config/relationships/m.yaml"])
@@ -414,7 +470,14 @@ def test_the_stores_are_omitted_when_the_import_left_them_empty(deployed):
         "gpu": "t4"
     }, "n1-standard-8", M.T4_ACCELERATOR),
     ({
+        "gpu": "a100"
+    }, "a2-highgpu-1g", M.A100_ACCELERATOR),
+    ({
         "client_type": "fake"
+    }, "e2-standard-8", None),
+    ({
+        "client_type": "fake",
+        "gpu": "a100"
     }, "e2-standard-8", None),
 ])
 def test_the_environment_follows_the_gpu_and_the_client(params, machine,
@@ -532,7 +595,8 @@ def test_the_module_needs_only_the_standard_library_and_yaml():
       if isinstance(node, ast.ImportFrom) and node.module
   }
   assert imported <= {
-      "collections", "dataclasses", "hashlib", "os", "re", "typing", "yaml"
+      "collections", "dataclasses", "hashlib", "json", "os", "re", "typing",
+      "yaml"
   }
   # A DAGs-folder file naming the scheduler and "dag" is parsed as a DAG.
   assert "airflow" not in _MIRROR.read_text(encoding="utf-8").lower()

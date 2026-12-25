@@ -1,38 +1,34 @@
 # ADR 0010 — M4 local smoke test via MLX, not DirectRunner-with-Docker
 
-- **Status**: superseded by [ADR 0047](0047-local-macos-inference-and-emulators.md) (2026-12-02)
-
-> **Superseded.** This record is kept as history. The in-process MLX client it introduced (`client_type=mlx`, `MLXModelClient`, the `mlx` extra, `scripts/hello_synthetic_mlx.py` and `docs/M4_LOCAL_SMOKE.md`) was removed when ADR 0047's local stack replaced it: `client_type=vllm_local` runs the production client over a local vllm-metal server, with guided JSON and the production request, which the MLX path never had. Option 2 below ("vLLM on Metal … experimental at best") is the judgement that changed; the measurement behind the change is [the server bake-off](../designs/2026-12-01-local-llm-server-bakeoff.md). Day-to-day commands: [`docs/LOCAL_STACK.md`](../LOCAL_STACK.md).
+**Status:** SUPERSEDED (2026-12-02) by [ADR 0047](0047-local-macos-inference-and-emulators.md). Kept for what it explored.
+**Full text:** [v0.14.0](https://github.com/albertols/synthetic-llm-dataflow-bigquery/blob/v0.14.0/docs/adr/0010-m4-local-smoke-mlx.md)
 
 ## Context
 
-We want a fast iteration loop on the M4 against a real LLM, without burning Dataflow time on every prompt change. Three candidate approaches:
+A prompt change needed a test against a real LLM on an Apple Silicon Mac, without a Dataflow job each time. Three ways were compared:
 
-1. **DirectRunner with the production GPU Docker image** — would replicate production. But DirectRunner runs in the local Python process, not a container; and the production image is CUDA-based, which Apple Silicon cannot execute. Not viable.
-
-2. **vLLM-on-M4 (CPU mode or Metal)** — vLLM officially targets CUDA. CPU mode exists but is impractically slow; Metal support is experimental at best. Not viable for daily iteration.
-
-3. **MLX-backed `ModelClient`** — Apple's framework, fast on M-series via Metal, reads HF-layout safetensors directly. Same `ModelClient` Protocol as `VLLMModelClient`, so the engine and the rest of the pipeline don't know which one is in use.
+| Option | Verdict then |
+| :-- | :-- |
+| DirectRunner with the production GPU image | Not possible. DirectRunner runs in the local Python process, not in a container. The image needs CUDA, which Apple Silicon cannot run. |
+| vLLM on the Mac | Not usable each day. vLLM targets CUDA, its CPU mode was too slow, and Metal support was experimental at best. |
+| A `ModelClient` over [MLX](https://github.com/ml-explore/mlx) | **Chosen.** Fast on Metal, and it reads the same safetensors files as vLLM. The engine sees the same protocol ([ADR 0006](0006-generation-engine-abc.md)). |
 
 ## Decision
 
-The M4 local smoke loop uses **`MLXModelClient`** (`packages/sdfb-beam/src/sdfb_beam/handlers/mlx_client.py`) backed by `mlx-lm`. Three layers of validation:
+An in-process client, `MLXModelClient` (`client_type=mlx`), with `mlx-lm` as an extra for Apple Silicon only. The test loop had three levels:
 
-- **L1**: pure-Python tests (no LLM, `FakeModelClient`).
-- **L2**: `scripts/hello_synthetic_mlx.py` — minimal real-LLM smoke, no Beam.
-- **L3**: `sdfb_beam.cli.run_pipeline --runner DirectRunner --client_type mlx` — full DAG with real LLM, no Docker.
-
-`mlx-lm` is gated behind a `[mlx]` extra in `packages/sdfb-beam/pyproject.toml` with `sys_platform == 'darwin' and platform_machine == 'arm64'` markers — no-op on Linux CI runners.
+1. Pure Python tests with `FakeModelClient`.
+2. One script with a real LLM and no Beam.
+3. The whole DAG on DirectRunner with a real LLM and no Docker.
 
 ## Consequences
 
-- **Enables**: ~30-second iteration loop on M4 with real LLM output, validates the engine + Pydantic + Pandera chain against actual model behavior (not just `FakeModelClient`'s deterministic stubs).
-- **Costs**: model output quality on M4 (E4B 4.5B) is lower than the production target (26B-A4B MoE) — schema conformance will be worse, throughput lower, fidelity weaker. Smoke results are directional, not authoritative.
-- **Forbids**: claiming production parity from M4 smoke results. The GPU image and vLLM behavior can only be validated on Dataflow (a CI-built image + a real GPU run, e.g. a `public_cloud/deploy/gcp/run_e2e.sh` tier).
+- One iteration took about 30 seconds. It checked the engine, Pydantic and Pandera against real model answers, not against fixed ones.
+- The Mac ran Gemma 4 E4B, a weaker model than the 26B production target. Its results gave a direction, never proof of production quality.
+- Only a Dataflow run could test the GPU image and vLLM. That is still true for the CUDA path.
 
-## Related
+## Why it was replaced
 
-- `docs/M4_LOCAL_SMOKE.md` — operational runbook.
-- `docs/MODEL_LAYOUT.md` — weight layout (MLX reads the same HF layout vLLM expects).
-- [ADR 0006](0006-generation-engine-abc.md) — `ModelClient` Protocol that makes vLLM ↔ MLX swappable.
-- [ADR 0008](0008-ci-driven-builds.md) — why no local image build, even on M4.
+The judgement on the second option changed. The [server comparison](../designs/2026-12-01-local-llm-server-bakeoff.md) gave vLLM on Metal (vllm-metal) the production request, and it passed 7 of 7 gates.
+
+The local stack now runs the production client against that server (`client_type=vllm_local`). It sends the production request with guided JSON, which the MLX path never had. The MLX client, its extra and its script are removed. Commands: [`LOCAL_STACK.md`](../LOCAL_STACK.md).

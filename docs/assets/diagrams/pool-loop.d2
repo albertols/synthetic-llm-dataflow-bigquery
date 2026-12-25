@@ -1,0 +1,28 @@
+# Claim: the answer to one model call decides whether there is a next call,
+# so the calls cannot be a PCollection of prompts.
+# Code: sdfb_core/engines/b1_rag/engine.py::_pool_llm_yield,
+#       _build_free_text_pools, _pool_target
+...@_style
+direction: right
+
+prompt: "Pool prompt\nsame text each round" {class: code}
+vllm: "vLLM server\nJSON schema of the column" {
+  class: [vllm; with-icon]
+  width: 330
+  icon: ../icons/vLLM-Logo.png
+}
+filter: "Keep new values in\nthe right format" {class: code}
+full: "Pool full?" {class: data; shape: diamond}
+rows: "Sample rows\nNumPy, no model" {class: code}
+store: "Stored pools\nBigQuery" {
+  class: [gcp; with-icon]
+  width: 230
+  icon: ../icons/BigQuery-512-color.svg
+}
+prompt -> vllm: "ask for n values" {class: flow}
+vllm -> filter: "answer" {class: flow}
+filter -> full: {class: flow}
+full -> prompt: "no: next sampling level" {class: flow}
+full -> rows: "yes" {class: flow}
+full -> store: "yes" {class: flow}
+store -> rows: "next run: no model call" {class: wait}

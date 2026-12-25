@@ -48,6 +48,7 @@ import os
 import shutil
 import subprocess
 import sys
+from collections.abc import Mapping
 
 from sdfb_beam.handlers.vllm_client import (DEFAULT_PORT,
                                             DEFAULT_STARTUP_TIMEOUT_S,
@@ -80,6 +81,7 @@ class VLLMLocalModelClient(VLLMModelClient):
       port: int = DEFAULT_PORT,
       host: str = "127.0.0.1",
       startup_timeout_s: float = DEFAULT_STARTUP_TIMEOUT_S,
+      server_flags: Mapping[str, str | bool] | None = None,
   ) -> None:
     """Configure the client; nothing starts until the first generation.
 
@@ -93,6 +95,8 @@ class VLLMLocalModelClient(VLLMModelClient):
             gpu_memory_utilization: share of unified memory for the server.
             port / host: where the server listens.
             startup_timeout_s: readiness-poll budget.
+            server_flags: more flags for the server's command line
+                (`serving.vllm_server_args`), which win over the two above.
         """
     if model_uri.startswith("gs://"):
       raise ValueError(
@@ -110,7 +114,8 @@ class VLLMLocalModelClient(VLLMModelClient):
         vllm_server_kwargs=server_kwargs,
         port=port,
         host=host,
-        startup_timeout_s=startup_timeout_s)
+        startup_timeout_s=startup_timeout_s,
+        server_flags=server_flags)
     # Always a directory served in place, so the name is known now and not
     # only once setup has run: the foreground runner (scripts/local/
     # serve_llm.py) builds the command without starting anything.
@@ -133,8 +138,13 @@ class VLLMLocalModelClient(VLLMModelClient):
         "--port",
         str(self.port),
     ]
-    for key, value in self.vllm_server_kwargs.items():
-      cmd.extend([f"--{key}", str(value)])
+    # The context is capped at the checkpoint's own, as in production: a
+    # model shorter than serving.vllm_max_model_len needs no flag of its own.
+    for key, value in self._capped_server_kwargs().items():
+      # True is a flag that takes no value, as in the production client.
+      cmd.extend([f"--{key}"] if value is True else [f"--{key}", str(value)])
+    self._note_served_context(cmd)
+    cmd.extend(self._lora_flags())
     return cmd
 
   def _spawn_server(self) -> None:
@@ -146,7 +156,7 @@ class VLLMLocalModelClient(VLLMModelClient):
     logger.info("Spawning local vLLM server: %s", " ".join(cmd))
     # The executable is run directly, not through a wrapper, so the
     # inherited teardown's SIGTERM reaches the server itself.
-    self._server = subprocess.Popen(cmd, env=server_environment())  # pylint: disable=consider-using-with
+    self._server = self._start_server(cmd, server_environment())
     # An in-process runner does not promise a DoFn teardown; a server that
     # outlives the launch would keep the checkpoint in memory.
     atexit.register(_terminate, self._server)

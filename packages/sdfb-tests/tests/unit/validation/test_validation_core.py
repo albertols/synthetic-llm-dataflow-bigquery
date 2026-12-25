@@ -14,7 +14,7 @@
 """Unit tests for the pure-Python Mode-A validation core (M1 §12).
 
 Design: docs/DESIGN.md §4 Relational generation
-(ADR 0031, 0037, 0038).
+(ADR 0031, 0037, 0038, 0039).
 """
 
 # Test module: pytest fixtures and white-box access are intentional.
@@ -31,10 +31,12 @@ from sdfb_core.record import SCHEMA_PATH
 from sdfb_core.validation import (
     BLOCKER_RULE_IDS,
     STATUS_FAILED_BLOCKER,
+    STATUS_FAILED_NO_ROWS,
     STATUS_FAILED_PREFLIGHT,
     STATUS_PASSED,
     STATUS_REASON_MAX,
     BlockerThresholdExceeded,
+    TableLandedNoRows,
     Thresholds,
     blocker_gate_reason,
     build_run_summary,
@@ -557,10 +559,81 @@ def test_a_preflight_reason_is_cut_to_the_column_budget():
   assert row["status"] == "FAILED_PREFLIGHT" and row["dlq_by_rule"] == "{}"
 
 
-def test_the_committed_schema_has_the_reason_column_last_and_the_three_statuses(
+def test_the_committed_schema_has_the_reason_column_last_and_the_four_statuses(
 ):
   schema = json.loads((_ROOT / SCHEMA_PATH).read_text())
   assert len(schema) == 36 and schema[-1]["name"] == "status_reason"
   assert schema[-1]["mode"] == "NULLABLE" and schema[-1]["type"] == "STRING"
   status = next(c for c in schema if c["name"] == "status")
-  assert status["description"] == "PASSED | FAILED_BLOCKER | FAILED_PREFLIGHT."
+  assert status["description"] == (
+      "PASSED | FAILED_BLOCKER | FAILED_NO_ROWS | FAILED_PREFLIGHT.")
+
+
+# -- a table that lands none of its rows fails (ADR 0039, 2026-12-17) --------
+
+
+def _no_rows(**kwargs):
+  return build_run_summary(
+      run_id="r",
+      reference_digest="d",
+      thresholds=Thresholds(env="dev", blocker_failure_ratio=1.0),
+      landing_table="p.land.T_G",
+      **{
+          "valid_count": 0,
+          "dlq_by_rule": {},
+          **kwargs
+      })
+
+
+def test_a_table_that_lands_none_of_its_requested_rows_fails():
+  """Two tables of five landed nothing and PASSED: with no row and no
+    DLQ row the BLOCKER ratio is 0/0 (2026-12-16)."""
+  s = _no_rows(num_rows_requested=2011)
+  assert s.status == STATUS_FAILED_NO_ROWS == "FAILED_NO_ROWS"
+  assert s.status_reason.startswith("no_rows: none of the 2011 rows")
+  assert "0 went to the DLQ" in s.status_reason
+  assert s.observed_blocker_ratio == 0.0 and s.blocker_count == 0
+  with pytest.raises(TableLandedNoRows, match="no_rows: none of the 2011"):
+    evaluate_blocker_gate(s)
+
+
+def test_the_rows_a_driven_table_was_drawn_for_are_what_it_is_held_to():
+  """A driven child's rows are its parent keys' own draws, not the mean
+    the launch projected: keys that all drew no child leave nothing to
+    land, and nothing has failed."""
+  drawn_none = _no_rows(num_rows_requested=3144, rows_planned=0)
+  assert drawn_none.status == STATUS_PASSED and drawn_none.status_reason is None
+  drawn_some = _no_rows(num_rows_requested=0, rows_planned=12)
+  assert drawn_some.status == STATUS_FAILED_NO_ROWS
+  assert "none of the 12 rows" in drawn_some.status_reason
+
+
+def test_a_table_whose_parent_landed_nothing_fails_with_it():
+  s = _no_rows(
+      num_rows_requested=3144, rows_planned=0, empty_parent="p.land.T_G")
+  assert s.status == STATUS_FAILED_NO_ROWS
+  assert s.status_reason.startswith("parent_empty: p.land.T_G landed no row")
+
+
+def test_a_table_with_rows_is_not_failed_for_an_empty_parent_or_a_plan():
+  s = _no_rows(valid_count=3, num_rows_requested=9, empty_parent="p.land.T_G")
+  assert s.status == STATUS_PASSED and s.status_reason is None
+
+
+def test_no_rows_fails_whatever_the_blocker_tier_and_a_blocker_keeps_its_name():
+  # dev's ratio of 1.0 never trips; a table with no row fails all the same.
+  assert _no_rows(num_rows_requested=5).status == STATUS_FAILED_NO_ROWS
+  # Every row a blocker, under a stricter tier: the gate's own verdict.
+  s = build_run_summary(
+      run_id="r",
+      reference_digest="d",
+      valid_count=0,
+      dlq_by_rule={"engine_failure": 5},
+      thresholds=Thresholds(env="prd", blocker_failure_ratio=0.01),
+      num_rows_requested=5)
+  assert s.status == STATUS_FAILED_BLOCKER
+  assert s.status_reason == blocker_gate_reason(s)
+
+
+def test_a_launch_that_asked_for_nothing_passes_with_nothing():
+  assert _no_rows().status == STATUS_PASSED

@@ -1007,19 +1007,20 @@ def test_fanout_request_payload_carries_matches_aligned_with_the_keys():
     plan with no conditional edge keeps today's payload byte for byte."""
   from sdfb_beam.pipeline import _fanout_request_payload
 
-  plain = _fanout_request_payload([("t1", "l1"), ("t2", "l2")],
-                                  2.0,
+  # Each item is one key's slice: (element, offset, rows of the slice, rows
+  # of the key). Two whole keys of two children each.
+  plain = _fanout_request_payload([(("t1", "l1"), 0, 2, 2),
+                                   (("t2", "l2"), 0, 2, 2)],
                                   paired=False)
-  assert "matches" not in plain
+  assert "matches" not in plain and "spans" not in plain
   assert plain["keys"] == [("t1", "l1"), ("t2", "l2")]
 
   paired = _fanout_request_payload(
-      [(("t1", "l1"), {
+      [((("t1", "l1"), {
           "(T,R)->right": [("r1",)]
-      }), (("t2", "l2"), {
+      }), 0, 2, 2), ((("t2", "l2"), {
           "(T,R)->right": []
-      })],
-      2.0,
+      }), 0, 2, 2)],
       paired=True,
   )
   assert paired["matches"] == {"(T,R)->right": [[("r1",)], []]}
@@ -1151,11 +1152,11 @@ def test_a_dict_valued_key_column_is_never_mistaken_for_matches():
   from sdfb_beam.pipeline import _fanout_request_payload
 
   ks = [(1, {"tier": "gold"}), (2, {"tier": "silver"})]
-  payload = _fanout_request_payload(ks, 2.0, paired=False)
+  payload = _fanout_request_payload([(k, 0, 2, 2) for k in ks], paired=False)
   assert "matches" not in payload
   assert payload["keys"] == ks
   # The batch_id hashes the WHOLE first key, not its first member.
-  scalar = _fanout_request_payload([1, 2], 2.0, paired=False)
+  scalar = _fanout_request_payload([(1, 0, 2, 2), (2, 0, 2, 2)], paired=False)
   assert payload["batch_id"] != scalar["batch_id"]
 
 

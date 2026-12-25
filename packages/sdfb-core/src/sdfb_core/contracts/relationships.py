@@ -134,7 +134,7 @@ class FkEdge(BaseModel):
   # False = documented-only: drawn in the card, never a source of keys.
   enforced: bool = True
   note: str = ""
-  # Design 2026-09-10 (ADR 0036): the edge whose parent keys this table
+  # ADR 0036: the edge whose parent keys this table
   # is generated FROM. Needed only when a child has several enforced
   # in-model edges; a lone edge drives by itself.
   drives: bool = False
@@ -503,7 +503,7 @@ class RelationshipRegistry:
         ``implied`` / ``independent`` / ``conditional`` are disjoint from
         it by construction.
 
-        So is every ``external`` edge (fix wave F3). Design 2026-09-11 §9
+        So is every ``external`` edge (fix wave F3). ADR 0037
         names an external overlap as a LIMITATION, not a stop, and none
         of the remedies above can be applied to one: an external edge
         never becomes ``implied`` (:meth:`edge_roles` assigns the role

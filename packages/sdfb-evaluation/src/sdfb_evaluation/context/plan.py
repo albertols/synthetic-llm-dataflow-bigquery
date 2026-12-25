@@ -145,8 +145,8 @@ distance is 0), then schema order — and every pair among them.
 Design: docs/designs/2026-07-07-evaluation-framework-design.md
 
 Design: docs/DESIGN.md §4 Relational generation; §5 Fidelity;
-§7 Validation and the dead-letter queue
-(ADR 0022, 0044, 0045).
+§7 Validation and the dead-letter queue; §11 Evaluation (sdfb-evaluation)
+(ADR 0022, 0044, 0045, 0051).
 """
 
 from __future__ import annotations
@@ -258,6 +258,9 @@ CENSUS_EXACT_FLOOR = 1000  # keys: a census this small is always exact
 LITERAL_MAX_DISTINCT = 50  # ADR 0022
 LITERAL_MIN_COUNT = 10  # the repo's k-anonymity floor
 CATEGORICAL_MAX_DISTINCT = 1000
+# The route a generation records for a column whose values it asked a model
+# for (the generator's `generation_plan` label; ADR 0051).
+MODEL_POOL_ROUTE = "freetext_llm_pool"
 UNIQUE_RATIO = 0.9
 TEXT_MIN_AVG_LENGTH = 20
 MAX_OUTPUT_COLUMNS = 10_000  # BigQuery's cap on a SELECT's columns
@@ -759,13 +762,22 @@ def _census_head(name: str, src_top: Sequence[tuple[Any, int]],
   return tuple(head)
 
 
-def _planned(column: ColumnPlan, src: Mapping[str, Any], syn: Mapping[str, Any],
-             rows: int) -> ColumnPlan:
+def _planned(column: ColumnPlan,
+             src: Mapping[str, Any],
+             syn: Mapping[str, Any],
+             rows: int,
+             route: str | None = None) -> ColumnPlan:
   non_null = max(rows - (src.get("null") or 0), 0)
   distinct = src.get("distinct")
   kind = column.kind
   if kind is ColumnKind.CATEGORICAL and not column.is_key:
     kind = string_kind(distinct, non_null, src.get("avg_len"))
+    # A column whose values the generation asked a model for is text,
+    # whatever its source's cardinality says: its landed values are not
+    # drawn from the source's list, so reading it as one fails category
+    # adherence by construction and leaves the text tests out.
+    if kind is ColumnKind.CATEGORICAL and route == MODEL_POOL_ROUTE:
+      kind = ColumnKind.TEXT
   top = _top_pairs(src.get("top"))
   grid = kind in _GRID_KINDS and not column.is_key
   coded = kind in _CODED_KINDS and not column.is_key
@@ -800,9 +812,12 @@ def _rows_read(stats: Mapping[str, Any]) -> float:
   return float(stats.get("rows_read", stats.get("rows") or 0))
 
 
-def apply_planning(cols: Sequence[ColumnPlan], src_stats: Mapping[str, Any],
-                   syn_stats: Mapping[str, Any], *,
-                   budget: Budget) -> list[ColumnPlan]:
+def apply_planning(cols: Sequence[ColumnPlan],
+                   src_stats: Mapping[str, Any],
+                   syn_stats: Mapping[str, Any],
+                   *,
+                   budget: Budget,
+                   routes: Mapping[str, str] | None = None) -> list[ColumnPlan]:
   """The provisional `cols` completed from the planning scans.
 
   `src_stats`/`syn_stats` are `parse_planning` results (optionally with
@@ -815,14 +830,22 @@ def apply_planning(cols: Sequence[ColumnPlan], src_stats: Mapping[str, Any],
   distinct keys is value-sampled (`budget.value_sample_rate`). A column
   expecting at most `CENSUS_EXACT_FLOOR` keys is always exact, whatever
   the share (a boolean or a small category never needs sampling).
+
+  `routes` is how the generation said it would produce each column
+  (`launch.column_routes`, column → route), when it said: a STRING column
+  it routed to the model's pool is text even where the source's
+  cardinality reads as a closed list. Without it every column is routed
+  from the statistics alone, as before.
   """
   src_columns = src_stats.get("columns") or {}
   syn_columns = syn_stats.get("columns") or {}
   rows = int(src_stats.get("rows") or 0)
+  routes = routes or {}
   planned = [
       _planned(c,
                src_columns.get(c.name) or {},
-               syn_columns.get(c.name) or {}, rows) for c in cols
+               syn_columns.get(c.name) or {}, rows, routes.get(c.name))
+      for c in cols
   ]
   rows_src, rows_syn = _rows_read(src_stats), _rows_read(syn_stats)
   eligible = [
@@ -1062,6 +1085,10 @@ class TablePlan:  # pylint: disable=too-many-instance-attributes  # the registry
   rows_synthetic: int | None = None
   sample_rate_source: float | None = None
   sample_rate_synthetic: float | None = None
+  # An offline fixture's closed sample (the local loop's `--eval_roots`):
+  # every child of every kept parent row is in the files and no child of
+  # a parent left out, so the relational pass reads its edges as whole.
+  closed_sample: bool = False
   source_drifted: bool | None = None
   reference_digest: str | None = None
   skip_reason: str | None = None
@@ -2218,6 +2245,12 @@ class _Planner:  # pylint: disable=too-many-instance-attributes  # holds one bui
     self.bytes["sample"] = self.bytes.get("sample", 0) + cost
     return keep / SAMPLE_MODULUS, temp
 
+  def _routes(self, work: _Work) -> dict[str, str]:
+    """How the generation said it would produce `work`'s columns (ADR 0051);
+    empty for a launch that recorded no plan."""
+    record = self.launch.record
+    return record.column_routes(work.landing) if record is not None else {}
+
   def census(self, works: Sequence[_Work]) -> None:
     """Max-min fair census shares: fixed shuffle first, then tables, then
     (inside `apply_planning`) columns."""
@@ -2227,7 +2260,11 @@ class _Planner:  # pylint: disable=too-many-instance-attributes  # holds one bui
     for work in works:
       assert work.src_stats is not None and work.syn_stats is not None
       exact = apply_planning(
-          work.cols_syn, work.src_stats, work.syn_stats, budget=unlimited)
+          work.cols_syn,
+          work.src_stats,
+          work.syn_stats,
+          budget=unlimited,
+          routes=self._routes(work))
       rows = (_rows_read(work.src_stats), _rows_read(work.syn_stats))
       demands.append(value_census_bytes(exact, *rows))
       # the mask pass is never value-sampled: a fixed cost (R67)
@@ -2256,7 +2293,11 @@ class _Planner:  # pylint: disable=too-many-instance-attributes  # holds one bui
           max_bytes_billed=self.budget.max_bytes_billed)
       assert work.src_stats is not None and work.syn_stats is not None
       work.columns = apply_planning(
-          work.cols_syn, work.src_stats, work.syn_stats, budget=share)
+          work.cols_syn,
+          work.src_stats,
+          work.syn_stats,
+          budget=share,
+          routes=self._routes(work))
       sampled = [c.name for c in work.columns if c.census == "value_sampled"]
       if sampled:
         work.notes.append(f"{work.landing}: value-sampled census for "

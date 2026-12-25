@@ -30,7 +30,7 @@ Contract (from `.claude/skills/engine-contract.md`):
   5. `test_teardown_releases_state` — `generate_batch` after `teardown()` raises.
 
 Design: docs/DESIGN.md §2 Engines; §4 Relational generation
-(ADR 0036, 0052).
+(ADR 0036, 0052, 0054).
 """
 
 # Test module: pytest fixtures and white-box access are intentional.
@@ -38,13 +38,37 @@ Design: docs/DESIGN.md §2 Engines; §4 Relational generation
 
 from __future__ import annotations
 
+import inspect
+
 import pytest
+from sdfb_beam.nemo.fake_trainer import fake_manifest
 from sdfb_core.contracts import GeneratedRecord, TableSchema
-from sdfb_core.engines import GenerationConfig, GenerationContext, ModelClient
+from sdfb_core.engines import (
+    ENGINE_REGISTRY,
+    GenerationConfig,
+    GenerationContext,
+    ModelClient,
+    get_engine,
+)
 from sdfb_core.engines.b1_rag import B1RagEngine
 from sdfb_core.engines.b2_library import B2LibraryEngine
 from sdfb_core.engines.b3_diffusion import B3DiffusionEngine
+from sdfb_core.engines.b5_nemo_safe_synthesizer import B5NemoSafeSynthesizerEngine
 from sdfb_tests.fakes import FakeModelClient, MinimalEngine
+
+
+class _B5WithAFittedAdapter(B5NemoSafeSynthesizerEngine):
+  """`b5_nemo_safe_synthesizer` as it stands after its fit stage: the
+    shared `ctx` has no adapter store, so the manifest a fit would have left
+    is handed over here. The engine itself never trains (ADR 0054). The
+    shared sample is two rows, under NeMo's minimum for a fit: the minimum
+    is lifted so the contract is checked on rows the model writes."""
+
+  min_rows = 1
+
+  def _load_manifest(self, ctx, plan):
+    del ctx
+    return fake_manifest(plan)
 
 
 # Each param is a zero-arg factory that builds a fresh engine. Classes are
@@ -60,6 +84,7 @@ from sdfb_tests.fakes import FakeModelClient, MinimalEngine
             lambda: B2LibraryEngine(use_sdgx=False), id="B2LibraryEngine"),
         pytest.param(
             B3DiffusionEngine, id="B3DiffusionEngine", marks=pytest.mark.torch),
+        pytest.param(_B5WithAFittedAdapter, id="B5NemoSafeSynthesizerEngine"),
     ],)
 def engine_class(request):
   """A zero-arg factory for the engine under test.
@@ -209,6 +234,14 @@ def test_context_carries_the_fanout_payload():
   assert ctx.fanout is not None and ctx.fanout["driving_cols"] == ["ID"]  # pylint: disable=unsubscriptable-object
 
 
+@pytest.mark.parametrize("name", sorted(ENGINE_REGISTRY))
+def test_every_engine_takes_the_slices_of_a_hot_key(name):
+  """ADR 0036 D7: the pipeline passes `matches=` and `spans=` by name to
+    whichever engine the launch chose."""
+  accepted = inspect.signature(get_engine(name).generate_for_keys).parameters
+  assert {"matches", "spans"} <= set(accepted)
+
+
 def test_both_engines_implement_generate_for_keys():
   """ADR 0036: a driven child is generated from parent keys; every
     bundled engine must own the entry point (the base refuses)."""
@@ -222,4 +255,6 @@ def test_both_engines_implement_generate_for_keys():
   assert (B3DiffusionEngine.generate_for_keys
           is not GenerationEngine.generate_for_keys)
   assert get_engine("b3_diffusion") is B3DiffusionEngine
+  assert (B5NemoSafeSynthesizerEngine.generate_for_keys
+          is not B2LibraryEngine.generate_for_keys)
   assert get_engine("b1_rag") is B1RagEngine

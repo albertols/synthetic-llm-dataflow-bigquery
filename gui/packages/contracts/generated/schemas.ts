@@ -120,7 +120,7 @@ export const evaluationDataHistoryRowSchema = z.object({
       /** Aggregate score for this table, rolled up from its metrics. */
       table_score: z.number().nullable(),
     })),
-  /** b1_rag | b2_library — generation engine used. */
+  /** b1_rag | b2_library | b5_nemo_safe_synthesizer — generation engine used. */
   engine: z.string().nullable(),
   /** gs:// URI of the LLM weights used for generation. */
   llm_model_uri: z.string().nullable(),
@@ -368,7 +368,7 @@ export const validationRunsRowSchema = z.object({
   reference_table: z.string().nullable(),
   /** Destination table for valid synthetic rows. */
   landing_table: z.string().nullable(),
-  /** b1_rag | b2_library | b3_diffusion. */
+  /** b1_rag | b2_library | b5_nemo_safe_synthesizer. */
   engine: z.string().nullable(),
   /** gs:// URI of the LLM weights used. */
   model_uri: z.string().nullable(),
@@ -388,8 +388,8 @@ export const validationRunsRowSchema = z.object({
   blocker_failure_ratio: z.number().nullable(),
   /** blocker_count / the rows generated — valid_count + dlq_count, minus the DLQ counts of any excluded_blocker_rules (ADR 0038: an excluded rule leaves BOTH sides of the ratio). */
   observed_blocker_ratio: z.number().nullable(),
-  /** PASSED | FAILED_BLOCKER | FAILED_PREFLIGHT. */
-  status: z.enum(["PASSED","FAILED_BLOCKER","FAILED_PREFLIGHT"]).nullable(),
+  /** PASSED | FAILED_BLOCKER | FAILED_NO_ROWS | FAILED_PREFLIGHT. */
+  status: z.enum(["PASSED","FAILED_BLOCKER","FAILED_NO_ROWS","FAILED_PREFLIGHT"]).nullable(),
   /** ADR 0038 — rule_ids left out of blocker_count (comma-separated); pk.duplicate on a table whose declared pk: the source disproved. */
   excluded_blocker_rules: z.string().nullable(),
   /** ADR 0038 — share of the SOURCE child's rows repeating a key value (1 - key_values/children over the fan-out histogram). */
@@ -414,7 +414,7 @@ export const validationRunsRowSchema = z.object({
   launched_at: z.iso.datetime({ offset: true }).nullable(),
   /** ADR 0044 — rag.embedder_uri; empty means the HashingEmbedder. */
   embedder_uri: z.string().nullable(),
-  /** ADR 0044 — free_text.pool_seed_strategy for b1_rag; NULL for b2_library and b3_diffusion. */
+  /** ADR 0044 — free_text.pool_seed_strategy for b1_rag; NULL for b2_library. */
   retrieval_method: z.string().nullable(),
   /** ADR 0044 — generation.similarity. */
   similarity: z.number().nullable(),
@@ -430,7 +430,7 @@ export const validationRunsRowSchema = z.object({
   config_digest: z.string().nullable(),
   /** ADR 0044 — JSON text of the generation snapshot: config_version, values (a valid --config_uri file), provenance, overridden, derived (cache_keys), thresholds, relationships, beam, launcher, batch. PARSE_JSON or JSON_VALUE to query. */
   config: z.string().nullable(),
-  /** Why status is not PASSED: the BLOCKER gate's sentence, or the preflight stop that skipped the table (FAILED_PREFLIGHT). NULL on PASSED rows and on rows written before this column. */
+  /** Why status is not PASSED: the BLOCKER gate's sentence, the preflight stop that skipped the table (FAILED_PREFLIGHT), or no_rows / parent_empty and what the table was to land (FAILED_NO_ROWS). NULL on PASSED rows and on rows written before this column. */
   status_reason: z.string().nullable(),
 });
 export type ValidationRunsRow = z.infer<typeof validationRunsRowSchema>;
@@ -540,7 +540,7 @@ export const vocabularies = {
   "evaluation_profiles.side": ["source","synthetic","reference","holdout","both"],
   "evaluation_row_flags.check": ["exact_copy","near_copy","nearest_record","detectable"],
   "evaluation_row_flags.source_set": ["R","E","H","source"],
-  "validation_runs.status": ["PASSED","FAILED_BLOCKER","FAILED_PREFLIGHT"],
+  "validation_runs.status": ["PASSED","FAILED_BLOCKER","FAILED_NO_ROWS","FAILED_PREFLIGHT"],
   "rag_chunks.chunk_kind": ["row_doc","free_text_col"],
 } as const;
 

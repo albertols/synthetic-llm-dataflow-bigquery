@@ -11,7 +11,7 @@
  *           loaded                                                      ≤ 350 kB
  *   lazy    ECharts, KaTeX and deck.gl, each beyond the shell
  *
- * Also a gate: mermaid, KaTeX, deck.gl, ECharts and umap-js must stay out of
+ * Also a gate: KaTeX, deck.gl, ECharts and umap-js must stay out of
  * the shell. The shell's chunks are checked by their source maps, so a lazy
  * library pulled in statically fails here whatever Rolldown names the chunk.
  * Run after `npm run build` (`npm run check` does).
@@ -80,16 +80,7 @@ function readPackages(file) {
   );
 }
 
-const LAZY_LIBRARIES = [
-  "mermaid",
-  "katex",
-  "echarts",
-  "zrender",
-  "umap-js",
-  "@deck.gl/core",
-  "@deck.gl/layers",
-  "@luma.gl/core",
-];
+const LAZY_LIBRARIES = ["katex", "echarts", "zrender", "umap-js", "@deck.gl/core", "@deck.gl/layers", "@luma.gl/core"];
 for (const file of shell) {
   if (!file.endsWith(".js")) continue;
   const leaked = LAZY_LIBRARIES.filter((name) => packagesIn(file).has(name));

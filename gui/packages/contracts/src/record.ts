@@ -3,6 +3,7 @@
  * generated a run. A row written before them, or into a table without them, has every one null.
  */
 import type { EvaluationDataHistoryRow, ValidationRunsRow } from "../generated/schemas";
+import { mergePlans, parseGenerationPlan, type GenerationPlan } from "./routes";
 
 export const RECORD_COLUMNS = [
   "job_id",
@@ -100,6 +101,11 @@ export interface GenerationRecord {
   declared_tables: DeclaredTable[];
   /** One entry per batch job whose rows carry a `batch` block, by index; [] for a launch in one job. */
   batches: RecordBatch[];
+  /**
+   * ADR 0051: every row's `derived.generation_plan`, unioned (a batched launch writes one snapshot per job, each
+   * holding its own tables' plans): landing table → column → route. {} for a launch that recorded none.
+   */
+  generation_plan: GenerationPlan;
 }
 
 type LaunchKeys = Pick<EvaluationDataHistoryRow, "evaluation_id" | "run_ids" | "base_run_id" | "generation_job_id"> &
@@ -276,9 +282,11 @@ export function buildGenerationRecord(evaluation: LaunchKeys, rows: readonly Val
   // snapshot holds that job's tables and its `batch` block.
   const declared = new Map<string, DeclaredTable>();
   const batches = new Map<number, RecordBatch>();
+  const plans: GenerationPlan[] = [];
   for (const row of latest) {
     const parsed = parseSnapshot(row.config);
     if (!parsed) continue;
+    plans.push(parseGenerationPlan(parsed));
     for (const table of parseDeclaredTables(parsed)) if (!declared.has(table.name)) declared.set(table.name, table);
     const batch = parseBatch(parsed);
     if (!batch) continue;
@@ -307,6 +315,7 @@ export function buildGenerationRecord(evaluation: LaunchKeys, rows: readonly Val
     config_digests: distinct(latest.map((r) => r.config_digest)),
     declared_tables: [...declared.values()].sort((a, b) => a.name.localeCompare(b.name)),
     batches: [...batches.values()].sort((a, b) => a.index - b.index),
+    generation_plan: mergePlans(...plans),
   };
 }
 

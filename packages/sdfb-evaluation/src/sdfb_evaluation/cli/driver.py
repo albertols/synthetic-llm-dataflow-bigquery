@@ -1681,6 +1681,8 @@ class _Run:
     with _timed(evaluation_id, "free text pools"):
       if fixture is None:
         pools, notes = _free_text_pools(planned, self.bq)
+      else:
+        pools = fixture.free_text_pools(planned)
     if notes:
       planned = dataclasses.replace(
           planned, warnings=(*planned.warnings, *notes))

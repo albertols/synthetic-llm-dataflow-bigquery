@@ -175,12 +175,11 @@ function LinesOfDefence() {
               </p>
             </CardContent>
           </Card>
-          <Callout tone="docs-differ" title="Docs differ: what line 3 is">
+          <Callout tone="info" title="The load itself has no reject output">
             <p>
-              Article 1 and the validation-mode-a skill call line 3 the BigQuery load's rejects (BigQueryIO FailedRows,
-              rule schema.bq_reject). The code labels uniqueness as line 3 and wires no FailedRows handler; no DoFn
-              emits schema.bq_reject. A FILE_LOADS load aborts on one invalid row instead, which is why line 1 blocks
-              non-finite floats before the load (schema.non_finite). README's list matches the code.
+              A FILE_LOADS load aborts on one invalid row, and the pipeline reads no FailedRows output. So line 1
+              rejects the values that the load cannot read, such as non-finite floats (schema.non_finite), before the
+              load. Line 3 is uniqueness. DESIGN.md §7 lists the checks in the order they run.
             </p>
             <ul className="mt-2 grid gap-1">
               <li>
@@ -190,13 +189,13 @@ function LinesOfDefence() {
                 <CodeLink source={CITES.loadSafety.source} />
               </li>
               <li>
-                <CodeLink source={CITES.article1LineThree.source} />
+                <CodeLink source={CITES.article1LoadRefusal.source} />
               </li>
               <li>
-                <CodeLink source={CITES.skillLineThree.source} />
+                <CodeLink source={CITES.skillLoadNoDlq.source} />
               </li>
               <li>
-                <CodeLink source={CITES.readmeUniqueness.source} />
+                <CodeLink source={CITES.designUniqueness.source} />
               </li>
             </ul>
           </Callout>

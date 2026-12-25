@@ -22,10 +22,11 @@ library-wrapper — both satisfy this interface.
 REF: https://beam.apache.org/documentation/ml/large-language-modeling/
 REF: https://beam.apache.org/releases/pydoc/current/apache_beam.ml.inference.base.html
 
-Design: docs/DESIGN.md §3 Serving; §4 Relational generation; §5 Fidelity;
-§7 Validation and the dead-letter queue; §8 Configuration
-(ADR 0011, 0014, 0018, 0021, 0022, 0023, 0024, 0028, 0030, 0031, 0032, 0033,
-0036, 0037, 0043, 0044, 0046).
+Design: docs/DESIGN.md §2 Engines; §3 Serving; §4 Relational generation;
+§5 Fidelity; §7 Validation and the dead-letter queue; §8 Configuration;
+§11 Evaluation (sdfb-evaluation)
+(ADR 0011, 0014, 0018, 0021, 0022, 0023, 0024, 0026, 0028, 0030, 0031, 0032,
+0033, 0036, 0037, 0043, 0044, 0046, 0051, 0054).
 """
 
 from __future__ import annotations
@@ -164,6 +165,63 @@ class ModelClient(Protocol):
         """
 
 
+# A `Completion.finish_reason` of this module's own: the request failed and
+# there is no text. The others are the server's ("stop", "length").
+FINISH_ERROR = "error"
+
+
+class Completion(NamedTuple):
+  """One sampled continuation of a prompt."""
+
+  text: str
+  # "stop": the model ended the sequence. "length": the token budget did,
+  # so the last record of the text may be cut. `FINISH_ERROR`: the request
+  # failed; the text is empty.
+  finish_reason: str
+
+
+@runtime_checkable
+class TextCompletionClient(Protocol):
+  """A model client that also continues a raw prompt (ADR 0054).
+
+    `b5_nemo_safe_synthesizer` samples rows from a base model through a LoRA
+    adapter the server was started with: no chat template, one continuation
+    per seed, held to a JSON Schema only when the caller gives one. It is a
+    second Protocol, so `ModelClient` and the engines that need nothing else
+    are unchanged; an engine narrows with `isinstance`.
+
+    Real implementations: `sdfb_beam.handlers.vllm_client.VLLMModelClient`
+    and its local subclass. Test implementation: `FakeModelClient`.
+    """
+
+  def complete_text(
+      self,
+      prompt: str,
+      *,
+      model: str,
+      seeds: Sequence[int],
+      max_tokens: int,
+      temperature: float,
+      top_p: float = 1.0,
+      repetition_penalty: float = 1.0,
+      max_in_flight: int = 64,
+      json_schema: Mapping[str, object] | None = None,
+  ) -> list[Completion]:
+    """One continuation of ``prompt`` per seed, in the order of ``seeds``.
+
+        ``model`` is the served name to sample from: the base model's, or
+        an adapter's. Each seed is one request of one sample, so a result
+        does not depend on how a server derives the seeds of ``n > 1``;
+        at most ``max_in_flight`` requests are open at once. With
+        ``json_schema`` the server holds each continuation to one JSON
+        value of that schema, written without optional whitespace.
+
+        Raises:
+          ModelClientTransientError: the server cannot answer yet.
+          LookupError: the server does not serve ``model``.
+        """
+
+
 class GenerationConfig(BaseModel):
   """Per-batch knobs for a generation call.
 
@@ -261,11 +319,12 @@ class GenerationContext(BaseModel):
   # the cheapest lever on novel-yield-per-call there is. One build, three
   # arms — the runs differ in exactly one variable.
   pool_seed_strategy: str = DEFAULT_CONFIG.free_text.pool_seed_strategy
-  # Shape-preserving expander (2026-08-05 spec C3): "off" draws from the
+  # Shape-preserving expander (ADR 0026): "off" draws from the
   # bounded pool only (distinct capped at pool size — the 10M-run
   # diversity ceiling), "identifiers" (default) expands code-like columns
-  # from their observed shape mix, "all" also mutates digit runs inside
-  # texty pool draws. Never adds an LLM call on any setting.
+  # from their observed shape mix, "all" expands every free-text column:
+  # prose whose shape is unique then repeats the source text (ADR 0026).
+  # Never adds an LLM call on any setting.
   freetext_expansion: str = DEFAULT_CONFIG.free_text.freetext_expansion
   # Enforced FK edges → the parent's landed key TUPLES (ADR 0031):
   # ``[{"cols": [...], "keys": [[v, …], …]}, …]``. The tuple is the
@@ -294,7 +353,7 @@ class GenerationContext(BaseModel):
   # log shows the same model the driver planned from — no second graph
   # implementation, nothing to drift.
   relationship_card: str = ""
-  # Design 2026-09-10 (ADR 0036): a DRIVEN child's recipe — the
+  # ADR 0036: a DRIVEN child's recipe — the
   # `FanoutPlan.to_payload()` dict (driving edge columns, the SOURCE
   # fan-out histogram, the PK-completing cell table). None = this table
   # generates from `--num_rows` batch requests as before.
@@ -350,6 +409,26 @@ class GenerationContext(BaseModel):
   # the record carries as derived.cache_keys.freetext_pools). Empty for a
   # context built by hand: `pool_key()` then derives it here.
   pool_store_key: str = ""
+  # ADR 0054 — where `b5_nemo_safe_synthesizer` reads the manifest of its
+  # table's fitted adapter: an object with `read_manifest(path) -> str | None`
+  # (`sdfb_beam.nemo.store.AdapterStore`, which holds a location and no
+  # client, so it pickles). None = no store, hence no adapter.
+  adapter_store: object | None = None
+  # The key of this table's adapter as the LAUNCH computed it
+  # (`FitSpec.key()`). The fit stage stores the adapter under it and the
+  # model server lists it by a name made from it, so the engine looks it up
+  # under this key and not under one of its own: a context the job amends
+  # after the launch (parent keys delivered as a side input claim their
+  # columns) would otherwise move the key. Empty = computed from this
+  # context, which is the same thing wherever nothing amends it.
+  adapter_key: str = ""
+  # Column → the LANDING table's type, for each STRING source column the
+  # landing table types otherwise (`validation.landing_type`). Records are
+  # checked against the source contract, so a value the contract accepts
+  # can still be one the landing type cannot hold; an engine that draws a
+  # refused record again (ADR 0054) reads this to refuse it itself instead
+  # of leaving it to the DLQ. Empty without a landing schema.
+  landing_types: dict[str, str] = Field(default_factory=dict)
 
   def pool_key(self) -> str:
     """The pool store key this generation reads and writes under."""
@@ -395,6 +474,22 @@ class GenerationEngine(ABC):
         arguments is a no-op (does not re-fit / re-embed).
         """
 
+  def plan_columns(self, ctx: GenerationContext) -> dict[str, str]:
+    """Column → how this engine generates it, decided from the context
+        alone: no model, no store, no fit.
+
+        The launcher asks a throwaway instance before the job starts and
+        writes the answer into the generation record
+        (`derived.generation_plan`, ADR 0051), where the evaluator and the
+        GUI read which columns a model wrote. The labels are those of the
+        `generation_plan` milestone (`engines/generation_plan.py`), with a
+        free-text column split by where its values come from. An engine
+        that does not say returns the empty mapping, and its columns are
+        read as before.
+        """
+    del ctx
+    return {}
+
   @abstractmethod
   def generate_batch(
       self,
@@ -418,8 +513,9 @@ class GenerationEngine(ABC):
       keys: Sequence[tuple],
       cfg: GenerationConfig,
       matches: Mapping[str, Sequence[Sequence[Sequence]]] | None = None,
+      spans: Sequence[Sequence[int]] | None = None,
   ) -> Iterator[GeneratedRecord]:
-    """Yield the children of ``keys`` (design 2026-09-10, ADR 0036):
+    """Yield the children of ``keys`` (ADR 0036):
         per key, the fan-out and the PK-completing cells come from
         ``ctx.fanout`` (`sdfb_core.engines.fanout.expand_keys`), inherited
         columns are copied from the key tuple, and every other column is
@@ -427,7 +523,7 @@ class GenerationEngine(ABC):
         sampled at once (chunked emission). Engines that cannot be driven
         keep this default.
 
-        ``matches`` (design 2026-09-11 §4, ADR 0037) resolves
+        ``matches`` (ADR 0037) resolves
         ``ctx.fanout``'s ``conditional`` edges: ``matches[edge.id][i]`` is
         the candidate list for ``keys[i]`` — a missing edge id, ``None``,
         or a too-short list means no candidates for that key. Child row
@@ -439,7 +535,12 @@ class GenerationEngine(ABC):
         a non-nullable edge means that key's rows are not emitted at all
         (defensive — the DoFn drops such keys first). ``matches=None``
         (or a plan with no conditional edges) reproduces today's output
-        byte-for-byte."""
+        byte-for-byte.
+
+        ``spans`` (ADR 0036 D7) holds, per key, the ``(offset, n)`` slice of
+        its children this request is for: a key with more children than a
+        request holds is generated by several requests, each with its own
+        slice. ``None`` means every key's children, all of them."""
     raise NotImplementedError(
         f"{type(self).__name__} cannot generate from parent keys")
 
@@ -451,8 +552,8 @@ class GenerationEngine(ABC):
 
 
 # ---------------------------------------------------------------------------
-# `generate_for_keys` conditional-edge wiring (design 2026-09-11 §4,
-# ADR 0037), shared between `engines/b1_rag/engine.py` and
+# `generate_for_keys` conditional-edge wiring
+# (ADR 0037), shared between `engines/b1_rag/engine.py` and
 # `engines/b2_library/engine.py` so the two engines resolve
 # `ctx.fanout.conditional` identically. Not part of the ABC — both engines
 # call these from their own `generate_for_keys`.

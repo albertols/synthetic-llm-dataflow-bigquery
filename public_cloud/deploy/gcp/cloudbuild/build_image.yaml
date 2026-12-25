@@ -25,6 +25,8 @@ steps:
       - -f=docker/Dockerfile
       - -t=${_IMAGE_URI}
       - --build-arg=SDFB_SDK_CONTAINER_IMAGE_ARG=${_IMAGE_URI}
+      # Where 06b_build_nemo_image.sh pushes the b5 worker image (ADR 0054).
+      - --build-arg=SDFB_NEMO_SDK_CONTAINER_IMAGE_ARG=${_NEMO_IMAGE_URI}
       - --build-arg=GIT_COMMIT_ARG=${_GIT_COMMIT}
       - --build-arg=SDFB_BUILD_BRANCH_ARG=${_GIT_BRANCH}
       - .
@@ -36,5 +38,6 @@ options:
 timeout: 7200s
 substitutions:
   _IMAGE_URI: unset
+  _NEMO_IMAGE_URI: ""
   _GIT_COMMIT: unknown
   _GIT_BRANCH: unknown

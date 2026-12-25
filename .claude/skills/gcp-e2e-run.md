@@ -9,13 +9,16 @@ description: Recipe for running personal-GCP E2E tiers (submit → poll → coll
 
 ```bash
 cd public_cloud/deploy/gcp
-./run_e2e.sh <tier> <table>     # tiers: S0 R1p R2p R3p N4 P6 P7; tables: citibike hacker_news
+./run_e2e.sh <tier> <table>     # tiers: S0 R1p R2p R3p N4 P6 P7, B5S0 B5T4 B5T4w, R7 R7m; tables: citibike hacker_news
 ```
 
 - run_e2e.sh polls to terminal state, journals to `journal/runs.jsonl`, enforces
   EXPECT semantics (N4 must FAIL — a green N4 job is a broken guard).
 - T4 preset is baked in tiers.yaml: qwen3-4b + `vllm_dtype=float16` +
   `vllm_max_model_len=8192` + n1-standard-8 + `install-nvidia-driver:5xx`.
+- The b5 tiers need a staged base model and the second image first
+  (`public_cloud/deploy/gcp/README.md` §5). R7 and R7m generate 10M rows on
+  four workers: never part of a campaign.
 
 ## Campaign (`docs/E2E_TEST_MATRIX.md`)
 

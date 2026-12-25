@@ -1,0 +1,211 @@
+#  Copyright 2026 The synthetic-llm-dataflow-bigquery Authors
+#
+#  Licensed under the Apache License, Version 2.0 (the "License");
+#  you may not use this file except in compliance with the License.
+#  You may obtain a copy of the License at
+#
+#      https://www.apache.org/licenses/LICENSE-2.0
+#
+#  Unless required by applicable law or agreed to in writing, software
+#  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#  See the License for the specific language governing permissions and
+#  limitations under the License.
+
+# The serving compatibility registry (ADR 0055): what is known about each GPU
+# profile, each model family and each staged checkpoint, in ONE place.
+#
+# Read by sdfb_core.compatibility (the launcher and the workers), and
+# mirrored into composer/sdfb_batches.py by
+# scripts/composer/sync_compatibility.py, because the Composer DAG folder
+# cannot import sdfb-core; a test fails when the mirror is stale.
+#
+# What belongs here: a fact someone read off a checkpoint, a vendor page or a
+# run, with where it came from. What does not: a tuned value nobody measured.
+# A launch names its model with serving.model_uri; an entry is found by its
+# `path` inside that URI (case, dashes, dots and slashes ignored), and a model
+# with no entry is served on what its own config.json says.
+registry_version: 1
+
+# The versions the rules below were checked on. A worker that runs another
+# says so (`vllm_version_unverified`); nothing is refused for it.
+stack:
+  vllm:
+    # 0.26.0: this repository's lock. 0.30.0: a Dataflow L4 launch of
+    # 2026-12-14, whose image was locked elsewhere. 0.34.0: the source read
+    # for the maximum-context rule (`_get_and_verify_max_len`).
+    checked: ["0.26.0", "0.30.0", "0.34.0"]
+
+# One entry per serving.gpu value. `memory_gib` is what the card reports to
+# its driver, `compute_capability` the CUDA capability (bfloat16 is
+# accelerated from 8.0), `dtype` what a launch serves in when
+# serving.vllm_dtype is unset, `driver` the suffix of Dataflow's
+# install-nvidia-driver option (empty: the default), `cost_rank` the order a
+# launch moves up in when its model does not fit (1 = cheapest).
+# Machine types and accelerators: Dataflow's GPU support page and Compute
+# Engine's GPU machine types (docs/adr/0055).
+gpus:
+  l4:
+    machine_type: g2-standard-8
+    accelerator: nvidia-l4
+    driver: ""
+    memory_gib: 22.5
+    compute_capability: "8.9"
+    dtype: bfloat16
+    cost_rank: 2
+  t4:
+    machine_type: n1-standard-8
+    accelerator: nvidia-tesla-t4
+    driver: 5xx
+    memory_gib: 15.0
+    compute_capability: "7.5"
+    dtype: float16
+    cost_rank: 1
+  a100:
+    machine_type: a2-highgpu-1g
+    accelerator: nvidia-tesla-a100
+    driver: ""
+    memory_gib: 40.0
+    compute_capability: "8.0"
+    dtype: bfloat16
+    cost_rank: 3
+
+# In match order: a model belongs to the first family whose `match` is found
+# in its path. The families with `nemo: true` are NVIDIA NeMo Safe
+# Synthesizer's, in the order it looks for them (b5_nemo_safe_synthesizer
+# fine-tunes no other). `float16`: safe (measured here), unsafe, or assumed
+# (nobody has served it in float16 here; it is allowed, and said so).
+families:
+  - name: gemma
+    match: gemma
+    nemo: false
+    float16: unsafe
+    evidence: >-
+      float16 Gemma writes empty output (HF gemma-3-4b-it discussion 33, vLLM
+      issue 40290), and its attention heads exceed a T4's shared memory (vLLM
+      issues 38918, 38887): it runs in bfloat16 only, so not on a T4.
+  - name: tinyllama
+    match: tinyllama
+    nemo: true
+    float16: assumed
+    evidence: a Llama-architecture checkpoint; float16 not served here.
+  - name: qwen
+    match: qwen
+    nemo: true
+    float16: safe
+    evidence: Qwen3 4B served in float16 on a T4 (E2E 2026-07-14 onwards).
+  - name: llama32
+    match: llama32
+    nemo: true
+    float16: assumed
+    evidence: float16 not served here.
+  - name: smollm2
+    match: smollm2
+    nemo: true
+    float16: assumed
+    evidence: float16 not served here.
+  - name: smollm3
+    match: smollm3
+    nemo: true
+    float16: assumed
+    evidence: float16 not served here.
+  - name: mistral
+    match: mistral
+    nemo: true
+    float16: assumed
+    evidence: float16 not served here.
+  - name: nemotron
+    match: nemotron
+    nemo: true
+    float16: assumed
+    evidence: float16 not served here.
+  - name: granite
+    match: granite
+    nemo: true
+    float16: assumed
+    evidence: float16 not served here.
+
+# One entry per staged checkpoint. `path` is its `<family>/<model>` under
+# gs://<bucket>/synthetic/models/. `context` is the longest context a server
+# accepts for it: the smaller of config.json's max_position_embeddings and
+# tokenizer_config.json's model_max_length. `weights_gb` is the size of its
+# weight files (10^9 bytes, as a hub lists them), `load_gib` what the server
+# holds before its KV cache when that is not the files' size, and
+# `kv_bytes_per_token` 2 x layers x key-value heads x head size x 2 bytes.
+# Read from each checkpoint's files at the revision
+# scripts/weights/nemo_bases.py pins (2026-12-15), and for Gemma from the
+# checkpoint config/models.yml names.
+models:
+  gemma4_e4b:
+    path: gemma4/e4b-it
+    family: gemma
+    context: 131072
+    dtype: bfloat16
+    weights_gb: 15.99
+    # Served for text alone (serving.vllm_server_args: language-model-only),
+    # without the vision and audio towers its one weight file also holds.
+    load_gib: 9.0
+    kv_bytes_per_token: 86016
+  qwen3_4b_instruct_2507:
+    path: qwen3/4b-instruct-2507
+    family: qwen
+    context: 262144
+    dtype: bfloat16
+    weights_gb: 8.04
+    kv_bytes_per_token: 147456
+  qwen2_5_7b_instruct:
+    path: qwen2.5/7b-instruct
+    family: qwen
+    context: 32768
+    dtype: bfloat16
+    weights_gb: 15.23
+    kv_bytes_per_token: 57344
+  qwen2_5_1_5b_instruct:
+    path: qwen2.5/1.5b-instruct
+    family: qwen
+    context: 32768
+    dtype: bfloat16
+    weights_gb: 3.09
+    kv_bytes_per_token: 28672
+  smollm3_3b:
+    path: smollm3/3b
+    family: smollm3
+    context: 65536
+    dtype: bfloat16
+    weights_gb: 6.15
+    kv_bytes_per_token: 73728
+  smollm2_1_7b_instruct:
+    path: smollm2/1.7b-instruct
+    family: smollm2
+    context: 8192
+    dtype: bfloat16
+    weights_gb: 3.42
+    kv_bytes_per_token: 196608
+  tinyllama_1_1b_chat:
+    path: tinyllama/1.1b-chat
+    family: tinyllama
+    context: 2048
+    dtype: bfloat16
+    weights_gb: 2.2
+    kv_bytes_per_token: 22528
+  granite_3_3_2b_instruct:
+    path: granite/3.3-2b-instruct
+    family: granite
+    context: 131072
+    dtype: bfloat16
+    weights_gb: 5.07
+    kv_bytes_per_token: 81920
+  llama32_3b_instruct:
+    path: llama32/3b-instruct
+    family: llama32
+    context: 131072
+    dtype: bfloat16
+    weights_gb: 6.43
+    kv_bytes_per_token: 114688
+  mistral_7b_instruct_v0_3:
+    path: mistral/7b-instruct-v0.3
+    family: mistral
+    context: 32768
+    dtype: bfloat16
+    weights_gb: 14.5
+    kv_bytes_per_token: 131072

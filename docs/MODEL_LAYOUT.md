@@ -1,233 +1,92 @@
 # Model storage layout
 
-Where model weights live, in what format, for which runner.
+Where the model weights live, which files a directory needs, and how to stage a new model.
 
-## TL;DR
+| You run | Weights come from | Server |
+| :-- | :-- | :-- |
+| tests, DirectRunner | none: `FakeModelClient` | none |
+| the local stack on a Mac | `models/…` in the repository, in place | vllm-metal ([ADR 0047](adr/0047-local-macos-inference-and-emulators.md)) |
+| Dataflow | `gs://{bucket}/synthetic/models/…`, copied once per worker to `/local-ssd/model` | vLLM on CUDA |
 
-| Runner | Model source | Inference backend | Weight format |
-|---|---|---|---|
-| **DirectRunner (this laptop)** | `FakeModelClient` (no real model) | n/a — test fake | n/a |
-| **Local stack (Apple Silicon, development)** | `models/{family}/{model}/{version}/` | vllm-metal behind the production client (`client_type=vllm_local`) | safetensors, as staged |
-| **Dataflow (L4 GPU workers)** | `gs://{bucket}/synthetic/models/{family}/{model}/{version}/` | vLLM with CUDA | safetensors + AWQ Q4 |
+## 1. The layout
 
-For DirectRunner work no real model is needed — `FakeModelClient` substitutes. Everything below is for the real-LLM paths (shipped; kept as the staging reference).
-
----
-
-## Canonical GCS layout (Dataflow workers)
-
-```
+```text
 gs://{bucket}/synthetic/models/
-├── gemma4/
-│   ├── e4b-it/v1/                  # Gemma 4 E4B (4.5B effective) — dev / cost-floor
-│   │   ├── config.json
-│   │   ├── tokenizer.json
-│   │   ├── tokenizer_config.json
-│   │   ├── special_tokens_map.json
-│   │   ├── generation_config.json
-│   │   ├── model-00001-of-00002.safetensors
-│   │   ├── model-00002-of-00002.safetensors
-│   │   └── model.safetensors.index.json
-│   └── 26b-a4b-awq/v1/          # Gemma 4 26B A4B MoE, Q4-AWQ — primary production
-│       ├── config.json
-│       ├── tokenizer.json
-│       ├── tokenizer_config.json
-│       ├── special_tokens_map.json
-│       ├── generation_config.json
-│       ├── quant_config.json
-│       └── model.safetensors    # AWQ-quantized; may be sharded depending on packer
-├── qwen2.5/7b-it/v1/            # Optional cross-family check (Apache-2.0)
-│   └── … (same layout)
-└── embedders/
-    └── bge-small-en-v1.5/v1/    # For B.1 RAG
-        ├── config.json
-        ├── model.safetensors
-        ├── tokenizer.json
-        ├── tokenizer_config.json
-        └── special_tokens_map.json
+├── gemma4/e4b-it/v1/                 # Gemma 4 E4B, instruction-tuned
+├── qwen3/4b-instruct-2507/v1/        # the model that also runs on a T4
+├── qwen2.5/7b-instruct/v1/
+├── smollm3/3b/v1/                    # base model for b5_nemo_safe_synthesizer
+└── embedders/bge-small-en-v1.5/v1/   # embedder for b1_rag
 ```
 
-Rules:
-- The addressable unit is the **`{family}/{model}/{version}/` triple**. The pipeline flag is `--model_uri=gs://{bucket}/synthetic/models/gemma4/e4b-it/v1/`.
-- Version directories are **immutable**. New version = new directory. Never overwrite `v1/` — bump to `v2/`.
-- Worker `setup()` runs **one** `gsutil -m cp -r {model_uri}/ /local-ssd/model/` per worker lifetime; vLLM loads from the local-SSD path.
+- **A model is `{family}/{model}/{version}/`.** You pass the whole path: `--model_uri=gs://{bucket}/synthetic/models/gemma4/e4b-it/v1/`.
+- **A version never changes.** New weights go to `v2/`. Do not write into `v1/` again.
+- **`models/` in the repository has the same tree.** It is gitignored. The preflight looks for the local copy at the path of `--model-uri`.
+- **A base model for `b5_nemo_safe_synthesizer` names its family in its path** ([ADR 0054](adr/0054-b5-nemo-safe-synthesizer.md)). NeMo reads the family from the path: `smollm3`, `qwen`, `mistral`, `tinyllama`, `llama32`, `smollm2`, `nemotron` or `granite`. Without one, the launch stops before a worker starts. The adapters are not part of this layout. They go to `nemo.adapters_uri`.
 
-## Local layout on the M4
+[`config/models.yml`](../config/models.yml) lists every model with its source and licence. It also lists `gemma4/26b-a4b-awq`, whose download name is not confirmed and which has no registry entry.
 
-Mirror the GCS structure under the repo's `./models/` (gitignored — see `.gitignore`):
+## 2. Which files a directory needs
 
-```
-~/IdeaProjects/synthetic-dataflow-bigquery/
-└── models/                       # gitignored
-    └── gemma4/
-        ├── e4b-it/v1/               # ~9 GB at FP16 — fits comfortably on M4 24 GB
-        └── 26b-a4b-awq/v1/       # ~13 GB at Q4-AWQ — tight but fits
-```
+| File | LLM | Embedder |
+| :-- | :-- | :-- |
+| `config.json`, `tokenizer_config.json` | required | required |
+| `tokenizer.json` | required, or `tokenizer.model`, or `vocab.json` with `merges.txt` | required |
+| weights | one or more `*.safetensors` | `model.safetensors` |
+| `model.safetensors.index.json` | required with more than one weight file | not used |
+| `special_tokens_map.json` | optional: Qwen does not ship it | required |
+| `generation_config.json`, `chat_template.jinja` | recommended; vLLM reads them | not used |
+| `quant_config.json` | for an AWQ checkpoint | not used |
 
-The pipeline flag accepts both `gs://…` and local paths, so the same code path works for laptop/M4-local and Dataflow.
+`scripts/deployment_prerequisites.py` checks the required files. ModelScope adds a small `configuration.json`, which does no harm.
 
-## Apple Silicon
+**Use an instruction-tuned checkpoint** (`-it`, `-instruct`). A base model has no chat template and does not follow the JSON instructions.
 
-vLLM's CUDA build does not run on a Mac. For development, the source repository runs the production client over [vllm-metal](https://github.com/vllm-project/vllm-metal), the vLLM project's Metal backend: `client_type=vllm_local` (ADR 0047). It serves the same HuggingFace-layout directory, unconverted and offline, and sends the request `VLLMModelClient` sends on Dataflow.
+**Do not upload** the rest of the embedder's repository: `modules.json`, `sentence_bert_config.json`, `1_Pooling/`, `onnx/` or `pytorch_model.bin`. The embedder uses plain `transformers` and does its own pooling ([`rag/embedding.py`](../packages/sdfb-core/src/sdfb_core/rag/embedding.py)).
 
-So there are three practical paths:
-1. `FakeModelClient` + DirectRunner — exercise the pipeline with no model.
-2. `client_type=vllm_local` — a real model on an Apple Silicon Mac, for correctness; never for throughput.
-3. `VLLMModelClient` on Dataflow with L4 workers — the production path.
+## 3. Stage a model
 
-Measured with Qwen 2.5 7B Instruct only; the other registry entries, Gemma 4 included, have not been tried on vllm-metal.
+1. Download it once, into the same path under `models/`:
 
-## How to download (canonical procedure)
-
-The non-HuggingFace source for Gemma is **Kaggle** (Google-hosted, license-clean).
-
-1. On the M4, install the Kaggle CLI and authenticate:
    ```bash
-   pip install kaggle
-   # Drop ~/.kaggle/kaggle.json with your API token (Kaggle → Settings → API)
-   chmod 600 ~/.kaggle/kaggle.json
-   ```
-2. Accept the Gemma model license once on the Kaggle model page (https://kaggle.com/models/google/gemma-4).
-3. Download:
-   ```bash
-   mkdir -p models/gemma4/e4b-it/v1
-   kaggle models instances versions download google/gemma-4/transformers/e4b/1 \
-     -p models/gemma4/e4b-it/v1
-   # Kaggle delivers as a zip — extract in place
-   unzip models/gemma4/e4b-it/v1/*.zip -d models/gemma4/e4b-it/v1/
-   rm models/gemma4/e4b-it/v1/*.zip
-   ```
-4. Verify the file-level checklist below.
-5. Upload to GCS for Dataflow workers:
-   ```bash
-   gsutil -m cp -r models/gemma4/e4b-it/v1/ gs://{bucket}/synthetic/models/gemma4/e4b-it/v1/
+   # Gemma, from Kaggle (first accept the licence on the model page)
+   kaggle models instances versions download google/gemma-4/transformers/gemma-4-e4b-it/1 -p models/gemma4/e4b-it/v1
+   # Qwen, from ModelScope
+   modelscope download --model Qwen/Qwen3-4B-Instruct-2507 --local_dir models/qwen3/4b-instruct-2507/v1
    ```
 
-For Qwen (not on Kaggle), download from ModelScope: `modelscope download --model Qwen/Qwen3-4B-Instruct-2507 --local_dir models/qwen3/4b-instruct-2507/v1` (same for `Qwen/Qwen2.5-7B-Instruct` → `models/qwen2.5/7b-instruct/v1`). The local path MUST mirror the registry `gcs_uri` suffix — `scripts/deployment_prerequisites.py` step 3 checks `models/{family}/{model}/{version}` derived from that URI.
+   For a `b5` base model, [`scripts/weights/nemo_bases.py`](../scripts/weights/nemo_bases.py) `fetch` downloads a pinned revision and checks each file.
+2. If the download is an archive, extract it in place and delete it.
+3. Copy it to the bucket: `gcloud storage cp -r models/gemma4/e4b-it/v1 gs://{bucket}/synthetic/models/gemma4/e4b-it/`.
+4. Add the model to the [compatibility registry](../packages/sdfb-core/src/sdfb_core/compatibility/registry.yaml) ([ADR 0055](adr/0055-serving-compatibility-registry.md)): path, context, size of the weight files and KV-cache cost per token. The context is the smaller of `max_position_embeddings` in `config.json` and `model_max_length` in `tokenizer_config.json`.
+5. Run `uv run python scripts/composer/sync_compatibility.py --fix`, which updates the DAG's copy.
 
-## File-level checklist
+Without a registry entry, vLLM serves the model on what its own files say, and nothing chooses a GPU for it. On a personal project, [`05_stage_models.sh`](../public_cloud/deploy/gcp/05_stage_models.sh) does the download and the copy in Cloud Build.
 
-Every `{family}/{model}/{version}/` directory MUST contain, at minimum:
+## 4. What a model runs on
 
-- `config.json` — model architecture + hyperparameters
-- `tokenizer.json` (or `tokenizer.model` for SentencePiece-based tokenizers)
-- `tokenizer_config.json` — tokenizer wrapper config
-- `special_tokens_map.json` — BOS / EOS / PAD token ids — **gemma-family only**: Qwen checkpoints (HF and ModelScope) do not ship it; their special tokens live in `tokenizer_config.json`, and `transformers`/vLLM load fine without it. The preflight requires it only for embedders.
-- One or more `*.safetensors` files — model weights
-- `model.safetensors.index.json` — required when weights are sharded across multiple `*.safetensors` files
+The registry decides, and a launch corrects a value that cannot work (`serving_adjusted`).
 
-Recommended:
-- `generation_config.json` — default sampling params (vLLM picks these up)
-- `chat_template.jinja` or `chat_template.json` — for instruction-tuned chat models
+| Model | Weight files | T4 | L4 |
+| :-- | --: | :-- | :-- |
+| Qwen3 4B | 8.04 GB | yes, in float16 | yes |
+| Qwen 2.5 7B | 15.23 GB | no: too large | yes |
+| Gemma 4 E4B | 15.99 GB | no: float16 output is empty | yes, in bfloat16 |
 
-For AWQ-quantized variants, additionally:
-- `quant_config.json` — AWQ quantization parameters (`zero_point`, `q_group_size`, `w_bit`, etc.)
+The reasons are in [`RUN_PLAYBOOK.md`](RUN_PLAYBOOK.md) §1. vllm-metal has served Qwen 2.5 7B, Gemma 4 E4B and TinyLlama on a Mac, for correctness and not for speed.
 
-### Qwen from ModelScope — expected file set
+## 5. How the weights load
 
-Verified against the 2026-07 downloads (`qwen2.5/7b-instruct`, 4 shards, 14.2GB;
-`qwen3/4b-instruct-2507`, 3 shards, 7.5GB):
+![The first model call copies the weights from Cloud Storage to the worker's disk, starts one vLLM server and waits until it is ready; later calls use the same server](assets/diagrams/vllm-start-sequence.svg)
 
-- `config.json`, `generation_config.json`, `tokenizer_config.json`
-- `tokenizer.json` **plus** the BPE pair `vocab.json` + `merges.txt`
-- `model-0000N-of-0000M.safetensors` + `model.safetensors.index.json`
-- `configuration.json` — ModelScope catalog metadata (2-73 bytes); harmless,
-  upload or skip
-- NO `special_tokens_map.json` — expected, see the checklist note above
+- `VLLMModelClient` copies the weights with the Python client for Cloud Storage. The image has no `gsutil` ([ADR 0014](adr/0014-vllm-model-client-owns-server.md)).
+- `HF_HUB_OFFLINE=1` and `TRANSFORMERS_OFFLINE=1` make any call to a model hub fail. So the directory must be complete.
+- Gemma 4 needs vLLM 0.20 or later and `transformers` 5.5.0 or later. The `[gpu]` extra asks for `vllm>=0.21.0`.
+- On a Mac, `VLLMLocalModelClient` starts `vllm serve <directory>` offline on `127.0.0.1:8000`. The relative path of the directory is the `model_uri` of the run.
 
-Serving note: both checkpoints are **bf16**. On T4 pass `vllm_dtype=float16`
-(fp16-safe family; the DAG exposes the param). Qwen2.5-7B does not fit a T4
-at all (weights 14.2GB > the 13.6GB budget) — L4 only.
+## 6. Do not
 
-For GGUF (llama.cpp / Ollama path):
-- Single `*.gguf` file is sufficient. No accompanying `config.json` — GGUF is self-describing. Tokenizer is embedded.
-
-### Embedders (B.1 RAG) — bge-small checklist
-
-The embedder is **not** loaded via sentence-transformers. `BgeEmbedder`
-(`sdfb_core/engines/b1_rag/embedder.py`) uses raw `transformers`
-`AutoModel` + `AutoTokenizer` and does its own mean-pool + L2-normalize, so
-only the files those two loaders read are needed. Deploy exactly these 5:
-
-- `config.json` — architecture for `AutoModel` (builds the `BertModel`)
-- `model.safetensors` — weights (prefer `.safetensors`; drop the redundant `pytorch_model.bin`)
-- `tokenizer.json` — fast WordPiece tokenizer (self-contained; embeds the vocab)
-- `tokenizer_config.json` — tokenizer wrapper config (`do_lower_case`, max length)
-- `special_tokens_map.json` — `[CLS]/[SEP]/[PAD]/[UNK]/[MASK]` ids used by padding/truncation
-
-Do **not** upload the sentence-transformers layout files (`modules.json`,
-`config_sentence_transformers.json`, `sentence_bert_config.json`,
-`1_Pooling/`), the ONNX export (`onnx/model.onnx`), the duplicate
-`pytorch_model.bin`, or the Kaggle download archive — none are read by this
-loader. `vocab.txt` is optional (the fast tokenizer already embeds it).
-
-## Runtime load — Dataflow / vLLM
-
-`VLLMModelClient` (`sdfb_beam/handlers/vllm_client.py`) owns the vLLM server on
-each worker ([ADR 0014](adr/0014-vllm-model-client-owns-server.md), which amends
-[ADR 0011](adr/0011-adopt-beam-vllm-model-handler.md)). It does **not** use
-Beam's `RunInference` or `apache_beam.ml.inference.vllm_inference`: the engines
-call the model a bounded number of times per run, synchronously from inside the
-generation `DoFn`, so there is no `PCollection` of prompts for a `ModelHandler`
-to batch.
-
-```mermaid
-sequenceDiagram
-  participant D as generation DoFn (engine)
-  participant C as VLLMModelClient
-  participant G as GCS weights
-  participant V as vLLM server (subprocess)
-  D->>C: generate_json(prompt, json_schema)
-  Note over C: first call only — lazy ignition, lock-serialized
-  C->>G: list + download the model prefix → local_model_dir
-  C->>V: python -m vllm.entrypoints.openai.api_server --model <local_model_dir>
-  C->>V: poll /v1/models until ready
-  C->>V: chat.completions (response_format = json_schema)
-  V-->>C: choices
-  C-->>D: list[dict]
-  D->>C: teardown()
-```
-
-```python
-client = VLLMModelClient(
-    model_uri="gs://<bucket>/synthetic/models/gemma4/e4b-it/v1/",
-    vllm_server_kwargs={"max-model-len": "8192"},  # per model: config/models.yml
-)
-rows = client.generate_json(prompt, json_schema)   # ignites the server on first use
-client.teardown()
-```
-
-Weights are pulled with the `google-cloud-storage` Python client (not `gsutil`:
-the CLI would add an apt repository to the image). A bare local path as
-`model_uri` skips the pull.
-
-`HF_HUB_OFFLINE=1` and `TRANSFORMERS_OFFLINE=1` are set in `docker/Dockerfile` so any accidental Hub call fails loudly. The model directory must be self-contained.
-
-### vLLM acceptance — what the Dataflow probe must confirm
-
-GPU validation happens via a small Dataflow probe job once the image is built (e.g. a low-`num_rows` tier from [`public_cloud/deploy/gcp/run_e2e.sh`](../public_cloud/deploy/gcp/README.md), or a Composer trigger) — there's no separate laptop test (vLLM is CUDA-only). The probe must confirm the vLLM serving path:
-
-- **Server loads the model** — `Gemma4ForConditionalGeneration` accepted (needs vLLM ≥ 0.21; see version note below).
-- **Thinking channel suppressed** — pass `chat_template_kwargs={"enable_thinking": False}` via the **chat** endpoint (not raw completions); otherwise the model spends the token budget on chain-of-thought and truncates the JSON.
-- **Guided JSON conforms** — `extra_body={"guided_json": schema}` yields schema-valid output ([ADR 0011](adr/0011-adopt-beam-vllm-model-handler.md)).
-
-> **Version requirement (resolved 2026-05-21):** Gemma 4 (`model_type=gemma4`) needs **transformers ≥ 5.5.0**, which vLLM only adopted in **v0.20.0** (v0.21.0 deprecates transformers v4). Older vLLM fails at config parse (`rope_scaling should have a 'rope_type' key`). The `[gpu]` extra pins `vllm>=0.21.0` and `[embedding]` `transformers>=5.5.0`. vLLM has full Gemma 4 support (MoE, multimodal, reasoning, tool-use) since v0.20 — no fallback model needed. Before the probe: `uv lock`, and confirm the CUDA runtime bundled in the resolved torch wheels is supported by the Dataflow-installed NVIDIA driver.
-
-## Runtime load — Apple Silicon
-
-```bash
-# What VLLMLocalModelClient starts (HF_HUB_OFFLINE=1, TRANSFORMERS_OFFLINE=1):
-vllm serve models/qwen-2.5-7b-instruct/v1 \
-    --served-model-name models/qwen-2.5-7b-instruct/v1 \
-    --host 127.0.0.1 --port 8000 --gpu-memory-utilization 0.7 --max-model-len 8192
-```
-
-The directory is served in place, under its own relative path: that string is what the run records as `model_uri`.
-
-## What NOT to do
-
-- ❌ Do not commit model weights — they're in `.gitignore` (`models/`, `*.safetensors`, `*.gguf`, `*.bin`).
-- ❌ Do not call `from_pretrained("org/repo")` against the Hub at runtime. `HF_HUB_OFFLINE=1` in production is there to make this fail loudly.
-- ❌ Do not store whole-archive model blobs in BigQuery / GCR / Artifact Registry. GCS-as-a-flat-directory-prefix is the contract; vLLM expects a directory layout.
-- ❌ Do not mix multiple model versions in one directory. New version = new `vN/` subdirectory.
-- ❌ Do not put models inside `packages/` — they're operational artifacts, not source code. `./models/` at the repo root is the convention.
+- Do not commit weights, and do not put them in `packages/`.
+- Do not call `from_pretrained("org/repo")` at run time.
+- Do not store an archive of a model. vLLM reads a flat directory.
+- Do not put two versions in one directory.

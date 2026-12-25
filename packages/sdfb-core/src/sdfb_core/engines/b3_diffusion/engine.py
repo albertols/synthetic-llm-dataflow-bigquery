@@ -85,7 +85,7 @@ from sdfb_core.engines.candidate_keys import (
     apply_candidate_keys,
     bind_candidate_keys,
 )
-from sdfb_core.engines.fanout import FanoutPlan, expand_keys
+from sdfb_core.engines.fanout import FanoutPlan, expand_keys, span_starts
 from sdfb_core.engines.fk_keys import bind_fk_key_pools
 from sdfb_core.engines.generation_plan import (
     build_constraints_detail,
@@ -641,6 +641,7 @@ class B3DiffusionEngine(GenerationEngine):
       keys: Sequence[tuple],
       cfg: GenerationConfig,
       matches: Mapping[str, Sequence[Sequence[Sequence]]] | None = None,
+      spans: Sequence[Sequence[int]] | None = None,
   ) -> Iterator[GeneratedRecord]:
     if not self._fitted or self._record_model is None:
       raise RuntimeError(
@@ -663,13 +664,14 @@ class B3DiffusionEngine(GenerationEngine):
         matches,
         table=self._ctx.landing_table or self._ctx.log_table_prefix,
     )
-    child_index: dict[tuple, int] = {}
+    child_index: dict[tuple, int] = span_starts(keys, spans)
     for chunk in expand_keys(
         plan,
         keys,
         run_id,
         chunk_rows,
         draws=draws if plan.conditional else None,
+        spans=spans,
     ):
       n = len(chunk)
       columns = self._draw(n, cfg, rng)

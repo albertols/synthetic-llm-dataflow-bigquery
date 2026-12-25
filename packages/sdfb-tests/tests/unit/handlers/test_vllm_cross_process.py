@@ -75,6 +75,7 @@ def _fresh_server_registry(monkeypatch):
 
   monkeypatch.setattr(mod, "_SERVER_REFS", {})
   monkeypatch.setattr(mod, "_PARKED_SERVERS", {})
+  monkeypatch.setattr(mod, "_DROPPED_SERVER_FLAGS", {})
   monkeypatch.setattr(mod, "_SPAWN_FAILURES", {})
 
 

@@ -677,6 +677,7 @@ export function generationRecord(
     config_digests: ["0123456789ab"],
     declared_tables: [],
     batches: [],
+    generation_plan: {},
   };
 }
 

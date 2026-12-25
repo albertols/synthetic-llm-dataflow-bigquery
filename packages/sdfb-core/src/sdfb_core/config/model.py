@@ -30,15 +30,18 @@ sdfb_core but `config.defaults`: everything else may import it.
 
 Design: docs/DESIGN.md §2 Engines; §3 Serving; §4 Relational generation;
 §5 Fidelity; §8 Configuration
-(ADR 0014, 0028, 0030, 0031, 0033, 0037, 0038, 0043, 0045, 0047, 0048, 0052).
+(ADR 0014, 0023, 0028, 0030, 0031, 0033, 0037, 0038, 0043, 0045, 0047, 0048,
+0050, 0052, 0054, 0055).
 """
 from __future__ import annotations
 
+import re
 from typing import Annotated, Any, ClassVar, Literal
 
-from pydantic import (BaseModel, BeforeValidator, ConfigDict, Field,
-                      model_validator)
+from pydantic import (AfterValidator, BaseModel, BeforeValidator, ConfigDict,
+                      Field, model_validator)
 
+from sdfb_core.compatibility.registry import registry as compatibility_registry
 from sdfb_core.config.defaults import CONFIG_VERSION, load_defaults
 
 # The value lines of generator.yaml: section -> key -> default.
@@ -113,7 +116,68 @@ def _row_docs(value: Any) -> Any:
   return value
 
 
+def _whole_number(value: Any) -> Any:
+  """A whole number written as text reads as the number, so a value that
+    is one of a few numbers survives the trip through a command line."""
+  if isinstance(value, str) and value.strip().isdigit():
+    return int(value)
+  return value
+
+
 CliBoolFalse = Annotated[str, _true_or("false")]
+# The server flags the client or a key of their own already set: naming one
+# in `serving.vllm_server_args` would say it twice.
+OWNED_SERVER_FLAGS = frozenset({
+    "model",
+    "served-model-name",
+    "host",
+    "port",
+    "dtype",
+    "max-model-len",
+    # ADR 0054: the adapters of a b5_nemo_safe_synthesizer launch.
+    "enable-lora",
+    "lora-modules",
+    "max-loras",
+    "max-lora-rank"
+})
+_SERVER_FLAG = re.compile(r"[a-z][a-z0-9-]*")
+
+
+def server_flags(text: str) -> dict[str, str | bool]:
+  """`serving.vllm_server_args` as the server's flags: flag -> its value,
+    or True for a flag that takes none.
+
+    Tokens are separated by spaces and written `flag` or `flag=value`,
+    without the leading dashes (`language-model-only
+    gpu-memory-utilization=0.92`). An underscore reads as a dash.
+
+    Raises:
+      ValueError: a token that is not a flag, a flag given twice, or one of
+        `OWNED_SERVER_FLAGS`.
+    """
+  flags: dict[str, str | bool] = {}
+  for token in text.split():
+    name, given, value = token.partition("=")
+    name = name.replace("_", "-")
+    if not _SERVER_FLAG.fullmatch(name) or (given and not value):
+      raise ValueError(
+          f"vllm_server_args: {token!r} is not `flag` or `flag=value` "
+          "(lowercase, without the leading dashes)")
+    if name in OWNED_SERVER_FLAGS:
+      raise ValueError(
+          f"vllm_server_args: {name!r} is set by the client or by a key of "
+          "its own (model_uri, vllm_dtype, vllm_max_model_len)")
+    if name in flags:
+      raise ValueError(f"vllm_server_args: {name!r} is given twice")
+    flags[name] = value if given else True
+  return flags
+
+
+def _server_args(text: str) -> str:
+  server_flags(text)
+  return " ".join(text.split())
+
+
 CliBoolEmpty = Annotated[str, _true_or("")]
 NumericText = Annotated[str, BeforeValidator(_numeric_text)]
 CsvText = Annotated[str, BeforeValidator(_csv_text)]
@@ -281,6 +345,13 @@ class FreeTextSettings(_Section):
   # choices under a pinned seed, a different shape entirely. The prompt stays
   # byte-identical across attempts (stable prefix ⇒ vLLM APC / LMCache-ready).
   pool_parallel_choices: int = _const(ge=1)
+  # A round of `pool_parallel_choices` lists fills a pool of 512 in five to
+  # eight round trips, each waiting for the last. With this set, a round asks
+  # for what the pool still misses at the yield seen so far, and the lists of
+  # all the ladders running at once never exceed it: the sequences the model
+  # server then holds in its KV cache. Null keeps every round at
+  # `pool_parallel_choices`.
+  pool_max_sequences: int | None = _const(ge=1)
   # Stagnation exit (2026-07-23 E2E): 2 of 3 pool columns rode the full
   # 2*ceil(target/32)=32-call budget (~30 min of T4 setup) while marginal
   # novel yield had collapsed to cross-call duplicates and prompt echoes.
@@ -326,6 +397,11 @@ class FreeTextSettings(_Section):
   # Good-Turing estimate of the mass of unseen values); null keeps the
   # distinct-count ceiling above as the only rule.
   closed_vocabulary_unseen_mass: float | None = _const(ge=0.0, le=1.0)
+  # ADR 0050 (revised): a string column whose values average at most this
+  # many characters is a code, not text, and is never asked of the model: a
+  # pool may hold no source value (ADR 0023), and the values a model can
+  # write for a house number or a floor are the source's own. 0 is off.
+  code_max_mean_len: int = _const(ge=0)
 
   @property
   def stagnation_min_novel(self) -> int:
@@ -392,6 +468,41 @@ class DiffusionSettings(_Section):
     return self
 
 
+class NemoSettings(_Section):
+  """b5_nemo_safe_synthesizer (ADR 0054): a base model fine-tuned once per
+  table with NeMo Safe Synthesizer writes the rows. Read by that engine and
+  its fit stage only; every key is a file key."""
+  SECTION = "nemo"
+  # Where a fitted adapter is kept and found again: a gs:// prefix or a
+  # local directory. Empty: under the launch's temp location on Dataflow,
+  # under output/ in a checkout.
+  adapters_uri: str = _const()
+  # Who writes a free-text column: the fine-tuned model with the rest of
+  # the row, or b2_library's pool path.
+  text_columns: Literal["model", "pool"] = _const()
+  # Source records the fit shows the model (NeMo's
+  # num_input_records_to_sample). None = NeMo's own rule.
+  fit_records: int | None = _const(ge=1)
+  # One table's fit stops here even when records remain.
+  fit_seconds_cap: int = _const(ge=1)
+  # Records in a training example, hence in a completion (NeMo's
+  # max_sequences_per_example). None = as many as the served context holds,
+  # at most NeMo's ten, halved by the fit itself when the GPU runs out of
+  # memory; a number set here is never changed.
+  records_per_example: int | None = _const(ge=1)
+  # The adapter's rank, which the model server is started with as its
+  # --max-lora-rank. Its text reads as the number: a flag carries every
+  # value as text.
+  lora_rank: Annotated[Literal[8, 16, 32, 64],
+                       BeforeValidator(_whole_number)] = _const()
+  row_temperature: float = _const(gt=0.0)
+  # Completions one request keeps in flight on the server.
+  sequences_per_request: int = _const(ge=1)
+  # Whether the server holds each completion to one record of the table's
+  # own shape (schema) or lets the model write as it was taught (off).
+  record_guide: Annotated[Literal["off", "schema"], _OFF] = _const()
+
+
 class GuardrailSettings(_Section):
   """The gate: environment tier, uniqueness and the landing write mode."""
   SECTION = "guardrails"
@@ -449,10 +560,13 @@ class RelationalSettings(_Section):
 
 
 VllmDtype = Literal["auto", "float16", "bfloat16"]
-GpuProfile = Literal["l4", "t4"]
+GpuProfile = Literal["l4", "t4", "a100"]
 # The dtype each GPU profile runs when vllm_dtype is null: a T4 has no
-# bfloat16, an L4 does (and bf16 checkpoints keep their own precision).
-DTYPE_OF_GPU: dict[str, VllmDtype] = {"t4": "float16", "l4": "bfloat16"}
+# bfloat16, an L4 and an A100 do (and bf16 checkpoints keep their own
+# precision). The profiles are the compatibility registry's (ADR 0055).
+DTYPE_OF_GPU: dict[str, VllmDtype] = {
+    name: gpu.dtype for name, gpu in compatibility_registry().gpus.items()
+}
 
 
 class ServingSettings(_Section):
@@ -465,6 +579,10 @@ class ServingSettings(_Section):
   # None = derived from gpu (DTYPE_OF_GPU); an explicit value wins.
   vllm_dtype: VllmDtype | None = _flag()
   vllm_max_model_len: NumericText = _flag()
+  # ADR 0050: flags for the server's command line that have no key of their
+  # own (`server_flags` reads them). A file key: a flag belongs to one model
+  # on one GPU, which is what an environment's file describes.
+  vllm_server_args: Annotated[str, AfterValidator(_server_args)] = _const()
   autoscaling: Literal["auto", "throughput", "fixed"] = _flag()
   initial_workers: NumericText = _flag()
   # The launch's GPU, worker topology and launcher VM: the Composer DAG
@@ -491,6 +609,7 @@ SECTION_TYPES: dict[str, type[_Section]] = {
     "free_text": FreeTextSettings,
     "rag": RagSettings,
     "diffusion": DiffusionSettings,
+    "nemo": NemoSettings,
     "guardrails": GuardrailSettings,
     "relational": RelationalSettings,
     "serving": ServingSettings,
@@ -510,6 +629,7 @@ class GeneratorConfig(BaseModel):
   free_text: FreeTextSettings = Field(default_factory=FreeTextSettings)
   rag: RagSettings = Field(default_factory=RagSettings)
   diffusion: DiffusionSettings = Field(default_factory=DiffusionSettings)
+  nemo: NemoSettings = Field(default_factory=NemoSettings)
   guardrails: GuardrailSettings = Field(default_factory=GuardrailSettings)
   relational: RelationalSettings = Field(default_factory=RelationalSettings)
   serving: ServingSettings = Field(default_factory=ServingSettings)

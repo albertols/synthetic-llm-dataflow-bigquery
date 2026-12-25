@@ -24,7 +24,7 @@ way, never added: ``seed + batch_id`` made the launch seeded ``s + 1`` replay
 the launch seeded ``s`` one batch along (`derive_seeded_batch_seed`).
 
 Design: docs/DESIGN.md §4 Relational generation
-(ADR 0037).
+(ADR 0036, 0037).
 """
 
 from __future__ import annotations
@@ -57,11 +57,11 @@ def derive_seeded_batch_seed(seed: int, batch_id: int) -> int:
 
 
 def derive_key_seed(run_id: str, key: tuple, salt: str = "") -> int:
-  """Stable seed for one parent key's children (design 2026-09-10):
+  """Stable seed for one parent key's children (ADR 0036):
     the same parent yields the same children on a re-run of ``run_id``
     and on a retried bundle. ``repr`` keeps mixed-type tuples total.
 
-    ``salt`` (design 2026-09-11, ADR 0037) mixes in a second stream for
+    ``salt`` (ADR 0037) mixes in a second stream for
     the same ``(run_id, key)`` — e.g. one per conditional edge, so two
     edges shuffle a key's candidates independently. The default keeps
     every seed derived before ``salt`` existed byte-identical: an empty

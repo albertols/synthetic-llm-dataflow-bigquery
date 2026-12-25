@@ -9,15 +9,15 @@ in `package-lock.json`; `docs/ARCHITECTURE.md` lists each dependency's role.
 Third-party marks only identify the technology or organisation they belong
 to: unaltered, never merged into the product's name or mark (`BRANDING.md`).
 
-| Mark                       | Where                                                                                                                                     | Owner and terms                                                                                                                                                                                         |
-| :------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Apache Beam™ name          | footer, INTRO text, the top bar's "Built with" links                                                                                      | Trademark of The Apache Software Foundation. Used to refer to Apache Beam only, with the ™ notice; never in the product name. See the [ASF trademark policy](https://www.apache.org/foundation/marks/). |
-| Apache Beam logo           | the top bar's "Built with" links and the INTRO pipeline strip's Beam stages, always as a link to beam.apache.org (see Official marks)     | ASF trademark; see Official marks below for the file and the governing sentence.                                                                                                                        |
-| Apache Beam firefly mascot | `apps/web/public/assets/beam-firefly-mascot.png` (copied from `docs/articles/assets/`), and embedded in the draw.io diagrams listed below | © The Apache Software Foundation ([beam.apache.org/community/mascot](https://beam.apache.org/community/mascot/), retrieved 2026-09-01), ASF trademark. Used unmodified, only to identify Apache Beam.   |
-| Google Cloud product icons | embedded in the draw.io diagrams listed below, and in the INTRO pipeline strip (an architecture diagram; see Official marks)              | Google's official architecture diagram icon set, used per [Google Cloud's icon library](https://cloud.google.com/icons), only to identify the Google Cloud products shown.                              |
-| Dataflow name              | the top bar's "Built with" links, as text                                                                                                 | Google Cloud product name, used to refer to the service only. The banner names it in text rather than with an icon (see Official marks).                                                                |
-| vLLM logo                  | the INTRO pipeline strip's GPU stage (see Official marks)                                                                                 | The vLLM project's official media kit; used unmodified, only to identify vLLM.                                                                                                                          |
-| GitHub mark                | top nav (`apps/web/src/components/GithubLinks.tsx`, inline SVG from [Octicons](https://github.com/primer/octicons), MIT)                  | Used unmodified only to link to GitHub, per [GitHub's logo guidelines](https://github.com/logos).                                                                                                       |
+| Mark                       | Where                                                                                                                                 | Owner and terms                                                                                                                                                                                         |
+| :------------------------- | :------------------------------------------------------------------------------------------------------------------------------------ | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Apache Beam™ name          | footer, INTRO text, the top bar's "Built with" links                                                                                  | Trademark of The Apache Software Foundation. Used to refer to Apache Beam only, with the ™ notice; never in the product name. See the [ASF trademark policy](https://www.apache.org/foundation/marks/). |
+| Apache Beam logo           | the top bar's "Built with" links and the INTRO pipeline strip's Beam stages, always as a link to beam.apache.org (see Official marks) | ASF trademark; see Official marks below for the file and the governing sentence.                                                                                                                        |
+| Apache Beam firefly mascot | `apps/web/public/assets/beam-firefly-mascot.png` (copied from `docs/articles/assets/`), and embedded in the diagrams listed below     | © The Apache Software Foundation ([beam.apache.org/community/mascot](https://beam.apache.org/community/mascot/), retrieved 2026-09-01), ASF trademark. Used unmodified, only to identify Apache Beam.   |
+| Google Cloud product icons | embedded in the diagrams listed below, and in the INTRO pipeline strip (an architecture diagram; see Official marks)                  | Google's official architecture diagram icon set, used per [Google Cloud's icon library](https://cloud.google.com/icons), only to identify the Google Cloud products shown.                              |
+| Dataflow name              | the top bar's "Built with" links, as text                                                                                             | Google Cloud product name, used to refer to the service only. The banner names it in text rather than with an icon (see Official marks).                                                                |
+| vLLM logo                  | the INTRO pipeline strip's GPU stage (see Official marks)                                                                             | The vLLM project's official media kit; used unmodified, only to identify vLLM.                                                                                                                          |
+| GitHub mark                | top nav (`apps/web/src/components/GithubLinks.tsx`, inline SVG from [Octicons](https://github.com/primer/octicons), MIT)              | Used unmodified only to link to GitHub, per [GitHub's logo guidelines](https://github.com/logos).                                                                                                       |
 
 The product mark (`apps/web/src/app/ProductMark.tsx`, `favicon.svg`) is
 original work of this project. A deployment's own brand pack (`BRANDING.md`,
@@ -82,15 +82,12 @@ The terms, quoted:
 
 `apps/web/public/assets/` holds byte-identical copies of repository figures,
 made by `npm run assets:sync`. `apps/web/public/assets/provenance.json`
-records, per file, the source path, its SHA-256, the script or `.drawio`
-file that produces it, and the doc that shows it. These draw.io exports may
-embed the Beam firefly and Google Cloud icons (terms above):
+records, per file, the source path, its SHA-256, the script, `.drawio`
+or `.d2` file that produces it, and the doc that shows it. These draw.io and
+D2 exports may embed the Beam firefly and Google Cloud icons (terms above):
 
-- `architecture-overview.png` (`docs/assets/architecture-overview.drawio`)
-- `rag-end-to-end-flow.png`, `rag-faiss-data-path.png`, `rag-chunk-identity.png`,
-  `validation-guardrails.png`, `generation-plan-routing.png`,
-  `freetext-pool-ladder.png`, `runtime-fleet-topology.png`,
-  `runtime-cpu-gpu-sequence.png` (`docs/articles/assets/*.drawio`)
+- every `.svg` file, from `docs/assets/diagrams/`. It may also embed the vLLM logo;
+  [`icons.yaml`](../docs/assets/icons/icons.yaml) lists every icon
 
 All other figures are drawn by this project's scripts under `scripts/doc/`
 (Apache-2.0, like the repository).

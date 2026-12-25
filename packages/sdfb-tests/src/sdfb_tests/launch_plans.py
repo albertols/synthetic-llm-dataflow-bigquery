@@ -11,7 +11,7 @@
 #  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
-"""The explicit launch plan, observed (ADR 0045, AC-B-4).
+"""The explicit launch plan, observed (ADR 0045, rulings 9 and 28).
 
 `plan_launch` decides which tables an explicit launch generates, in which
 order, from which sources and under which run ids. Whole-model launches and

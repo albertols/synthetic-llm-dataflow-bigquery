@@ -18,6 +18,9 @@ BigQuery (here `PlanBq`, which answers the planning SQL from its text,
 an implementation of its own).
 
 Design: docs/designs/2026-07-07-evaluation-framework-design.md
+
+Design: docs/DESIGN.md §11 Evaluation (sdfb-evaluation)
+(ADR 0051).
 """
 
 from __future__ import annotations
@@ -39,6 +42,7 @@ from unit.context.plan_fakes import (
     thelook_rows,
 )
 
+from sdfb_evaluation.beam import relational
 from sdfb_evaluation.cli.fixture import load_fixture
 from sdfb_evaluation.context import offline
 from sdfb_evaluation.context.plan import (
@@ -52,6 +56,7 @@ from sdfb_evaluation.context.plan import (
     table_roles,
 )
 from sdfb_evaluation.context.relationships import Edge
+from sdfb_evaluation.types import ColumnKind
 
 from .helpers import NOW, write_fixture
 
@@ -294,7 +299,9 @@ _SNAPSHOT = {
 }
 
 
-def _launch_rows(directory: Path, digests: dict[str, str]) -> list[dict]:
+def _launch_rows(directory: Path,
+                 digests: dict[str, str],
+                 snapshot: dict | None = None) -> list[dict]:
   """The rows a relational launch of the fixture's two tables writes."""
   plain = load_fixture(str(directory))
   return [{
@@ -313,7 +320,7 @@ def _launch_rows(directory: Path, digests: dict[str, str]) -> list[dict]:
       "similarity": 0.5,
       "generator_version": _VERSION,
       "config_digest": "0123456789ab",
-      "config": json.dumps(_SNAPSHOT),
+      "config": json.dumps(snapshot or _SNAPSHOT),
       "relationships_uri": "config/relationships/example.yaml",
       "relationships_digest": "feedfacecafe",
   } for index, table in enumerate(plain.tables)]
@@ -331,8 +338,14 @@ def _own_digests(directory: Path) -> dict[str, str]:
   return {t.name: t.reference_digest for t in plan.tables}
 
 
-def _linked(tmp_path, rows, directory, *, digests=None, launch=None):
-  runs = _launch_rows(directory, digests or _own_digests(directory))
+def _linked(tmp_path,
+            rows,
+            directory,
+            *,
+            digests=None,
+            launch=None,
+            snapshot=None):
+  runs = _launch_rows(directory, digests or _own_digests(directory), snapshot)
   extra: dict[str, Any] = {"validation_runs": runs}
   if launch is not None:
     extra["launch"] = launch
@@ -405,6 +418,116 @@ def test_a_fixture_with_its_runs_is_the_launch_it_scores(
   manual = _plan(directory)
   assert [t.encoding_plan_digest for t in plan.tables
          ] == [t.encoding_plan_digest for t in manual.tables]
+
+
+def test_a_column_the_launch_asked_a_model_for_is_planned_as_text(
+    tmp_path, rows, directory):
+  """ADR 0051: the launch's record says how each column was generated, and
+  a column routed to the model's pool is text for the evaluation that
+  scores it, where the statistics alone read a closed list."""
+  manual = _plan(directory)
+  table = manual.tables[0]
+  column = next(c for c in table.columns
+                if c.kind is ColumnKind.CATEGORICAL and c.bq_type == "STRING")
+  snapshot = {
+      **_SNAPSHOT, "derived": {
+          "generation_plan": {
+              table.landing_table: {
+                  column.name: "freetext_llm_pool"
+              }
+          }
+      }
+  }
+  plan = _plan(_linked(tmp_path, rows, directory, snapshot=snapshot))
+  kinds = {c.name: c.kind for c in plan.tables[0].columns}
+  assert kinds[column.name] is ColumnKind.TEXT
+  assert {
+      name: kind for name, kind in kinds.items() if name != column.name
+  } == {
+      c.name: c.kind for c in table.columns if c.name != column.name
+  }
+  # The other table's plan names no column of this one: nothing moves.
+  assert plan.tables[1].encoding_plan_digest == manual.tables[
+      1].encoding_plan_digest
+  assert plan.tables[0].encoding_plan_digest != table.encoding_plan_digest
+
+
+def test_a_fixtures_pools_are_the_launchs_under_its_digest_and_key(
+    tmp_path, rows, directory):
+  """The pool tests run offline on the pools the launch stored: those under
+  the table's reference digest, and under the store key its record states
+  when it states one. A fixture without pools has none to give."""
+  assert load_fixture(str(directory)).free_text_pools(_plan(directory)) is None
+  digests = _own_digests(directory)
+  name = NAMES[0]
+
+  def pool(column, digest, key="models/m/v1"):
+    return {
+        "column": column,
+        "values": ["a", "b"],
+        "target": 2,
+        "reference_digest": digest,
+        "model_uri": key
+    }
+
+  runs = _launch_rows(directory, digests)
+  extra = {
+      "validation_runs":
+          runs,
+      "freetext_pools": [
+          pool("street", digests[name]),
+          pool("other_table", "0" * 64),
+          pool("street", digests[name], key="models/m/v1+cfg.abc")
+      ]
+  }
+  linked = write_fixture(
+      tmp_path / "pooled",
+      rows["source"],
+      rows["synthetic"],
+      tables=NAMES,
+      panel=REFERENCE_N,
+      specs=SPECS,
+      extra=extra)
+  fixture = load_fixture(str(linked))
+  found = fixture.free_text_pools(_plan(linked))
+  assert found is not None
+  # No key on record: every pool under the table's digest, the later row of
+  # a column winning, and nothing stored under another digest.
+  assert set(found) == {name} and set(found[name]) == {"street"}
+  assert found[name]["street"].model_uri == "models/m/v1+cfg.abc"
+  keyed = {
+      **_SNAPSHOT, "derived": {
+          "cache_keys": {
+              "freetext_pools": "models/m/v1"
+          }
+      }
+  }
+  extra["validation_runs"] = _launch_rows(directory, digests, keyed)
+  again = write_fixture(
+      tmp_path / "keyed",
+      rows["source"],
+      rows["synthetic"],
+      tables=NAMES,
+      panel=REFERENCE_N,
+      specs=SPECS,
+      extra=extra)
+  keyed_pools = load_fixture(str(again)).free_text_pools(_plan(again))
+  assert keyed_pools is not None
+  assert keyed_pools[name]["street"].model_uri == "models/m/v1"
+
+
+def test_malformed_pools_are_refused(tmp_path, rows):
+  bad = write_fixture(
+      tmp_path / "bad",
+      rows["source"],
+      rows["synthetic"],
+      tables=NAMES,
+      specs=SPECS,
+      extra={"freetext_pools": [{
+          "column": "street"
+      }]})
+  with pytest.raises(ValueError, match="freetext_pools must be a list"):
+    load_fixture(str(bad))
 
 
 def test_a_panel_that_is_not_the_generators_sample_is_not_verified(
@@ -485,6 +608,67 @@ def test_a_sampled_fixture_says_how_much_of_each_table_it_holds(
   # The columns are planned from the same rows either way.
   assert first.encoding_plan_digest == _plan(
       directory).tables[0].encoding_plan_digest
+
+
+def test_a_closed_sample_is_read_whole_by_the_relational_pass(
+    tmp_path, rows, directory):
+  """The local loop's closed sample keeps every child of every kept parent:
+  the edge between two closed tables is read as whole, so orphans and
+  fan-out are measured; the tables' other passes still see the sample."""
+  plain = load_fixture(str(directory))
+  users, orders = plain.tables
+
+  def counted(closed: bool) -> dict[str, dict[str, Any]]:
+    flag = {"closed": True} if closed else {}
+    return {
+        "users": {
+            **SPECS["users"], "rows_source": 3 * len(users.source_rows),
+            "rows_synthetic": 3 * len(users.synthetic_rows),
+            **flag
+        },
+        "orders": {
+            **SPECS["orders"], "rows_source": 2 * len(orders.source_rows),
+            "rows_synthetic": 2 * len(orders.synthetic_rows),
+            **flag
+        },
+    }
+
+  def edge_rates(name: str, closed: bool):
+    tables = _plan(
+        write_fixture(
+            tmp_path / name,
+            rows["source"],
+            rows["synthetic"],
+            tables=NAMES,
+            panel=REFERENCE_N,
+            specs=counted(closed))).tables
+    planned = relational.plan_edges(tables)
+    assert len(planned) == 1
+    spec = planned[0][0]
+    return tables, [
+        (s.child_rate, s.parent_rate) for s in (spec.source, spec.synthetic)
+    ]
+
+  tables, rates = edge_rates("closed", True)
+  assert rates == [(1.0, 1.0), (1.0, 1.0)]
+  assert all(t.closed_sample for t in tables)
+  assert tables[0].sample_rate_source == pytest.approx(1 / 3)
+  _, rates = edge_rates("open", False)
+  assert rates == [(0.5, pytest.approx(1 / 3))] * 2
+  with pytest.raises(ValueError, match="closed must be true or false"):
+    load_fixture(
+        str(
+            write_fixture(
+                tmp_path / "bad",
+                rows["source"],
+                rows["synthetic"],
+                tables=NAMES,
+                specs={
+                    "users": {
+                        **SPECS["users"], "closed": "yes"
+                    },
+                    "orders": SPECS["orders"]
+                })))
 
 
 def test_a_tables_count_cannot_be_smaller_than_its_file(tmp_path, rows):

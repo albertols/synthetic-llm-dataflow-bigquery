@@ -1,29 +1,45 @@
 # ADR 0005 — Live BQ SELECT for reference rows, not cached parquet
 
-- **Status**: accepted (2026-05-18)
+**Status:** ACCEPTED (2026-05-18). Sample size rules added from the 2026-07-24 design.
 
 ## Context
 
-The synthesis pipeline needs a sample of real rows to ground the LLM (B.1 RAG retrieves from them; B.2 library-wrapper fits a tabular model on them; Mode B fidelity / drift baselines compare against them). Two architectural shapes:
+Both engines need real rows: `b1_rag` retrieves from them and `b2_library` fits on them. Fidelity and drift reports compare the result with them. Two shapes were possible:
 
-1. **Live SELECT every run** — `SELECT * FROM t LIMIT N` at job start; rows materialized in the pipeline driver.
-2. **Cached parquet snapshot** — one-time pull to `gs://.../reference/{table}/sample.parquet`, refreshed periodically.
-
-Cached parquet gives deterministic, repeatable runs (essential for SDMetrics fidelity comparison) but adds operational overhead (refresh job, freshness SLA, snapshot management). Live SELECT is simpler but non-deterministic — two consecutive jobs see different reference rows.
+| | Live `SELECT` at each launch | Parquet snapshot in GCS |
+| :-- | :-- | :-- |
+| Repeats exactly | No: the source can change between two jobs | Yes, which a fidelity comparison needs |
+| Extra work | None | A refresh job, a freshness rule and snapshots to manage |
 
 ## Decision
 
-**Live SELECT every run** for M1. Reproducibility comes from a **`reference_digest`** — a SHA-256 over canonical-encoded reference rows, written to `synthetic_data_quality.validation_runs` so any run can be re-traced to the rows it actually saw.
+Each launch runs a **live `SELECT`**. The launcher takes `sampling.reference_rows_limit` rows (default 10,000), ordered by `FARM_FINGERPRINT` of the whole row. The same table contents give the same sample. A SHA-256 of the rows, `reference_digest`, goes to `validation_runs`. Each run can then be traced to the rows that it saw.
+
+## How many rows
+
+**The sample size depends on what is estimated, never on the number of output rows.** The derivations and figures are in the [sampling design](../designs/2026-07-24-reference-sample-scaling.md).
+
+| Question | Rule | At 10,000 rows |
+| :-- | :-- | :-- |
+| Error of a distribution (Dvoretzky–Kiefer–Wolfowitz) | n ≥ ln(40) / (2ε²) at 95 % | ε = 1.36 points |
+| A category with share p appears | n ≈ 3/p | |
+| Its share is known to about 10 % | n ≈ 100/p | |
+| Rows behind a quantile q | n(1 − q) | |
+| Unique identifiers for N output rows | keyspace K > N²/2 | not a sample question |
+
+- Do not set a fidelity threshold below twice the noise floor of the sample.
+- The launcher holds the rows in memory. The design puts the practical ceiling at about 50,000 to 100,000 rows.
+- Do not use `TABLESAMPLE SYSTEM`: it samples storage blocks, not rows.
 
 ## Consequences
 
-- **Enables**: no caching infrastructure, no freshness SLA, no snapshot management. The pipeline runs against the latest data without operational tax.
-- **Costs**: SDMetrics / Evidently fidelity scores (M2) become noisy because the baseline itself drifts between runs. Mode B reports must check `reference_digest` equality before comparing scores. CI determinism requires substituting a frozen fixture rather than the live source.
-- **Forbids**: building Mode B fidelity tools that assume a stable baseline. Tools must read `reference_digest` first.
+- There is no cache, refresh job or snapshot to manage.
+- The sample limits which source rows a run can expose, and the digest makes the set auditable.
+- When the source changes, the sample changes, and so does the baseline of each fidelity score. Compare `reference_digest` before you compare two runs. No tool may assume a stable baseline.
+- Tests use a fixed fixture, never the live source.
+- A snapshot flag for exact reruns, a stratified sample and a sample registry were proposed and not built. The snapshot is on the [roadmap](../ROADMAP.md).
 
 ## Related
 
-- `packages/sdfb-beam/src/sdfb_beam/io/bq_sources.py` — `load_reference_rows()`.
-- `packages/sdfb-beam/src/sdfb_beam/io/digest.py` — `compute_reference_digest()`.
-- `.claude/skills/reference-data.md` — implementation recipe.
-- M2 candidate: add an opt-in `--reference_snapshot_uri` flag that bypasses live SELECT and pulls from cached parquet for deterministic reruns.
+- Code: `sdfb_beam/io/bq_sources.py` (`load_reference_rows`) and `sdfb_beam/io/digest.py` (`compute_reference_digest`).
+- [ADR 0022](0022-stats-driven-generation.md): full-table statistics, for what a sample cannot give.

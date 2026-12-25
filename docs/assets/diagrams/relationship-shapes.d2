@@ -1,0 +1,100 @@
+# Claim: one parent drives each child, and any other edge gets a role instead
+# of stopping the launch. Arrows go from a child up to its parent.
+# Code: sdfb_core/contracts/relationships.py::RelationshipRegistry.edge_roles;
+#       tests/unit/contracts/test_relationship_shapes.py
+...@_style
+vars: {
+  d2-config: {layout-engine: elk}
+}
+grid-columns: 3
+grid-gap: 24
+
+star: "Star" {
+  class: group
+  direction: up
+  fact: "fact\nA, B, LINE" {
+    class: [data; small-icon]
+    width: 170
+    icon: ../icons/table.svg
+    label.near: center-right
+  }
+  a: "dim_a\nA" {
+    class: [data; small-icon]
+    width: 150
+    icon: ../icons/table.svg
+    label.near: center-right
+  }
+  b: "dim_b\nB" {
+    class: [data; small-icon]
+    width: 150
+    icon: ../icons/table.svg
+    label.near: center-right
+  }
+  fact -> a: "driving" {class: flow}
+  fact -> b: "independent" {class: flow; style.stroke: "#4285f4"}
+}
+diamond: "Diamond" {
+  class: group
+  direction: up
+  d1: "bottom\nT, L, R" {
+    class: [data; small-icon]
+    width: 170
+    icon: ../icons/table.svg
+    label.near: center-right
+  }
+  d2: "left\nT, L" {
+    class: [data; small-icon]
+    width: 150
+    icon: ../icons/table.svg
+    label.near: center-right
+  }
+  d3: "right\nT, R" {
+    class: [data; small-icon]
+    width: 150
+    icon: ../icons/table.svg
+    label.near: center-right
+  }
+  d4: "top\nT" {
+    class: [data; small-icon]
+    width: 150
+    icon: ../icons/table.svg
+    label.near: center-right
+  }
+  d1 -> d2: "driving" {class: flow}
+  d1 -> d3: "conditional" {class: flow; style.stroke: "#eb6834"; style.stroke-dash: 5}
+  d2 -> d4: "driving" {class: flow}
+  d3 -> d4: "driving" {class: flow}
+}
+ancestor: "Parent and grandparent" {
+  class: group
+  direction: up
+  c: "child\nG, P, C" {
+    class: [data; small-icon]
+    width: 170
+    icon: ../icons/table.svg
+    label.near: center-right
+  }
+  p: "parent\nG, P" {
+    class: [data; small-icon]
+    width: 160
+    icon: ../icons/table.svg
+    label.near: center-right
+  }
+  g: "grandparent\nG" {
+    class: [data; small-icon]
+    width: 190
+    icon: ../icons/table.svg
+    label.near: center-right
+  }
+  c -> p: "driving" {class: flow}
+  p -> g: "driving" {class: flow}
+  c -> g: "implied" {class: flow; style.stroke: "#94a3b8"; style.stroke-dash: 2}
+}
+legend: "" {
+  class: legend
+  near: bottom-center
+  line0: "driving: gives the keys" {class: [data; key]; style.stroke: "#475569"}
+  line1: "conditional: joined on the shared key" {class: [data; key]; style.stroke: "#475569"; style.stroke: "#eb6834"; style.stroke-dash: 5}
+  line2: "independent: a pool of keys" {class: [data; key]; style.stroke: "#475569"; style.stroke: "#4285f4"}
+  line3: "implied: nothing to draw" {class: [data; key]; style.stroke: "#475569"; style.stroke: "#94a3b8"; style.stroke-dash: 2}
+}

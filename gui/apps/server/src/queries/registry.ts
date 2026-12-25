@@ -55,6 +55,27 @@ const SUMMARY_FIELDS = [
   field("total_rows", "INT64"),
 ];
 
+/** What a seed sweep is keyed on and reads (`evaluations.sweepCandidates`, shared.ts `buildSweeps`). */
+export const SWEEP_FIELDS = pick("evaluation_data_history", [
+  "evaluation_id",
+  "evaluated_at",
+  "status",
+  "engine",
+  "generator_version",
+  "tables",
+  "num_rows_requested",
+  "seed",
+  "generation_params",
+  "generator_config_digest",
+  "overall_score",
+  "fidelity_score",
+  "privacy_score",
+  "integrity_score",
+  "diversity_score",
+  "metrics_fail",
+  "metrics_warn",
+]);
+
 /** The evaluation filters (list and trend), on a table alias. Every value is a parameter. */
 export const EVALUATION_FILTER_TYPES: Record<string, ParamType> = {
   tables: ["STRING"],
@@ -221,6 +242,19 @@ LIMIT 1`,
     types: {},
     fields: omit("evaluation_data_history", ["generation_params", "evaluation_params"]),
     sql: (d) => `SELECT * EXCEPT (generation_params, evaluation_params) FROM \`${d.quality}.evaluation_latest\``,
+  },
+  "evaluations.sweepCandidates": {
+    name: "evaluations.sweepCandidates",
+    description:
+      "evaluation_latest rows that can belong to a seed sweep (a seed that is set and not `derived`), with the " +
+      "fields a sweep is keyed on (engine, generator version, tables, rows requested, generation_params) and its " +
+      "headline readings; the provider groups them (shared.ts buildSweeps).",
+    types: {},
+    fields: SWEEP_FIELDS,
+    sql: (d) => `SELECT ${SWEEP_FIELDS.map((f) => f.name).join(", ")}
+FROM \`${d.quality}.evaluation_latest\`
+WHERE seed IS NOT NULL AND seed NOT IN ('', 'derived')
+ORDER BY evaluated_at, evaluation_id`,
   },
   "metrics.byEvaluation": {
     name: "metrics.byEvaluation",

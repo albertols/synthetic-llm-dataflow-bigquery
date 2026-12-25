@@ -49,8 +49,8 @@ imports at module scope. Heavy deps are deferred into the seams.
 
 Design: docs/DESIGN.md §2 Engines; §4 Relational generation; §5 Fidelity;
 §6 Throughput; §8 Configuration
-(ADR 0013, 0018, 0019, 0020, 0022, 0023, 0024, 0028, 0030, 0031, 0033, 0034,
-0036, 0037, 0043, 0046, 0048).
+(ADR 0013, 0017, 0018, 0019, 0020, 0022, 0023, 0024, 0026, 0028, 0030, 0031,
+0033, 0034, 0036, 0037, 0043, 0046, 0048).
 """
 
 # Heavy or optional dependencies are imported lazily, where they are used.
@@ -61,6 +61,7 @@ from __future__ import annotations
 import functools
 import json
 import logging
+import math
 import random
 import threading
 import time
@@ -98,11 +99,16 @@ from sdfb_core.engines.candidate_keys import (
     apply_candidate_keys,
     bind_candidate_keys,
 )
-from sdfb_core.engines.fanout import FanoutPlan, expand_keys
+from sdfb_core.engines.fanout import FanoutPlan, expand_keys, span_starts
 from sdfb_core.engines.fk_keys import bind_fk_key_pools
 from sdfb_core.engines.generation_plan import (
     build_constraints_detail as _build_constraints_detail,)
+from sdfb_core.engines.generation_plan import CONSTRAINT_PREFIX as _CONSTRAINT_PREFIX
+from sdfb_core.engines.generation_plan import FOREIGN_KEY as _FOREIGN_KEY
+from sdfb_core.engines.generation_plan import MODEL_POOL as _MODEL_POOL
+from sdfb_core.engines.generation_plan import SHAPE_EXPANSION as _SHAPE_EXPANSION
 from sdfb_core.engines.generation_plan import build_plan as _build_plan
+from sdfb_core.engines.generation_plan import plan_labels as _plan_labels
 from sdfb_core.engines.generation_plan import (
     build_plan_detail as _build_plan_detail,)
 from sdfb_core.engines.generation_plan import (
@@ -689,6 +695,41 @@ class B1RagEngine(GenerationEngine):
     return frozenset(
         v for v, c in counts.items() if c >= _NUMERIC_MULTI_KNOT_MIN)
 
+  def plan_columns(self, ctx: GenerationContext) -> dict[str, str]:
+    """Column → its route, from the context alone (the ABC's contract).
+
+        A free-text column is the model's only when no other route takes it
+        first, and the three questions are asked with the predicates the
+        build itself uses (`_route_one`, `_draws_from_expansion`), so the
+        answer cannot drift from what a worker does: a clause that defines
+        the value space is sampled from it (ADR 0028), an identifier-like
+        shape mix is expanded, and what is left is asked of the model.
+        """
+    self._ctx = ctx
+    profiles = profile_columns(
+        ctx.table_schema, ctx.reference_rows, config=ctx.generator_config)
+    foreign = {
+        column for edge in (getattr(ctx, "fk_edges", None) or ())
+        for column in (edge.get("cols") or ())
+    }
+    constraints = getattr(ctx, "prompt_constraints", True)
+    routes: dict[str, str] = {}
+    for name, kind in _plan_labels(profiles).items():
+      prof = profiles[name]
+      label = kind
+      if name in foreign:
+        label = _FOREIGN_KEY
+      elif kind == _MODEL_POOL:
+        routed = (
+            self._route_one(prof)
+            if constraints and prof.llm_prompt_constraint else None)
+        if routed is not None:
+          label = _CONSTRAINT_PREFIX + routed[0]
+        elif self._draws_from_expansion(prof):
+          label = _SHAPE_EXPANSION
+      routes[name] = label
+    return dict(sorted(routes.items()))
+
   def _log_generation_plan(self, ctx: GenerationContext) -> None:
     """ONE milestone mapping every column to its generation strategy.
 
@@ -779,7 +820,7 @@ class B1RagEngine(GenerationEngine):
         All-or-nothing: every embed-prefix row must have a chunk in the
         PINNED (embedder_id, embedder_version) space with the embedder's
         exact dim — a partial read would silently mix vector spaces, which
-        is worse than re-embedding (WS2 §4b; 2026-07-07 design §4).
+        is worse than re-embedding (ADR 0017).
 
         Rows are matched by `row_digest`, so a store written with a LARGER
         `rag_row_docs_limit` serves a smaller prefix exactly; one written
@@ -849,6 +890,7 @@ class B1RagEngine(GenerationEngine):
       keys: Sequence[tuple],
       cfg: GenerationConfig,
       matches: Mapping[str, Sequence[Sequence[Sequence]]] | None = None,
+      spans: Sequence[Sequence[int]] | None = None,
   ) -> Iterator[GeneratedRecord]:
     if not self._ready or self._record_model is None or self._samplers is None:
       raise RuntimeError("B1RagEngine.generate_for_keys called before setup()")
@@ -859,8 +901,8 @@ class B1RagEngine(GenerationEngine):
     run_id = self._ctx.pipeline_run_id
     similarity = float(cfg.similarity)
     chunk_rows = max(1, int(cfg.batch_size or 1000))
-    # Non-driving FK edges resolved per key (design 2026-09-11 §4,
-    # ADR 0037) — the JOINT per-key draw, computed ONCE up front (a
+    # Non-driving FK edges resolved per key
+    # (ADR 0037) — the JOINT per-key draw, computed ONCE up front (a
     # no-op dict when the plan carries no conditional edges). It
     # decides each child's cell AND its candidate tuples together, so
     # `expand_keys` and the overrides below stay two halves of one
@@ -875,7 +917,7 @@ class B1RagEngine(GenerationEngine):
         matches,
         table=self._ctx.landing_table or self._ctx.log_table_prefix,
     )
-    child_index: dict[tuple, int] = {}
+    child_index: dict[tuple, int] = span_starts(keys, spans)
     for chunk_index, chunk in enumerate(
         expand_keys(
             plan,
@@ -883,6 +925,7 @@ class B1RagEngine(GenerationEngine):
             run_id,
             chunk_rows,
             draws=draws if plan.conditional else None,
+            spans=spans,
         )):
       # Chunks must not replay each other's "rest" columns: cfg.seed
       # held constant would re-seed _sample_columns/_sample_free_text
@@ -1358,8 +1401,12 @@ class B1RagEngine(GenerationEngine):
       return pools
     if len(jobs) == 1:
       prof, seed_examples, pool_target, source_values = jobs[0]
-      pools[prof.name] = self._infer_free_text_pool(prof, seed_examples,
-                                                    pool_target, source_values)
+      pools[prof.name] = self._infer_free_text_pool(
+          prof,
+          seed_examples,
+          pool_target,
+          source_values,
+          max_lists=self._lists_cap(1))
       return pools
     from concurrent.futures import ThreadPoolExecutor
 
@@ -1368,16 +1415,20 @@ class B1RagEngine(GenerationEngine):
     # without this, a multi-table worker's pool milestones lose their
     # table tag the moment they hop threads.
     scope_table = milestone_scope_value()
+    workers = min(ctx.generator_config.free_text.pool_build_max_workers,
+                  len(jobs))
     with ThreadPoolExecutor(
-        max_workers=min(ctx.generator_config.free_text.pool_build_max_workers,
-                        len(jobs)),
+        max_workers=workers,
         thread_name_prefix="sdfb-pool",
         initializer=(functools.partial(set_milestone_scope_for_thread,
                                        scope_table) if scope_table else None),
     ) as executor:
       futures = [(
           job,
-          executor.submit(self._infer_free_text_pool, *job),
+          executor.submit(
+              self._infer_free_text_pool,
+              *job,
+              max_lists=self._lists_cap(workers)),
       ) for job in jobs]
       not_ready: list[tuple[tuple, Exception]] = []
       for job, future in futures:
@@ -1408,7 +1459,7 @@ class B1RagEngine(GenerationEngine):
         re-ran the 70 s ladder eight minutes later. A second failure is a
         real outage: it becomes the error the caller raises."""
     for job, err in not_ready:
-      prof = job[0]
+      prof, seed_examples, pool_target, source_values = job
       log_milestone(
           "freetext_pool_ladder_retried",
           level=logging.WARNING,
@@ -1416,7 +1467,13 @@ class B1RagEngine(GenerationEngine):
           error=type(err).__name__,
       )
       try:
-        pools[prof.name] = self._infer_free_text_pool(*job)
+        # One ladder at a time here: the whole allowance is this one's.
+        pools[prof.name] = self._infer_free_text_pool(
+            prof,
+            seed_examples,
+            pool_target,
+            source_values,
+            max_lists=self._lists_cap(1))
       except Exception as e:  # pylint: disable=broad-exception-caught
         if first_error is None:
           first_error = e
@@ -1845,7 +1902,7 @@ class B1RagEngine(GenerationEngine):
       items_schema["pattern"] = prof.constraint_pattern
       pattern_guided = True
     elif self._ctx is not None and self._ctx.pool_pattern_guidance:
-      # Prefer the exact shape mix (2026-08-05 spec C2) — its union
+      # Prefer the exact shape mix (ADR 0026) — its union
       # pattern is tighter than the length-bucket relaxation; fall
       # back to the relaxed builder when no mix exists (e.g. prose).
       pattern_shapes = prof.shape_mix or build_relaxed_shapes(
@@ -1865,15 +1922,29 @@ class B1RagEngine(GenerationEngine):
     }
     return json_schema, pattern_guided
 
+  def _lists_cap(self, ladders: int) -> int | None:
+    """The most lists one of ``ladders`` ladders running at once may ask
+        for in a round: `free_text.pool_max_sequences` shared out between
+        them, or None when the key is unset (every round then asks
+        `pool_parallel_choices`)."""
+    assert self._ctx is not None
+    limit = self._ctx.generator_config.free_text.pool_max_sequences
+    if limit is None:
+      return None
+    return max(1, limit // max(1, ladders))
+
   def _infer_free_text_pool(
       self,
       prof: ColumnProfile,
       seed_examples: list[str],
       target: int,
       source_values: frozenset[str] = frozenset(),
+      max_lists: int | None = None,
   ) -> list[str]:
     """Fill a bounded unique pool for one free-text column from batched
-        LLM calls conditioned on retrieved exemplars."""
+        LLM calls conditioned on retrieved exemplars. ``max_lists`` is
+        this ladder's share of `free_text.pool_max_sequences`
+        (`_lists_cap`); None asks `pool_parallel_choices` lists a round."""
     assert self._client is not None
     assert self._ctx is not None
     ladder = self._ctx.generator_config.free_text
@@ -1920,6 +1991,7 @@ class B1RagEngine(GenerationEngine):
           prompt_for_attempt=prompt_for_attempt,
           source_values=source_values,
           ladder=ladder,
+          max_choices=max_lists,
       )
     except ModelClientTransientError:
       # The client was not usable — not "the LLM yielded nothing".
@@ -1940,6 +2012,7 @@ class B1RagEngine(GenerationEngine):
       )
       pool = []
       format_rejected = 0
+      ladder_counts = _ladder_counts(None, per_call, ladder)
       self._pool_build_info[prof.name] = {
           "target": target,
           "attempts": 0,
@@ -1948,6 +2021,7 @@ class B1RagEngine(GenerationEngine):
     else:
       pool = self._resolve_pool_yield(prof, y, per_call, target, source_values)
       format_rejected = y.format_rejected
+      ladder_counts = _ladder_counts(y, per_call, ladder)
       self._pool_build_info[prof.name] = {
           "target": target,
           "attempts": y.attempts,
@@ -1981,7 +2055,10 @@ class B1RagEngine(GenerationEngine):
     # format_rejected on a CLEAN build (stagnated/undersized/fallback
     # cover the unhealthy paths), and per-ladder seconds that
     # disaggregate b1_pools_built (whose total absorbs the lazy vLLM
-    # ignition inside the first column's first call).
+    # ignition inside the first column's first call). The ladder's own
+    # counts ride along (`_ladder_counts`): how many round trips it made,
+    # how many values it asked for and how many of them the pool kept is
+    # what a request is sized from.
     log_milestone(
         "freetext_pool_built",
         column=prof.name,
@@ -1990,6 +2067,7 @@ class B1RagEngine(GenerationEngine):
         format_rejected=format_rejected,
         pattern_guided=pattern_guided,
         seconds=round(time.monotonic() - t_column, 1),
+        **ladder_counts,
     )
     return final
 
@@ -2177,6 +2255,11 @@ class _PoolYield(NamedTuple):
   # per column into `freetext_pools.stagnated` (2026-07-29: rows stored
   # hardcoded false because nothing recorded this).
   stagnated: bool = False
+  # Values asked for over the ladder's rounds and the most lists one round
+  # asked: with `free_text.pool_max_sequences` a round is sized from what
+  # is still missing, so neither follows from the round count.
+  asked: int = 0
+  max_lists: int = 0
 
 
 def _mode_length(values: tuple[object, ...]) -> int:
@@ -2275,6 +2358,7 @@ def _pool_llm_yield(
     source_values: frozenset[str] = frozenset(),
     *,
     ladder: FreeTextSettings,
+    max_choices: int | None = None,
 ) -> _PoolYield:
   """Run the pool call at escalating sampling levels, accumulating novel
     values until the pool reaches ``target``. Breaking on the FIRST
@@ -2295,6 +2379,11 @@ def _pool_llm_yield(
     independently, so one round trip carries n distinct arrays of
     `ladder.pool_values_per_call` values each — the call budget scales down
     by the same factor (`per_round`).
+
+    ``max_choices`` (None: every round asks ``n_choices`` lists) sizes each
+    round from what the pool still misses (`_round_lists`). The ladder then
+    stops once it has asked for as many values as the fixed one may, unless
+    an escalation level has not had its round yet.
     """
   # Rejection set: the profiled sample PLUS (when a SourceValueStore is
   # attached) the column's full source domain — a candidate equal to ANY
@@ -2337,12 +2426,16 @@ def _pool_llm_yield(
   n_format_rejected = 0
   attempts = 0
   levels = escalating_sampling()
-  per_round = ladder.pool_values_per_call * max(1, n_choices)
-  max_calls = max(len(levels), 2 * -(-target // per_round))
+  max_calls = max(
+      len(levels),
+      2 * -(-target // (ladder.pool_values_per_call * max(1, n_choices))))
+  rounds = _Rounds(target, ladder, max(1, n_choices), max_choices, max_calls)
   stagnant = 0
   hit_stagnation = False
-  while attempts < max_calls and len(pool) < target:
+  while (attempts < max_calls and len(pool) < target and
+         (not rounds.spent or attempts < len(levels))):
     level = levels[min(attempts, len(levels) - 1)]
+    lists = rounds.ask(len(pool))
     # kcenter_rotate (WS5 §3): re-seed the prompt each attempt so the
     # model sees a different region of the column's manifold. Seeds come
     # from a vector space captured BEFORE any thread spawned, so this
@@ -2355,7 +2448,7 @@ def _pool_llm_yield(
     results = client.generate_json(
         prompt=call_prompt,
         json_schema=json_schema,
-        n=max(1, n_choices),
+        n=lists,
         max_tokens=2048,
         temperature=level.temperature,
         top_p=level.top_p,
@@ -2402,13 +2495,7 @@ def _pool_llm_yield(
       )
       hit_stagnation = True
       break
-  if n_clamped:
-    log_milestone(
-        "freetext_pool_length_clamped",
-        column=prof.name,
-        clamped=n_clamped,
-        max_len=ceiling,
-    )
+  _log_clamped(prof, n_clamped, ceiling)
   return _PoolYield(
       pool,
       n_parsed,
@@ -2418,7 +2505,127 @@ def _pool_llm_yield(
       attempts,
       n_format_rejected,
       hit_stagnation,
+      rounds.asked,
+      rounds.max_lists,
   )
+
+
+# The yield a first round is sized on, before any is observed: nine values
+# kept in ten asked. Too high costs a second, small round; too low asks the
+# model for values the pool has no room for.
+_FIRST_ROUND_YIELD = 0.9
+# Asked for on top of what the observed yield says: the yield of a ladder
+# falls as its pool fills (more of each round repeats an earlier one).
+_ROUND_MARGIN = 1.1
+
+
+def _round_lists(missing: int, per_list: int, kept: int, asked: int, base: int,
+                 cap: int | None) -> int:
+  """Lists (completions) the next round asks for.
+
+    ``cap`` None: ``base``, always (`free_text.pool_parallel_choices`).
+    Otherwise as many as the ``missing`` values need at the yield so far,
+    ``kept`` over ``asked`` (`_FIRST_ROUND_YIELD` before the first round),
+    with `_ROUND_MARGIN` on top: at least ``base`` and never more than
+    ``cap``, which also binds when it is below ``base``. A ladder that has
+    asked and kept nothing is not asked for more than ``base``: its trouble
+    is the format or the prompt, and a wider round only costs more.
+    """
+  if cap is None:
+    return base
+  if asked and not kept:
+    return max(1, min(cap, base))
+  expected = kept / asked if asked else _FIRST_ROUND_YIELD
+  needed = math.ceil(_ROUND_MARGIN * missing / (per_list * expected))
+  return max(1, min(cap, max(base, needed)))
+
+
+def _log_clamped(prof: ColumnProfile, clamped: int,
+                 ceiling: int | None) -> None:
+  """Say how many candidates of a ladder were cut to the column's width."""
+  if clamped:
+    log_milestone(
+        "freetext_pool_length_clamped",
+        column=prof.name,
+        clamped=clamped,
+        max_len=ceiling,
+    )
+
+
+class _Rounds:
+  """The rounds of one ladder: how many lists the next one asks for, and
+    what has been asked so far.
+
+    The fixed ladder may ask for ``max_calls`` rounds of ``base`` lists. A
+    sized ladder (``cap`` set, `_round_lists`) spends that many values in
+    fewer, wider rounds and is `spent` when it has: the round that takes it
+    there is its last, but for an escalation level that has not run.
+    """
+
+  def __init__(self, target: int, ladder: FreeTextSettings, base: int,
+               cap: int | None, max_calls: int) -> None:
+    self._target = target
+    # What one list is asked for: the prompt's own count.
+    self._per_list = min(target, ladder.pool_values_per_call)
+    self._base = base
+    self._cap = cap
+    self._budget = max_calls * base * self._per_list
+    self.asked = 0
+    self.max_lists = 0
+
+  @property
+  def spent(self) -> bool:
+    """Whether the values the fixed ladder may ask for have been asked."""
+    return self.asked >= self._budget
+
+  def ask(self, kept: int) -> int:
+    """Lists for the next round, given the ``kept`` values so far."""
+    lists = _round_lists(self._target - kept, self._per_list, kept, self.asked,
+                         self._base, self._cap)
+    self.asked += lists * self._per_list
+    self.max_lists = max(self.max_lists, lists)
+    return lists
+
+
+def _ladder_counts(y: _PoolYield | None, per_call: int,
+                   ladder: FreeTextSettings) -> dict[str, Any]:
+  """What one column's ladder asked the model for and what it kept, for
+    the `freetext_pool_built` milestone.
+
+    ``rounds`` round trips, of ``lists`` completions each or, with
+    `free_text.pool_max_sequences`, of up to ``lists_max``; ``asked`` values
+    requested in all, ``parsed`` returned, ``llm_values`` kept (novel, in
+    format, not a source value), ``copies`` rejected as source values and
+    ``echoes`` among them shown in the prompt. ``yield`` is kept over asked:
+    the number a round is sized from. All zero when the client failed
+    before a single round (``y`` is None).
+    """
+  lists = max(1, ladder.pool_parallel_choices)
+  if y is None:
+    return {
+        "rounds": 0,
+        "lists": lists,
+        "lists_max": 0,
+        "asked": 0,
+        "parsed": 0,
+        "llm_values": 0,
+        "copies": 0,
+        "echoes": 0,
+        "yield": 0.0
+    }
+  # A yield built by hand (a test's) has no count of its own.
+  asked = y.asked or y.attempts * lists * per_call
+  return {
+      "rounds": y.attempts,
+      "lists": lists,
+      "lists_max": y.max_lists or lists,
+      "asked": asked,
+      "parsed": y.parsed,
+      "llm_values": len(y.pool),
+      "copies": y.copies,
+      "echoes": y.prompt_echoes,
+      "yield": round(len(y.pool) / asked, 3) if asked else 0.0,
+  }
 
 
 def _absorb_round(

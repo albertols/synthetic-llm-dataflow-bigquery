@@ -74,6 +74,9 @@ include:
   # per-topic design docs stay in the source repository: links to them are
   # pinned to it, and docs/DESIGN.md maps every ADR number the code cites.
   - docs/DESIGN.md
+  - docs/GLOSSARY.md
+  - docs/designs/assets/eval-levels.png
+  - docs/designs/assets/eval-noise-floor.png
   - docs/designs/assets/fanout-generation.png
   - docs/designs/assets/fk-orphan-rate.png
   - docs/designs/assets/multi-parent-candidate-cap.png
@@ -81,7 +84,23 @@ include:
   - docs/designs/assets/relationships-scenarios.png
   - docs/designs/assets/stats-inverse-cdf.png
   - docs/designs/assets/throughput-where-time-went.png
-  - docs/assets/architecture-overview.*
+  # The diagrams the shipped pages show (ADR 0057). A D2 source stays here:
+  # it needs the shared style and the icon folder.
+  - docs/assets/diagrams/architecture-overview.*
+  - docs/assets/diagrams/b5-fit-stage.svg
+  - docs/assets/diagrams/batch-verdicts.svg
+  - docs/assets/diagrams/constraint-routes.svg
+  - docs/assets/diagrams/constraint-source.svg
+  - docs/assets/diagrams/engines-overview.svg
+  - docs/assets/diagrams/evaluation-job.svg
+  - docs/assets/diagrams/evaluation-launch.svg
+  - docs/assets/diagrams/gui-read-path.svg
+  - docs/assets/diagrams/package-map.svg
+  - docs/assets/diagrams/pool-loop.svg
+  - docs/assets/diagrams/relationship-shapes.svg
+  - docs/assets/diagrams/thelook-tables.svg
+  - docs/assets/diagrams/validation-lines.svg
+  - docs/assets/diagrams/vllm-start-sequence.svg
   - docs/DDL_CONTRACT_GUIDE.md
   - docs/DEPLOYMENT_PREREQUISITES.md
   - docs/MODEL_LAYOUT.md
@@ -109,6 +128,7 @@ exclude:
   # sync itself). The sync fails if a shipped test loads an unshipped script.
   - packages/sdfb-tests/tests/unit/scripts/test_b1_rag_walkthrough.py
   - packages/sdfb-tests/tests/unit/scripts/test_bump_generator_version.py
+  - packages/sdfb-tests/tests/unit/scripts/test_check_docs.py
   # The gate runner reads .github/workflows/ci.yml, which stays here.
   - packages/sdfb-tests/tests/unit/scripts/test_ci_gates.py
   - packages/sdfb-tests/tests/unit/scripts/test_build_full_report.py
@@ -127,7 +147,9 @@ exclude:
   - packages/sdfb-tests/tests/unit/scripts/test_local_*.py
   - packages/sdfb-tests/tests/integration/test_local_stack.py
   - packages/sdfb-tests/tests/unit/scripts/test_make_release_*.py
+  - packages/sdfb-tests/tests/unit/scripts/test_nemo_bases.py
   - packages/sdfb-tests/tests/unit/scripts/test_redact*.py
+  - packages/sdfb-tests/tests/unit/scripts/test_render_diagrams.py
   - packages/sdfb-tests/tests/unit/scripts/test_redaction.py
   - packages/sdfb-tests/tests/unit/scripts/test_run_model.py
   # Renders the evaluator's metric catalogue (which ships) into its design

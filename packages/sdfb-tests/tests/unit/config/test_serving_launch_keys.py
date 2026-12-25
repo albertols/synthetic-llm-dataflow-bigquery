@@ -20,8 +20,8 @@ from the GPU (t4 -> float16, l4 -> bfloat16); an explicit value wins.
 `generation.num_rows` defaults to 1000 and is no longer required; both
 build layers default to true, a no-op without their table.
 
-Design: docs/DESIGN.md §8 Configuration
-(ADR 0043).
+Design: docs/DESIGN.md §3 Serving; §8 Configuration
+(ADR 0043, 0055).
 """
 from __future__ import annotations
 
@@ -83,15 +83,25 @@ def test_explicit_vllm_dtype_wins_over_the_gpu_derivation(tmp_path, caplog):
   ]
 
 
-@pytest.mark.parametrize("argv, line", [
-    ([], "dtype=bfloat16 gpu=l4 source=derived"),
-    (["--gpu=t4"], "dtype=float16 gpu=t4 source=derived"),
-    (["--gpu=t4", "--vllm_dtype=bfloat16"], "dtype=bfloat16 gpu=t4 source=flag")
-])
+@pytest.mark.parametrize(
+    "argv, line",
+    [
+        ([], "dtype=bfloat16 gpu=l4 source=derived"),
+        (["--gpu=t4"], "dtype=float16 gpu=t4 source=derived"),
+        (["--gpu=l4", "--vllm_dtype=float16"
+         ], "dtype=float16 gpu=l4 source=flag"),
+        # A T4 has no bfloat16: the launch runs in float16 and says who chose it
+        # (ADR 0055).
+        (["--gpu=t4", "--vllm_dtype=bfloat16"
+         ], "dtype=float16 gpu=t4 source=compatibility"),
+    ])
 def test_the_milestone_says_which_dtype_and_why(argv, line, caplog):
   args, _ = rp.parse_args([*cp.ARGV_BASE, *argv])
+  serving = args.serving_resolution
   with caplog.at_level(logging.INFO, logger="sdfb.milestone"):
-    rp.log_vllm_dtype(args.config_resolution)
+    rp.log_vllm_dtype(
+        args.config_resolution,
+        adjusted=serving.adjusted("serving.vllm_dtype") is not None)
   assert _milestones(caplog, "vllm_dtype_resolved") == [
       f"SDFB_MILESTONE name=vllm_dtype_resolved {line}"
   ]
@@ -110,7 +120,7 @@ def test_the_launch_keys_have_masters_dag_defaults_and_choices():
   serving = DEFAULT_CONFIG.serving
   assert (serving.gpu, serving.sdk_containers,
           serving.launcher_machine_type) == ("l4", "multi", "e2-standard-8")
-  for key, bad in (("gpu", "a100"), ("sdk_containers", "many")):
+  for key, bad in (("gpu", "h100"), ("sdk_containers", "many")):
     with pytest.raises(ConfigError, match=f"serving.{key}"):
       resolve({}, {"serving": {key: bad}})
   args, _ = rp.parse_args([
@@ -278,7 +288,7 @@ def test_flex_metadata_declares_the_serving_launch_keys():
   # Optional means omitted, never '': an empty gpu or sdk_containers is
   # refused by argparse's choices, and an empty launcher_machine_type would
   # record no VM, so the template refuses '' before a launcher VM starts.
-  for name, good, bad in (("gpu", ("l4", "t4"), "a100"),
+  for name, good, bad in (("gpu", ("l4", "t4", "a100"), "h100"),
                           ("sdk_containers", ("multi", "single"), "many"),
                           ("launcher_machine_type", ("e2-standard-8",
                                                      "n1-highmem-4"), "e2 8")):

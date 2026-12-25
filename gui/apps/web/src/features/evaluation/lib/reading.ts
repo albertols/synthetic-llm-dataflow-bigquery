@@ -26,6 +26,13 @@ import {
 
 import { metricMeta } from "./catalogue";
 import { fmtCompared, fmtMetric, fmtSig } from "./format";
+import {
+  ADHERENCE_METRIC,
+  MODEL_POOL_ROUTE,
+  POOL_ADHERENCE_SENTENCE,
+  POOL_COPY_RATE_CLAUSE,
+  poolNotText,
+} from "./routes";
 
 export type Direction = "lower_better" | "higher_better" | "target";
 export type GateSource = "value" | "ci_low" | "ci_high";
@@ -324,8 +331,12 @@ function noiseText(reading: Reading): string {
   return reading.withinNoise ? `it is within the noise floor ${floor} of ${ref}` : `it clears the noise floor ${floor}`;
 }
 
-/** One or two sentences: why this row has its status, in the catalogue's own terms. */
-export function explainStatus(row: MetricRow, reading: Reading = readingOf(row)): string {
+/**
+ * One or two sentences: why this row has its status, in the catalogue's own terms. `route` is how the engine
+ * produced the row's column (ADR 0051, lib/routes.ts), when the launch recorded it: a column a model wrote reads
+ * differently where the evaluator scored it as a closed list.
+ */
+export function explainStatus(row: MetricRow, reading: Reading = readingOf(row), route?: string | null): string {
   if (row.status === "not_evaluated") {
     return `Not evaluated: ${reading.reason ?? "the evaluator recorded no reason"}.`;
   }
@@ -333,7 +344,9 @@ export function explainStatus(row: MetricRow, reading: Reading = readingOf(row))
     return "Documented edge (enforced: false): the launch does not enforce it, so its orphan rate is reported as INFO, never as a FAIL.";
   }
   if (reading.ungated && row.status === "info") {
-    return `INFO on a ${row.column_kind} column, whatever the rate — ${reading.ungated}.`;
+    // The kind is the evaluator's reading of the column, never a fact about how it was made.
+    const pool = poolNotText(route, row.column_kind) ? `, ${POOL_COPY_RATE_CLAUSE}` : "";
+    return `INFO, whatever the rate: the evaluator scored this column as ${row.column_kind} — ${reading.ungated}${pool}.`;
   }
   const { warn, fail, gate } = reading;
   let text: string;
@@ -370,6 +383,7 @@ export function explainStatus(row: MetricRow, reading: Reading = readingOf(row))
       }
     }
   }
+  if (row.metric_id === ADHERENCE_METRIC && route === MODEL_POOL_ROUTE) text += ` ${POOL_ADHERENCE_SENTENCE}`;
   const rule = ruleStatus(row);
   if (rule !== row.status && row.status !== "info") {
     text += ` The evaluator stored ${statusWord(row.status)}; this build's catalogue rule reads ${statusWord(rule)} — the stored status wins.`;

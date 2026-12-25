@@ -1,0 +1,31 @@
+# Claim: the stored statistics are for people; generation takes only the
+# exact distinct count from the launcher and profiles the sample itself.
+# Code: sdfb_beam/cli/run_pipeline.py::_emit_source_stats;
+#       sdfb_core/stats/source_stats.py::profile_source_table;
+#       sdfb_beam/io/exact_stats.py::compute_exact_stats
+...@_style
+direction: down
+
+source: "Source table" {
+  class: [gcp; with-icon]
+  width: 230
+  icon: ../icons/BigQuery-512-color.svg
+}
+sample: "Reference sample\n10,000 rows" {class: code}
+exact: "One aggregate query\nonly with exact" {class: code}
+stats: "source_table_stats\nnot written with off" {
+  class: [gcp; with-icon]
+  width: 300
+  icon: ../icons/BigQuery-512-color.svg
+}
+engine: "Engine on the worker\nprofiles the sample itself" {
+  class: [beam; with-icon]
+  width: 320
+  icon: ../icons/beam-firefly-mascot.png
+}
+source -> sample: "first rows by hash" {class: flow}
+source -> exact: "one scan of all rows" {class: flow}
+sample -> engine: "rows" {class: flow}
+exact -> engine: "distinct counts" {class: flow}
+sample -> stats: "profile" {class: flow}
+exact -> stats: "counts, deciles" {class: flow}

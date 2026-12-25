@@ -46,7 +46,7 @@ from sdfb_core.contracts.description_json import (
 from sdfb_core.observability import log_milestone
 
 # Prompt steering, not schema enforcement: cap what a description can inject
-# into an LLM prompt (2026-08-05 spec, C5 guardrails).
+# into an LLM prompt (ADR 0024).
 _MAX_CONSTRAINT_CHARS = 500
 _MAX_PATTERN_CHARS = 200
 _MAX_EXAMPLES = 8

@@ -1,81 +1,87 @@
-# synthetic-llm-dataflow-bigquery — roadmap
+# Roadmap
 
-Single source of truth for milestone scope. Locked decisions per milestone live as ADRs in [`adr/`](adr/); operational runbooks live in this directory's other docs; shipped-version history lives in [`releases/`](releases/README.md).
+What is shipped, what is open and what we will not do. Decisions are in [`adr/`](adr/README.md). Each release has a report in [`releases/`](releases/README.md), and [`CHANGELOG.md`](../CHANGELOG.md) lists its changes.
 
-## M1 — laptop-spine + GPU + first Dataflow E2E ✅ shipped
+| Milestone | Goal | State |
+| :-- | :-- | :-- |
+| M1 | rows that match the schema for one BigQuery table, on Dataflow with a GPU, checked in the pipeline | shipped (v0.1.0) |
+| M2 | validation in more depth, more use cases, larger scale | most of it shipped, see below |
+| M3 | an operations team can adopt it without us | mostly open |
 
-**Goal**: produce schema-conformant synthetic rows for one BigQuery table on real Dataflow with GPU workers, validated in-pipeline (Mode A).
+## M1: one table on Dataflow
 
-| # | Task | Status | Where |
-|---|---|---|---|
-| 1 | Bootstrap workspace + harness | ✅ done | laptop |
-| 2 | Pydantic contracts + Pandera / BQ-DDL codegen | ✅ done | laptop |
-| 3 | DDL extractor `sdfb_beam/ddl/` | ✅ done | laptop |
-| 4 | `FakeModelClient` + fixtures | ✅ done | laptop |
-| 5 | `GenerationEngine` ABC + 5 contract tests | ✅ done | laptop |
-| 6 | B.2 library-wrapper engine (sdgx; bake-off deferred, ADR 0013) | ✅ done | laptop |
-| 7 | B.1 RAG engine (FAISS retrieval + distribution inference) | ✅ done | laptop |
-| 8 | Beam DAG end-to-end on DirectRunner + `FakeModelClient` | ✅ done | laptop |
-| 9 | vLLM `ModelHandler` + `ModelClient` | ✅ done | laptop + Dataflow |
-| 10 | `docker/Dockerfile` + CI workflows | ✅ done | CI |
-| 11 | E2E Dataflow runs on GPU workers | ✅ done | R-series campaigns on T4 (Qwen; Gemma needs L4 — see `RUN_PLAYBOOK.md` §1), 1M and 10M rows/table measured; evidence in [`releases/`](releases/README.md) |
-| 12 | `thresholds.yml` wiring + `validation_runs` BQ table | ✅ done | verified on real runs |
+All twelve tasks are done:
 
-The personal-GCP T4 E2E layer (`public_cloud/deploy/gcp`, ADR 0016) is what executed the run matrix on a self-managed, cost-capped project.
+- **On a laptop:** the workspace, the contracts and code generation, the DDL extractor, the fake client and the engine interface.
+- **The engines and the job:** `b2_library`, `b1_rag`, the Beam DAG and the vLLM `ModelClient` ([ADR 0014](adr/0014-vllm-model-client-owns-server.md)).
+- **On Dataflow:** the image and CI, the runs, and the thresholds gate with `validation_runs`.
 
-**Hard constraints (immutable)** — see [`adr/0001-no-managed-gcp-services.md`](adr/0001-no-managed-gcp-services.md):
-- No Vertex AI, Dataplex, Looker.
-- No HuggingFace Hub at runtime.
-- No external LLM APIs (GPT / Claude / Grok / Deepseek).
+The runs used Qwen on a T4, on a personal project with a cost cap ([ADR 0016](adr/0016-personal-gcp-cloud-build.md)). The largest had 10 million rows in a table.
 
-(The original "single-table only" M1 constraint was retired when relational generation shipped in v0.1.0.)
+**The constraints of M1 still hold** ([ADR 0001](adr/0001-no-managed-gcp-services.md)): no Vertex AI, Dataplex or Looker; no Hugging Face Hub at run time; no external LLM API. The constraint "one table only" ended when relational generation shipped.
 
-History note: the 2026-07 engine-fix/E2E-tooling cycle and the 2026-08 fidelity/relational waves are recorded where they belong — ADRs 0017–0033, the design docs under [`designs/`](designs/), and the release reports under [`releases/`](releases/README.md); this file no longer narrates them.
+## M2: validation and scale
 
-## M2 — validation breadth + scale
+### Shipped
 
-**Goal**: production-grade validation, broader use cases, foundations for managed adoption.
+"Dataflow" says what has run there. An open acceptance is a box or a status line of the ADR.
 
-**Shipped early (v0.1.0, 2026-08)** — most of the original multi-table theme landed ahead of schedule: relationships as versioned config ([ADR 0032](adr/0032-relationships-as-config.md), superseding the description contract of [ADR 0021](adr/0021-relational-contract-in-descriptions.md)), minimal-input launch scenarios ([ADR 0029](adr/0029-fk-model-scenarios-and-history-mappings.md)), one Dataflow job for the whole model ([ADR 0030](adr/0030-single-job-relational-generation.md)), referential integrity by construction — joint key tuples, IPF-fitted weights, `fk.orphan` BLOCKER gate ([ADR 0031](adr/0031-joint-fk-key-draws.md)) — plus pool-ladder integrity at 10M scale ([ADR 0033](adr/0033-pool-ladder-integrity-at-scale.md)). R6 acceptance pair: PK 1.0, **0 orphans on 10M child rows**, `copy_fraction` 0.
+| What | Release | Decision | Dataflow |
+| :-- | :-- | :-- | :-- |
+| Relationships as versioned config, one job for a whole model, keys drawn from the parent | v0.1.0 | [0032](adr/0032-relationships-as-config.md), [0030](adr/0030-single-job-relational-generation.md), [0031](adr/0031-joint-fk-key-draws.md) | yes: 0 orphans in 10 million child rows |
+| Free-text pools at 10 million rows | v0.1.0 | [0033](adr/0033-pool-ladder-integrity-at-scale.md) | open: its next cold launch |
+| Children generated from their parent's keys | v0.3.0 | [0036](adr/0036-parent-driven-fanout-generation.md) | yes, five tables on 2026-09-13; open at 10 million parent rows |
+| Several parents, and a model that a launch corrects | v0.3.0 | [0037](adr/0037-multi-parent-children.md), [0038](adr/0038-measured-conflicts-adjust-the-model.md) | yes, the same launch |
+| The evaluator, `sdfb-evaluation` | v0.6.0 | [0041](adr/0041-evaluation-standalone-package.md) | open: criteria 5 to 14 of its [design](designs/2026-07-07-evaluation-framework-design.md) |
+| The GUI, on a laptop or on Cloud Run | v0.6.0 | [0042](adr/0042-self-hosted-platform-gui.md) | not a Dataflow job |
+| One config file, the generation record, whole-model launches | v0.7.0 | [0043](adr/0043-generator-config.md), [0044](adr/0044-generation-record.md), [0045](adr/0045-whole-model-launches.md) | open: [`UPGRADE_ACCEPTANCE.md`](UPGRADE_ACCEPTANCE.md) |
+| Driving keys as candidate keys | v0.7.0 | [0046](adr/0046-driving-key-candidate-keys.md) | open |
+| The local stack and its loop, on a Mac | v0.8.0, v0.9.0 | [0047](adr/0047-local-macos-inference-and-emulators.md) | not for Dataflow |
+| Rows that keep the ties between columns | v0.11.0 | [0048](adr/0048-row-coherent-sampling.md) | open: it decides if the default stays |
+| Model requests sized by what a pool still needs | v0.12.0 | [0050](adr/0050-llm-requests-sized-and-observable.md) | open: it decides if the two defaults stay |
+| Column routes on record, and rules within a row as metrics | v0.13.0 | [0051](adr/0051-column-routes-on-record.md) | open |
+| `b5_nemo_safe_synthesizer`, a row model fine-tuned in the job | v0.14.0 | [0054](adr/0054-b5-nemo-safe-synthesizer.md) | an operator ran it on L4 workers; open on this project's own tiers, and in float16 |
+| One registry for model, GPU, dtype and context | v0.14.0 | [0055](adr/0055-serving-compatibility-registry.md) | open: the move to another GPU on Composer |
+| A table that lands no row fails (`FAILED_NO_ROWS`) | v0.14.0 | [0039](adr/0039-row-projection-before-the-graph.md) | open |
 
-**Shipped next (v0.3.0, 2026-09)** — the relational follow-through became its own wave: a PK that contains an FK cannot be drawn at random ([ADR 0035](adr/0035-pk-capacity-fk-bound-members.md)), so a child is generated FROM its parent's landed keys with the source's measured fan-out — ratio, key uniqueness and referential integrity by construction ([ADR 0036](adr/0036-parent-driven-fanout-generation.md)); a child may have several parents, each enforced edge taking one of five roles and its own DAG path, so star, diamond, tree, chain, forest and grandparent shapes all generate from one model ([ADR 0037](adr/0037-multi-parent-children.md)); and a declared `pk:` the full source disproves adjusts the effective model with a loud banner instead of refusing the launch ([ADR 0038](adr/0038-measured-conflicts-adjust-the-model.md)). Laptop-proven (unit + DirectRunner); **Dataflow acceptance for this path is still open** — it is the open box in ADRs 0036–0038.
+### Open
 
-**Built next (unreleased, the config-record-model-launch release)** — laptop-proven, **Dataflow and Composer acceptance still open** (RUN_PLAYBOOK §2d, §2e, §2f): every generator setting has one default in `generator.yaml`, a sparse `config_uri` file wins over flags and DAG params, and a Composer env overlay sits between the two ([ADR 0043](adr/0043-generator-config.md), revised 2026-10-26); `validation_runs` records what generated each row, and the evaluator reads it ([ADR 0044](adr/0044-generation-record.md)); `tables: all` generates every enabled table of a model in batch jobs that never split a component, from one generation DAG with an explicit and a `tables=all` branch ([ADR 0045](adr/0045-whole-model-launches.md), D6 revised 2026-10-26), where a failed table fails itself and its component, not its batch job, and the run fails from the tables' `validation_runs` rows (D6 revised 2026-10-31).
+- **The Dataflow acceptances in the table above.**
+- **A split of CPU and GPU workers** for the generation stage. A launch of 10 million rows used the model for about 9 of its 272 billed GPU minutes (ADR 0033).
+- **Relational models:** schedule tables of one level in parallel, and write a full production-shaped model in `config/relationships/`, which holds examples only.
+- **`b5_nemo_safe_synthesizer`:** compare how much its text copies with the text pools, and decide if `b2_library` should keep columns that look like identifiers.
+- **Privacy metrics for small sources.** Below 2 × `reference_rows_limit`, the source has too few rows for a holdout beside the reference sample. The metrics then read `not_evaluated`, with the reason. Deferred on 2026-10-26.
+- **Very small sources.** A launch that lands few rows, but not none, still reads `PASSED`. `row_projection_shortfall` is its only sign.
+- **Launch again only the tables that failed.** The `TABLE VERDICTS` banner names them. To run them again is a manual recipe today ([`RUN_PLAYBOOK.md`](RUN_PLAYBOOK.md#9d-whole-model-launch--every-enabled-table-of-one-model) §9d).
+- **Mode B validation:** a GX 1.x checkpoint and a Soda Core scan for structural quality, with results in `synthetic_data_quality.*`. In CI, a failed checkpoint blocks a merge. Fidelity and privacy belong to the evaluator.
+- **A fallback for guided JSON:** `outlines` or `lm-format-enforcer`, for schemas that vLLM cannot guide.
+- **A reference snapshot:** a cached Parquet sample in Cloud Storage, as a repeatable alternative to the live `SELECT`.
+- **A list of allowed personal data:** mask sensitive columns before they reach embeddings or reports.
+- **`b2_library` and constraints:** it has no sampler for the `pattern` of a constraint, which `b1_rag` has. The relational part is done: both engines generate from parent keys.
 
-**Remaining themes**:
-- **Relational follow-through** — the M4 Dataflow acceptance launch for ADRs 0036–0038; transcribe the full production-shaped model into `config/relationships/`; level-parallel scheduling; ADR 0033's next cold-launch gate; CPU/GPU worker split for the generate stage (10M: ~9 busy GPU-minutes of 272 billed). The co-partitioned join for parents beyond the 100k key cap is no longer the plan for a **driven** child — the fan-out keys it instead (ADR 0036), and ADR 0037 uses a co-partitioned `CoGroupByKey` for conditional edges; the join survives only as the documented escape hatch for a shape the fan-out cannot key.
-- **sdfb-evaluation (ADR 0041)** — the standalone evaluator (fidelity, privacy, integrity, diversity; four `evaluation_*` tables; a separate CPU job) is built and reviewed on a laptop. It ships in the generator's image and template and the generation DAG chains it, opt-in (ADR 0041's amendment of 2026-10-06). Open: the first build, launch and Airflow parse (design §11 criteria 5-14), then a DSG unit of its own.
-- Evaluator holdout sizing for sources between 1× and 2× `reference_rows_limit` (privacy metrics read not_evaluated); decided 2026-10-26 to defer. Why: below 2× the limit the source has no room for a holdout the size of the reference sample beside it (below 1× the sample is the whole source and the holdout is empty), so the reference-based privacy metrics read not_evaluated with the reason (`|R|` and `|H|` differ) instead of failing; sizing the panel for that case is evaluator work, outside the one-DAG change.
-- The thresholds gate reads PASSED for a run that landed nothing (found 2026-10-26, Ruling R11; not changed by the one-DAG change). Why: on a 37-row PK source, a 1,000-row FakeModelClient launch sends every row to the DLQ as `schema.batch` (each batch repeats a key drawn from the 37-value sample), and `schema.batch` is not a BLOCKER, so `validation_runs` says PASSED with `valid_count = 0`. A run with `valid_count == 0` and `num_rows_requested > 0` should read FAILED, or at least WARN. Open with it: how the real engines behave on a source this small is unverified (no Dataflow run yet), so a tiny-source launch may land few or no rows behind a PASSED. The pin to change with the fix is `packages/sdfb-tests/tests/unit/io/test_small_source_sample.py`. Narrowed on 2026-11-03: a column-level Pandera failure (no row index, so the whole micro-batch) is now `schema.column`, a BLOCKER, so a table that fails its contract wholesale reads FAILED_BLOCKER; row-level `schema.batch` losses stay as described here.
-- A streaming generation service that keeps vLLM warm across requests, so a queue of launches pays the image pull and the vLLM ignition once; decided 2026-10-31 to keep out. Why: Dataflow has no persistent worker pool, every batch job pays both, and the amortisation knob is `launch.max_tables_per_job` (K, the tables per job), with the generation DAG's mapped `start_batch` under the parallel cap as the queue ([ADR 0045](adr/0045-whole-model-launches.md) D5). A warm, queue-fed service would be a streaming job, a different architecture.
-- Re-launching only the failed tables of a whole-model launch. Why open: the `TABLE VERDICTS` banner of `fail_if_a_table_failed` names them ([ADR 0045](adr/0045-whole-model-launches.md) D6, revised 2026-10-31), but re-running them is a recipe today (an explicit launch per table, or a model copy with the others `enabled: false`; RUN_PLAYBOOK §2e step 12), not a DAG option.
-- **Synthetic Platform GUI ([ADR 0042](adr/0042-self-hosted-platform-gui.md))** — a local-first TypeScript app under `gui/` (Cloud Run behind IAP optional) that reads evaluation, validation, source-stats and RAG data through named, read-only, bytes-capped BigQuery queries, with a complete mock mode. Its types are generated from the Python-side schemas; it is not part of the DSG donation.
-- **Mode B validation pipeline** — GX 1.x Checkpoint + Soda Core scan (structural data quality); results to `synthetic_data_quality.*`, artifacts to GCS. Statistical fidelity and privacy are `sdfb-evaluation`, not Mode B.
-- **Constrained-decoding fallback chain** — `outlines` / `lm-format-enforcer` for schema edge cases that beat vLLM's guided JSON.
-- **Reference snapshot pattern** — cached parquet under `gs://{project}-dataflow/reference/{table}/sample.parquet` as a deterministic alternative to live SELECT.
-- **PII allow-list** — mask / format-template sensitive columns before they touch embeddings or validation reports.
-- **B.2 routing parity** — B.2 through the relational/constraint seams B.1 already has; head-to-head fidelity numbers to finalize the library lock.
-- **CI gating** — Mode B checkpoint blocks PR merges; thresholds.yml is the source of truth.
+The comparison of engines that decides on a library is done on the local stack: [four engines on five open datasets](designs/2026-12-08-engines-compared.md).
 
-**Explicit non-goals for M2**:
-- Managed dashboard and data-quality services — Looker, Looker Studio / Data Studio, Dataplex ([ADR 0001](adr/0001-no-managed-gcp-services.md), narrowed by [ADR 0042](adr/0042-self-hosted-platform-gui.md): a self-hosted GUI that reads the project's BigQuery tables read-only is allowed).
-- OpenLineage / Marquez / Dagster.
-- External LLM APIs.
+### Decided against
 
-## M3 — production hardening
+| Idea | Why not |
+| :-- | :-- |
+| A streaming service that keeps vLLM warm between launches (2026-10-31) | Dataflow has no permanent worker pool, so it would be another architecture. `launch.max_tables_per_job` spreads the start cost over more tables ([ADR 0045](adr/0045-whole-model-launches.md)) |
+| A co-partitioned join for parents with more than 100,000 keys | a driven child gets its keys from the fan-out (ADR 0036). The join stays as a way out for a shape that the fan-out cannot key |
 
-**Goal**: operations team can adopt without us.
+**Not goals:** managed dashboards and data-quality services (Looker, Looker Studio, Dataplex), OpenLineage, Marquez, Dagster, and external LLM APIs. A self-hosted GUI that only reads is allowed ([ADR 0042](adr/0042-self-hosted-platform-gui.md)).
 
-- **IaC / Terraform** — buckets, datasets, secrets, IAM, AR repos.
-- **Run metadata schema v2** — full audit trail, signed-URL report links, OpenLineage-compatible structure (without taking the OpenLineage dependency).
-- **Multi-region** — at least `us-central1` parity with `europe-west3`.
-- **Quota-aware autoscaling** — pipeline reads quota before requesting workers, fails gracefully.
-- **B.1 / B.2 head-to-head report** — fidelity (read from `sdfb-evaluation`, ADR 0041), cost-per-1k-rows, throughput, suitability matrix per column shape.
-- **B.3 candidates** — diffusion-based tabular or GAN-only engines if research warrants.
-- **Documentation site** — render `docs/` as a static site (mdBook / Docusaurus); not in lieu of the markdown source.
+## M3: production hardening
 
-## How milestones evolve
+- **Terraform** for buckets, datasets, secrets, IAM and image repositories. The [Dataflow Solution Guides module](../dsg/terraform/README.md) already covers datasets, service accounts and the image repository of that copy.
+- **Run metadata, version 2:** a full audit trail and signed links to reports, in a structure that OpenLineage could read, without the dependency. The generation record (ADR 0044) is the first part.
+- **A second region:** at least `us-central1`, equal to `europe-west3` ([ADR 0004](adr/0004-europe-west3-region.md)).
+- **Quota:** read it before asking for workers, and fail with a clear message. Today, a batch job of a `tables=all` launch that fails for capacity is launched again.
+- **A comparison of `b1_rag` and `b2_library` on Dataflow:** fidelity, cost for 1,000 rows, throughput, and which engine suits which column.
+- **More engines** (`B.3`): diffusion or GAN models, if research supports them.
+- **A documentation site** built from `docs/`. The Markdown stays the source.
 
-- Add new tasks to the relevant milestone's table; never silently move tasks between milestones.
-- Add new locked decisions as ADRs under [`adr/`](adr/); don't sneak them into a memory file or a skill.
-- When an "explicit non-goal" feels like a goal, open a discussion before changing the roadmap — and update the relevant ADR.
+## How this page changes
+
+- Add a task to its milestone. Do not move a task between milestones without saying so.
+- Write a decision as an ADR, not here and not in a skill.
+- If a "not goal" starts to look like a goal, open a discussion first. Then update the ADR.
