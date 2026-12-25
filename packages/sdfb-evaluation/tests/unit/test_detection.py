@@ -26,7 +26,9 @@ from typing import Any
 import numpy as np
 import pytest
 from scipy.stats import norm, rankdata
+from sklearn.ensemble import HistGradientBoostingClassifier
 from sklearn.metrics import roc_auc_score, roc_curve
+from sklearn.model_selection import StratifiedKFold
 
 from sdfb_evaluation.canonical import hash64
 from sdfb_evaluation.stats.detection import DetectionColumn
@@ -486,6 +488,76 @@ def test_missingness_shift_is_detected() -> None:
   assert np.isnan(x[:, 0]).any()
   assert pmse_ratio(x, y, cat_idx, seed=1)[1] > 10.0
   assert c2st_auc(x, y, cat_idx, seed=1)[0] > 0.6
+
+
+def _gift_orders(seed: int, n: int, null_rate: float,
+                 gifts: Sequence[bool]) -> list[dict[str, Any]]:
+  """`_orders` rows plus a boolean `gift`: NULL at `null_rate`, else drawn
+  uniformly from `gifts`."""
+  rng = np.random.default_rng(seed)
+  rows = _orders(rng, n)
+  null = rng.random(n) < null_rate
+  pick = rng.integers(0, len(gifts), n)
+  for i, row in enumerate(rows):
+    row["gift"] = None if null[i] else gifts[pick[i]]
+  return rows
+
+
+def _gift_columns(src: Sequence[dict[str, Any]],
+                  gifts: Sequence[bool]) -> list[DetectionColumn]:
+  return [
+      *_order_columns(src),
+      DetectionColumn(
+          "gift",
+          ColumnKind.BOOLEAN,
+          is_key=False,
+          dictionary=tuple(hash64("gift", g) for g in gifts)),
+  ]
+
+
+def test_null_shift_of_a_one_code_column_is_detected() -> None:
+  # A constant plus NULLs: `gift` is NULL on 99.7 % of source rows and True
+  # on every synthetic row; amount and age have one distribution. Fitted as
+  # a categorical feature with one known category, its split is lost at
+  # prediction and the tables read 0.5; as a numeric code/NaN feature, 0.999.
+  src = _gift_orders(81, 1000, 0.997, (True,))
+  syn = _gift_orders(82, 1000, 0.0, (True,))
+  cols = _gift_columns(src, (True,))
+  x, y, cat_idx = featurize(src, syn, [*cols[:3], cols[4]])
+  assert cat_idx == [2]  # featurize, and so the pMSE design, is unchanged
+  auc, lo, _, _ = c2st_auc(x, y, cat_idx, seed=1)
+  assert auc > 0.9
+  assert lo > 0.5
+  assert pmse_ratio(x, y, cat_idx, seed=1)[1] > 10.0
+  # Beside a categorical feature of four codes (status), gift is fitted as a
+  # numeric feature all the same: the scores of declaring status alone.
+  x, y, cat_idx = featurize(src, syn, cols)
+  assert cat_idx == [2, 3]
+  np.testing.assert_array_equal(
+      c2st_auc(x, y, cat_idx, seed=1)[3],
+      c2st_auc(x, y, [2], seed=1)[3])
+
+
+def test_null_shift_with_two_codes_keeps_its_categorical_fit() -> None:
+  # Two codes: NULL 44 % of source rows, never synthetic. Both categorical
+  # features hold >= 2 codes in every fold, so c2st_auc fits exactly what a
+  # plain categorical fit over `cat_idx` gives, row for row.
+  src = _gift_orders(83, 1000, 0.44, (True, False))
+  syn = _gift_orders(84, 1000, 0.0, (True, False))
+  x, y, cat_idx = featurize(src, syn, _gift_columns(src, (True, False)))
+  auc, _, _, oof = c2st_auc(x, y, cat_idx, seed=1)
+  expected = np.empty(y.size)
+  folds = StratifiedKFold(n_splits=5, shuffle=True, random_state=1)
+  for train, test in folds.split(x, y):
+    model = HistGradientBoostingClassifier(
+        categorical_features=cat_idx,
+        max_iter=200,
+        early_stopping=True,
+        random_state=1)
+    model.fit(x[train], y[train])
+    expected[test] = model.predict_proba(x[test])[:, 1]
+  np.testing.assert_array_equal(oof, expected)
+  assert auc > 0.6
 
 
 def _check_ratio_and_ceiling(result: tuple[float, float, int, float],

@@ -180,9 +180,11 @@ describe("R66 in the views: a copy rate is gated only on free text", () => {
     const row = copyRate("numeric", "info", { copies: 40, reason });
     expect(ruleStatus(row)).toBe("info");
     expect(readingOf(row).ungated).toBe(reason);
-    expect(explainStatus(row)).toBe(`INFO on a numeric column, whatever the rate — ${reason}.`);
+    expect(explainStatus(row)).toBe(
+      `INFO, whatever the rate: the evaluator scored this column as numeric — ${reason}.`,
+    );
     expect(interpretRow(row)).toMatch(
-      /is informational: the copy rate is gated only on free text, and this column is numeric\.$/,
+      /is informational: the copy rate is gated only on free text, and the evaluator scored this column as numeric\.$/,
     );
     expect(interpretRow(row)).not.toMatch(/no thresholds/);
   });

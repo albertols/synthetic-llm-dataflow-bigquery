@@ -109,8 +109,8 @@ def test_every_batch_launched_inside_the_flex_window(launch):
   region = os.environ["SDFB_DATAFLOW_REGION"]
   by_job: dict = {}
   for row in rows:
-    assert row["job_id"], (row["run_id"], "job_id is NULL — see RUN_PLAYBOOK "
-                           "§2d step 8")
+    assert row["job_id"], (row["run_id"],
+                           "job_id is NULL — see docs/UPGRADE_ACCEPTANCE.md")
     by_job.setdefault(row["job_id"], []).append(_when(row["launched_at"]))
   for job_id, launched in sorted(by_job.items()):
     created = _when(_job(project, region, job_id)["createTime"])

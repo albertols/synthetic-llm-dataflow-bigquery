@@ -17,6 +17,7 @@ import {
   tableScoreId,
   ZERO_TOLERANCE_IDS,
 } from "./catalogue";
+import { NO_ROUTES, routeDisagreement, routeOf, type EvaluationRoutes, type RouteDisagreement } from "./routes";
 
 export const STATUSES = ["fail", "warn", "not_evaluated", "info", "pass"] as const;
 const RANK: Record<string, number> = { fail: 0, warn: 1, not_evaluated: 2, info: 3, pass: 4 };
@@ -92,9 +93,19 @@ export function countsPhrase(counts: StatusCounts, separator = ", ", notApplicab
     .join(separator);
 }
 
-/** "<metric>|<table>|<column>|<column_2>|<edge>" — the same key the compare route uses. */
-export function metricKey(row: Pick<MetricRow, "metric_id" | "table_name" | "column_name" | "column_name_2" | "edge">) {
-  return [row.metric_id, row.table_name, row.column_name ?? "", row.column_name_2 ?? "", row.edge ?? ""].join("|");
+/**
+ * "<metric>|<table>|<column>|<column_2>|<edge>" — the same key the compare route uses — and "|<rule id>" for a
+ * within-row rule's row: two rules can share their first two columns (ADR 0051 D3, `detail.rule_id`).
+ */
+export function metricKey(
+  row: Pick<MetricRow, "metric_id" | "table_name" | "column_name" | "column_name_2" | "edge"> &
+    Partial<Pick<MetricRow, "detail">>,
+) {
+  const key = [row.metric_id, row.table_name, row.column_name ?? "", row.column_name_2 ?? "", row.edge ?? ""].join("|");
+  const detail = row.detail;
+  const rule =
+    row.column_name && detail && typeof detail === "object" && !Array.isArray(detail) ? detail.rule_id : undefined;
+  return typeof rule === "string" && rule ? `${key}|${rule}` : key;
 }
 
 export function columnKey(table: string, column: string): string {
@@ -119,7 +130,12 @@ export interface ColumnSummary {
   key: string;
   table: string;
   column: string;
+  /** The evaluator's kind (`evaluation_metrics.column_kind`). */
   kind: string | null;
+  /** How the engine produced the column (ADR 0051: the record's `derived.generation_plan`), null when not recorded. */
+  route: string | null;
+  /** Route and kind disagree in a way that changes what the scores mean (lib/routes.ts), else null. */
+  disagreement: RouteDisagreement | null;
   metrics: MetricRow[];
   byMetric: Map<string, MetricRow>;
   counts: StatusCounts;
@@ -128,8 +144,11 @@ export interface ColumnSummary {
   meanScore: number | null;
 }
 
-/** Field- and column-level rows grouped per column, worst first (fails, then warns, then name). */
-export function columnSummaries(metrics: readonly MetricRow[]): ColumnSummary[] {
+/**
+ * Field- and column-level rows grouped per column, worst first (fails, then warns, then name), each with the
+ * engine's route when the launch recorded one (`routes`, lib/routes.ts).
+ */
+export function columnSummaries(metrics: readonly MetricRow[], routes: EvaluationRoutes = NO_ROUTES): ColumnSummary[] {
   const groups = new Map<string, ColumnSummary>();
   for (const row of metrics) {
     if ((row.level !== "field" && row.level !== "column") || !row.column_name) continue;
@@ -141,6 +160,8 @@ export function columnSummaries(metrics: readonly MetricRow[]): ColumnSummary[] 
         table: row.table_name,
         column: row.column_name,
         kind: row.column_kind,
+        route: routeOf(routes, row.table_name, row.column_name),
+        disagreement: null,
         metrics: [],
         byMetric: new Map(),
         counts: emptyCounts(),
@@ -154,6 +175,7 @@ export function columnSummaries(metrics: readonly MetricRow[]): ColumnSummary[] 
     group.kind ??= row.column_kind;
   }
   for (const group of groups.values()) {
+    group.disagreement = routeDisagreement(group.route, group.kind);
     group.counts = countStatuses(group.metrics);
     // INFO rows (no thresholds) never make a column look worse than its gated metrics.
     group.worst =

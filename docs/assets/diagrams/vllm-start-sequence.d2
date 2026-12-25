@@ -1,0 +1,24 @@
+# Claim: the first model call starts one vLLM server for the worker; later
+# calls use the same server.
+# Code: sdfb_beam/handlers/vllm_client.py::VLLMModelClient.setup,
+#       _pull_spawn_bind, _spawn_until_ready, generate_json
+...@_style
+layout: sequence
+
+engine: "Beam DoFn\n(engine)" {class: beam; icon: ../icons/beam-firefly-mascot.png}
+client: "VLLMModelClient\n(Python)" {class: code; icon: ../icons/settings.svg}
+gcs: "Cloud Storage\n(model weights)" {class: gcp; icon: ../icons/Cloud_Storage-512-color.svg}
+vllm: "vLLM server\n(NVIDIA GPU)" {class: vllm; icon: ../icons/vLLM-Logo.png}
+
+engine -> client: "generate_json(prompt, schema)" {class: flow}
+first: "First call on the worker only" {
+  shape: edge-group
+  client.a -> vllm.a: "Is a server ready? GET /v1/models" {class: flow}
+  client.a -> gcs.a: "Copy the weights to local disk" {class: flow}
+  client.a -> client.a: "Check dtype and free GPU memory" {class: flow}
+  client.a -> vllm.a: "Start the server process" {class: flow}
+  client.a -> vllm.a: "Poll /v1/models until ready" {class: flow}
+}
+client -> vllm: "POST /v1/chat/completions (JSON schema)" {class: flow}
+vllm -> client: "choices" {class: flow}
+client -> engine: "JSON objects (text that does not parse is dropped)" {class: flow}

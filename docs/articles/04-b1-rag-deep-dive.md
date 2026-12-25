@@ -640,7 +640,7 @@ On the walkthrough's 81 distinct merchant names:
 The honest status: **`centroid` is the default and the only strategy
 with E2E evidence.** The three-arm comparison is defined (novel yield per
 LLM call, final pool size, attempts to target — the
-[WS5 design](https://github.com/albertols/synthetic-llm-dataflow-bigquery/blob/master/docs/designs/2026-07-26-ws5-generation-throughput.md),
+[WS5 design](https://github.com/albertols/synthetic-llm-dataflow-bigquery/blob/v0.14.0/docs/designs/2026-07-26-ws5-generation-throughput.md),
 §3) and waiting for a run. Typicality has one real argument on its side
 — the model is asked for *one* format, and eight examples of the dominant
 one are an unambiguous instruction — and one real weakness, which Part 2
@@ -699,7 +699,7 @@ today the index holds a prefix:*
 ![Prefix vs k-center](../designs/assets/prefix-vs-kcenter-coverage.png)
 
 💡 **Concept, not a run.** A candidate from the
-[retrieval-geometry design](https://github.com/albertols/synthetic-llm-dataflow-bigquery/blob/master/docs/designs/2026-07-25-rag-retrieval-geometry-roadmap.md),
+[retrieval-geometry design](https://github.com/albertols/synthetic-llm-dataflow-bigquery/blob/v0.14.0/docs/designs/2026-07-25-rag-retrieval-geometry-roadmap.md),
 not implemented: the prefix of a fingerprint-ordered sample is a uniform
 sample, which is the right thing for a centroid and the wrong thing for a
 rare mode.

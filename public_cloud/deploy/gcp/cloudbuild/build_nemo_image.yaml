@@ -1,0 +1,42 @@
+#  Copyright 2026 The synthetic-llm-dataflow-bigquery Authors
+#
+#  Licensed under the Apache License, Version 2.0 (the "License");
+#  you may not use this file except in compliance with the License.
+#  You may obtain a copy of the License at
+#
+#      https://www.apache.org/licenses/LICENSE-2.0
+#
+#  Unless required by applicable law or agreed to in writing, software
+#  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#  See the License for the specific language governing permissions and
+#  limitations under the License.
+# Personal-path build of the `b5_nemo_safe_synthesizer` worker image
+# (ADR 0054; ADR 0016 carve-out from ADR 0008).
+# Builds docker/nemo/Dockerfile UNMODIFIED on top of the image
+# 06_build_image.sh pushed: the base image is pulled from the registry, and
+# packages/sdfb-nemo's own uv.lock is pinned to files.pythonhosted.org, so
+# `uv sync --frozen` needs no changes here.
+
+steps:
+  - id: build
+    name: gcr.io/cloud-builders/docker
+    args:
+      - build
+      - --platform=linux/amd64
+      - -f=docker/nemo/Dockerfile
+      - -t=${_NEMO_IMAGE_URI}
+      - --build-arg=BASE_IMAGE=${_IMAGE_URI}
+      - .
+
+images: ["${_NEMO_IMAGE_URI}"]
+options:
+  logging: CLOUD_LOGGING_ONLY
+  diskSizeGb: 200
+  # The image is the base image plus a second torch: more than the default
+  # machine's disk and patience.
+  machineType: E2_HIGHCPU_8
+timeout: 7200s
+substitutions:
+  _IMAGE_URI: unset
+  _NEMO_IMAGE_URI: unset

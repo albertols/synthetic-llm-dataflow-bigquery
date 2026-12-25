@@ -1,50 +1,44 @@
 # ADR 0021 — Relational metadata as description-embedded JSON; parent-first multi-table
 
-**Status:** SUPERSEDED (2026-08-24) by [ADR 0032](0032-relationships-as-config.md) — relationships moved to `config/relationships/*.yaml`; the `{"sdfb": 1, …}` table-description contract is no longer read by anything. Kept for the rationale: why the contract ever lived in descriptions (BQ constraints are unenforced, the Terraform module exposes no PK block).
-**Was:** ACCEPTED (2026-08-05)
-**Design:** the original planning spec is not published; the superseding design is [`docs/designs/2026-08-24-relationships-as-config.md`](../designs/2026-08-24-relationships-as-config.md)
+**Status:** SUPERSEDED (2026-08-24) by [ADR 0032](0032-relationships-as-config.md). It was accepted on 2026-08-05. Kept for what it explored.
+**Full text:** [v0.14.0](https://github.com/albertols/synthetic-llm-dataflow-bigquery/blob/v0.14.0/docs/adr/0021-relational-contract-in-descriptions.md)
 
 ## Context
 
-The BigQuery Terraform module in use could not declare real PK/FK
-constraints, and multi-table synthetic generation (ROADMAP M2) needs exactly
-that metadata: which columns key a table, which reference which parents.
-The table `description` is the one metadata channel Terraform owns end to
-end. The extractor already parsed a legacy `PRIMARY KEY: a, b` line out of
-descriptions, proving the channel works.
+To generate several tables, the pipeline must know which columns are keys and which parents they reference. BigQuery does not enforce key constraints, and the Terraform module in use could not declare them. The table description was the one text field that Terraform managed from end to end. The DDL extractor already read a `PRIMARY KEY: a, b` line from it, so the channel worked.
 
 ## Decision
 
-1. **A versioned JSON contract lives in the table description**, marker key
-   `"sdfb"`:
-   `{"sdfb": 1, "pk": [...], "fk": [{"cols": [...], "ref": "dataset.table",
-   "ref_cols": [...]}], "identity": [...]}`. Prose around the object is
-   fine; Terraform composes it with `jsonencode` (never hand-written —
-   BQ caps descriptions at 16,384 chars). Column descriptions carry
-   per-column keys the same way (`llm_prompt_constraint` first).
-2. **Parsing is tolerant to absence, loud to corruption**: no marker ⇒
-   pipeline behaves exactly as before; a marked-but-invalid object fails
-   the driver preflight (`cli/preflight.py`, checks P1-P5) before any graph
-   is built. Explicit `--pk_cols`/`--identity_cols` always override the
-   contract, logged as `relational_contract_overridden`.
-3. **Multi-table v1 is parent-first sequential** (`scripts/run_tableset.py`):
-   topo-sort the set by FK edges, run the proven single-table DAG per table,
-   children sample FK columns from the parents' LANDED synthetic keys
-   (`io/fk_pools.py` → `GenerationContext.fk_pools` → uniform categorical in
-   both engines). No cross-table Beam graph, no new barriers, per-table
-   failure isolation.
+**1. The keys live in the table description, as JSON with the marker `"sdfb"`.**
 
-## Consequences
+```json
+{"sdfb": 1, "pk": ["…"], "fk": [{"cols": ["…"], "ref": "dataset.table", "ref_cols": ["…"]}], "identity": ["…"]}
+```
 
-- **Enables:** 6-7-table runs without hand-curated flags; referential
-  integrity by construction (FK values ⊆ parent keys); `source_table_stats`
-  rows annotated with `is_pk`/`is_fk`; a single parser for future
-  per-column metadata (temporal floors, enum whitelists).
-- **Costs:** N Dataflow submissions per set (§11-measured: ~12.6 min warm
-  per 1M-row table); composite FKs draw per-column, not per-tuple —
-  cross-column co-occurrence is NOT guaranteed in v1 (recorded limitation,
-  joint draws are the M2 follow-up); the level-parallel scheduler (spec
-  Option 3) is deferred.
-- **Forbids:** silently ignoring a malformed marked contract; auto-deriving
-  FK edges from column-name heuristics; a mega-DAG bridging tables with
-  side-input barriers (revisit only after WS7 per-column pool fan-out).
+Other text may stand around it. Terraform writes it with `jsonencode`, never a person, because BigQuery limits a description to 16,384 characters. Explicit `--pk_cols` and `--identity_cols` won over it.
+
+**2. Tables run one after the other, parents first.** `scripts/run_tableset.py` sorts the tables by their foreign keys and runs the proven single-table job for each. A child draws its keys from the parent's landed rows (`io/fk_pools.py`).
+
+| Way to run several tables | Verdict then |
+| :-- | :-- |
+| One job per table, parents first | **Chosen.** No new barrier in the DAG, and a failure stays in one table. |
+| One job per table, with tables of the same level in parallel | Left for later |
+| One DAG for all tables, joined by side inputs | Refused until pool builds could spread over workers |
+
+Guessing foreign keys from column names was refused too.
+
+## What it cost, and what replaced it
+
+- **N jobs per set,** at about 12.6 minutes per 1M-row table with stored pools. [ADR 0030](0030-single-job-relational-generation.md) now runs a connected group in one job.
+- **Keys with several columns were drawn column by column.** The pair of values was not guaranteed to exist in the parent. That limit was known here, and [ADR 0031](0031-joint-fk-key-draws.md) removed it with draws of whole keys.
+- **One model lived in N descriptions.** To leave out one branch, an operator had to edit production metadata. ADR 0032 moved relationships to `config/relationships/*.yaml`, and no code reads the table description for them.
+
+## Still in force
+
+The code cites three of its rules:
+
+- **A column description may carry `llm_prompt_constraint`** ([ADR 0024](0024-structured-prompt-constraint-templates.md)).
+- **Missing metadata changes nothing, and broken metadata stops the launch** (decided here for both kinds of description). Marked JSON that does not parse is an error before any worker starts.
+- **Parents before children.** `scripts/run_tableset.py` still runs one job per table for those who want it. A relational launch does the same in one job.
+
+`source_table_stats` still marks key columns (`is_pk`, `is_fk`). The relationship model now supplies them.

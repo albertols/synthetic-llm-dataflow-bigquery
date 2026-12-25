@@ -499,6 +499,14 @@ def test_a_driven_child_keeps_its_parent_keys(tmp_path):
     per_key[row["shipment_id"]] = per_key.get(row["shipment_id"], 0) + 1
     assert row["carrier"] in _ZONE_OF
   assert set(per_key.values()) <= {1, 2}
+  # A slice of a key's children (ADR 0036 D7): here the first child of each.
+  sliced = [
+      r.model_dump()["shipment_id"] for r in engine.generate_for_keys(
+          keys,
+          GenerationConfig(seed=2, batch_size=8),
+          spans=[(0, 1)] * len(keys))
+  ]
+  assert sliced and len(set(sliced)) == len(sliced)
   engine.teardown()
 
 

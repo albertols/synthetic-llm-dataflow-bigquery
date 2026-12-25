@@ -63,12 +63,14 @@ Design: docs/DESIGN.md §1 Architecture (ADR 0047).
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import os
 import sys
 import time
 from pathlib import Path
 
 import emulator_shims
+import runlock
 import seed_emulators
 import serve_llm
 
@@ -80,10 +82,20 @@ FIXTURE_CONFIG = "config/generator.local.fixtures.example.yaml"
 # recorded with the run and must not carry a home directory.
 DEFAULT_MODEL = serve_llm.DEFAULT_MODEL
 LOCAL_RUNNER = "FnApiRunner"
+CLIENT = "--client_type="
 # The in-process runner as it runs this pipeline: one worker. More processes
 # would not see the emulator shims, and more threads fail inside Beam
 # (`Invalid PaneInfoEncoding`, measured with four, on both engines).
 ONE_WORKER = {"--direct_running_mode": "in_memory", "--direct_num_workers": "1"}
+# The engines a local launch can name. `b4_great` is offered here and in
+# `loop.py` only (ADR 0053): it needs a base model directory in the config,
+# as config/generator.local.great.example.yaml has it, and the `embedding`
+# extra (bootstrap_macos.sh --great_weights). `b5_nemo_safe_synthesizer`
+# fine-tunes the launch's model first (ADR 0054): it needs
+# `packages/sdfb-nemo`'s environment, a --model small enough for this
+# machine, and config/generator.local.nemo.example.yaml
+# (docs/LOCAL_STACK.md).
+ENGINES = ("b1_rag", "b2_library", "b4_great", "b5_nemo_safe_synthesizer")
 
 
 class RunnerRefusedError(SystemExit):
@@ -154,12 +166,7 @@ def parse_args(argv: list[str]) -> tuple[argparse.Namespace, list[str]]:
       "--relationships",
       help="a relationship model file: generates --table's whole connected "
       "component in one job, keys and foreign keys from the model")
-  parser.add_argument(
-      "--engine",
-      default="b1_rag",
-      choices=["b1_rag", "b2_library", "b4_great"],
-      help="b4_great (ADR 0053) is offered here only; it needs "
-      "great.base_model_uri in --config")
+  parser.add_argument("--engine", default="b1_rag", choices=list(ENGINES))
   parser.add_argument("--num_rows", type=int, default=50)
   parser.add_argument(
       "--pk_cols",
@@ -193,13 +200,53 @@ def parse_args(argv: list[str]) -> tuple[argparse.Namespace, list[str]]:
   return args, passthrough
 
 
+def client_note(pipeline_argv: list[str], installed: bool | None = None) -> str:
+  """What to say before a launch whose model client cannot be built: the
+    local client talks to the server through the `openai` package of the
+    `local` extra, and a launch only finds out when it first asks the model,
+    minutes in. Empty when there is nothing to say."""
+  chosen = [a.split("=", 1)[1] for a in pipeline_argv if a.startswith(CLIENT)]
+  if not chosen or chosen[-1] != "vllm_local":
+    return ""
+  if installed is None:
+    installed = importlib.util.find_spec("openai") is not None
+  if installed:
+    return ""
+  return ("the `local` extra is not installed in this environment: a launch "
+          "that asks the model will fail when it first does (uv sync "
+          "--all-packages --group dev --extra local)")
+
+
+def allow_two_openmp_runtimes(platform: str = sys.platform) -> None:
+  """Let torch and faiss load in one process on macOS.
+
+    The real embedder (`--embedder_uri`, the `embedding` extra) loads torch
+    beside faiss, and on macOS each wheel brings its own OpenMP runtime: the
+    second to initialise aborts the process ("OMP: Error #15"). The variable
+    lets it in, unless the caller already set it. Local development only: a
+    Linux worker's wheels do not clash, and the index is searched on one
+    thread either way (`rag/index.py`).
+    """
+  if platform == "darwin":
+    os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
+
+
 def main(argv: list[str] | None = None) -> int:
   """Install the shims and hand over to the pipeline's own `main`."""
   args, passthrough = parse_args(sys.argv[1:] if argv is None else argv)
   pipeline_argv = build_argv(args, passthrough)
+  if note := client_note(pipeline_argv):
+    print(note, file=sys.stderr)
+  with runlock.held(f"run_local.py --table {args.table} in {REPO}"):
+    return launch(args, pipeline_argv)
+
+
+def launch(args: argparse.Namespace, pipeline_argv: list[str]) -> int:
+  """The launch itself, with the local stack to itself."""
   # The config file, the weights and the relationships folder are all named
   # relative to the repository root.
   os.chdir(REPO)
+  allow_two_openmp_runtimes()
   emulator_shims.install()
   emulator_shims.require_running()
   from google.cloud import bigquery  # pylint: disable=import-outside-toplevel

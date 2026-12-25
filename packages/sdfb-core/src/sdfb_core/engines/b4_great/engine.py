@@ -297,11 +297,13 @@ class B4GreatEngine(B2LibraryEngine):
       keys: Sequence[tuple],
       cfg: GenerationConfig,
       matches: Mapping[str, Sequence[Sequence[Sequence]]] | None = None,
+      spans: Sequence[Sequence[int]] | None = None,
   ) -> Iterator[GeneratedRecord]:
     if not self._fitted or self._record_model is None:
       raise RuntimeError(
           "B4GreatEngine.generate_for_keys called before setup()")
-    yield from self._written(super().generate_for_keys(keys, cfg, matches), cfg)
+    yield from self._written(
+        super().generate_for_keys(keys, cfg, matches, spans), cfg)
 
   def _written(self, outer: Iterator[GeneratedRecord],
                cfg: GenerationConfig) -> Iterator[GeneratedRecord]:

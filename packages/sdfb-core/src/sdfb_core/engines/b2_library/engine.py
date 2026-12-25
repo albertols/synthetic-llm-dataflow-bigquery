@@ -68,13 +68,15 @@ from sdfb_core.engines.candidate_keys import (
     apply_candidate_keys,
     bind_candidate_keys,
 )
-from sdfb_core.engines.fanout import FanoutPlan, expand_keys
+from sdfb_core.engines.fanout import FanoutPlan, expand_keys, span_starts
 from sdfb_core.engines.fk_keys import bind_fk_key_pools
 from sdfb_core.engines.generation_plan import (
+    FOREIGN_KEY,
     build_constraints_detail,
     build_plan,
     build_plan_detail,
     log_plan_pretty,
+    plan_labels,
     should_log_plan,
 )
 from sdfb_core.observability import log_milestone
@@ -112,6 +114,22 @@ class B2LibraryEngine(GenerationEngine):
     self._candidate_keys: list = []
 
   # -- lifecycle ----------------------------------------------------------
+
+  def plan_columns(self, ctx: GenerationContext) -> dict[str, str]:
+    """Column → its route, from the context alone (the ABC's contract):
+        the labels of this engine's `generation_plan` milestone, with the
+        columns of a foreign key named as such."""
+    profiles = profile_table(
+        ctx.table_schema,
+        ctx.reference_rows,
+        max_age_years=ctx.generator_config.generation.temporal_max_age_years_b2)
+    foreign = {
+        column for edge in (getattr(ctx, "fk_edges", None) or ())
+        for column in (edge.get("cols") or ())
+    }
+    return dict(
+        sorted((name, FOREIGN_KEY if name in foreign else label)
+               for name, label in plan_labels(profiles).items()))
 
   def setup(self, model_client: ModelClient, ctx: GenerationContext) -> None:
     if self._fitted:
@@ -339,6 +357,7 @@ class B2LibraryEngine(GenerationEngine):
       keys: Sequence[tuple],
       cfg: GenerationConfig,
       matches: Mapping[str, Sequence[Sequence[Sequence]]] | None = None,
+      spans: Sequence[Sequence[int]] | None = None,
   ) -> Iterator[GeneratedRecord]:
     if not self._fitted or self._backend is None or self._record_model is None:
       raise RuntimeError(
@@ -353,8 +372,8 @@ class B2LibraryEngine(GenerationEngine):
     temperature = _similarity_to_sampling_temperature(cfg.similarity)
     col_order = [c.name for c in self._ctx.table_schema.columns]
     chunk_rows = max(1, int(cfg.batch_size or 1000))
-    # Non-driving FK edges resolved per key (design 2026-09-11 §4,
-    # ADR 0037) — the JOINT per-key draw, computed ONCE up front (a
+    # Non-driving FK edges resolved per key
+    # (ADR 0037) — the JOINT per-key draw, computed ONCE up front (a
     # no-op dict when the plan carries no conditional edges). It
     # decides each child's cell AND its candidate tuples together, so
     # `expand_keys` and the overrides below stay two halves of one
@@ -369,13 +388,14 @@ class B2LibraryEngine(GenerationEngine):
         matches,
         table=self._ctx.landing_table or self._ctx.log_table_prefix,
     )
-    child_index: dict[tuple, int] = {}
+    child_index: dict[tuple, int] = span_starts(keys, spans)
     for chunk in expand_keys(
         plan,
         keys,
         run_id,
         chunk_rows,
         draws=draws if plan.conditional else None,
+        spans=spans,
     ):
       n = len(chunk)
       columns = self._backend.sample_columns(n, rng, temperature=temperature)

@@ -1,5 +1,6 @@
 # ADR 0003 — Corporate JFrog as the container registry
 
-**Status:** WITHDRAWN (2026-09-14) — superseded by public base images (`apache/beam_python3.11_sdk`, Dataflow template launcher base) and Artifact Registry (ADR 0015); see ADR 0040.
+**Status:** WITHDRAWN (2026-09-14). Replaced by public base images and Artifact Registry ([ADR 0015](0015-worker-image-via-artifact-registry.md), [ADR 0040](0040-dsg-donation-golden-source-sync.md)).
+**Full text:** [v0.14.0](https://github.com/albertols/synthetic-llm-dataflow-bigquery/blob/v0.14.0/docs/adr/0003-jfrog-image-registry.md)
 
-This ADR once routed the worker image through a private, organization-specific Docker registry; the open-source build pushes to Artifact Registry and needs no registry credentials.
+This ADR sent the worker image through a private Docker registry. The open-source build pushes to Artifact Registry and needs no registry password.

@@ -3,16 +3,12 @@ mode: agent
 description: >
   Verify, for ONE Dataflow job and ONE relationship model file, that primary-key
   and foreign-key enforcement actually happened in the landed BigQuery tables.
-  Reads the model through the repo's RelationshipRegistry (so the checked
-  contract is exactly what the launch used: enabled tables, widened edges,
-  driving/implied roles), resolves the job to its run ids and landing tables
-  from the launcher/worker log, then runs READ-ONLY queries with the local `bq`
-  CLI (ADC): PK duplicates per table, orphans per enforced edge (whole-tuple
-  join), identity uniqueness, and the child-per-parent fan-out against the
-  histogram the launch measured. Every SQL result is cross-checked against the
-  in-DAG measurement in `validation_runs.dlq_by_rule`; disagreement is a
-  finding. Inputs: MODEL_FILE (default config/relationships/example_retail.yaml),
-  JOB_ID, PROJECT, LANDING_DATASET, QUALITY_DATASET, REGION. Output:
+  Reads the contract through the repo's RelationshipRegistry, resolves the job
+  to its run ids and landing tables from the launch log, then runs READ-ONLY
+  queries with the local `bq` CLI (ADC): PK duplicates, orphans per enforced
+  edge, identity uniqueness and fan-out. Cross-checks every SQL result with
+  `validation_runs.dlq_by_rule`. Inputs: MODEL_FILE, JOB_ID, PROJECT,
+  LANDING_DATASET, QUALITY_DATASET, REGION. Output:
   output/e2e_fk_pk_validation_<JOB_ID>_YYYY_MM_DD_HH_MM.md +
   runs/<JOB_ID>/real/fk_pk_validation.json (+ oss/ twin, aliases only).
   Never writes to BigQuery. Never fabricates a number.
@@ -41,8 +37,7 @@ number came from:
    `fanout_bound`, `rows_detail`) and the `validation_runs` rows it wrote.
 3. **The landed tables**, queried READ-ONLY through the local `bq` CLI.
 
-This is a repeated action after every relational launch. Be deterministic,
-print the SQL you ran and the raw counts, and keep the shareable output
+Run it after every relational launch. Be deterministic, print the SQL you ran and the raw counts, and keep the shareable output
 anonymised (aliases only — `A_TABLE`, `B_COL_006`, … — per
 `config/relationships/README.md`; real names may appear only in `real/`).
 
@@ -59,8 +54,38 @@ anonymised (aliases only — `A_TABLE`, `B_COL_006`, … — per
 | `QUALITY_DATASET` | `<project>.synthetic_data_quality` | `validation_runs` + `dlq` |
 | `REGION` | `europe-west3` | Dataflow region (for `gcloud` log fetches) |
 | `LOG_FILE` | `integration_tests/<JOB_ID>/worker_logs.jsonl` | optional; when absent, Step 2 fetches the job's logs with `gcloud logging read` |
-| `RUN_ID_COL` | `run_id` | optional; when the landing tables accumulate runs (`write_disposition=append`), every SQL is scoped to this column's values from `launch_config.run_ids`. With `overwrite` (the default) the whole table IS the run |
+| `RUN_ID_COL` | `run_id` | optional; when the landing tables accumulate runs (`write_disposition=append`), every SQL is scoped to this column's values from `launch_config.run_ids`. Read the disposition from `launch_config`: the default is `append`; only with `overwrite` the whole table IS the run. An appended table without such a column mixes runs: say so beside every count |
 | `MAX_BYTES` | `50000000000` | `--maximum_bytes_billed` guard for every query (50 GB default) |
+
+### Local stack variant (no GCP: emulators and `scripts/local/loop.py`)
+
+A relational launch on the Apple Silicon local stack
+([`docs/LOCAL_STACK.md`](../../docs/LOCAL_STACK.md)) has no Dataflow job, no
+region, no Cloud Logging and no `bq` CLI. It has everything else this check
+reads: the relationship model the launch ran with, the launch's own log with
+every `SDFB_MILESTONE` line, `validation_runs` and the DLQ, and the landed
+tables in the BigQuery emulator. The registry steps are unchanged.
+
+| Input or step | With GCP | On the local stack |
+|---|---|---|
+| `MODEL_FILE` | `config/relationships/*.yaml` | the file the launch was given: the open datasets' models are under `scripts/local/relationships/` (`open_payments.yaml`, `open_claims.yaml`, `open_accidents_es.yaml`), the public tables' under `config/relationships/` |
+| `JOB_ID` | the Dataflow job id | the launch's run id (`scoreboard.json` → `run_id`, or `peek.py runs`) |
+| `PROJECT`, `LANDING_DATASET`, `QUALITY_DATASET` | the deployment's | `sdfb-local`; the landing dataset beside the source (`peek.py tables`: `payments_synthetic` for `payments`, `thelook_synthetic` for the public tables); `synthetic_data_quality` |
+| `REGION`, `MAX_BYTES` | Dataflow region, billing guard | not used |
+| 0 | `bq` + ADC | skip: every `peek.py` command checks both emulators first and says in one line if one is down |
+| 1 | the registry | unchanged |
+| 2 | the worker log | the launch log, `runs/local_loop/<RUN>/launch.log` (or the terminal output of `run_local.py`): the same milestones, never truncated. `launch_config`'s milestone line carries only `scenario=`; its JSON follows on the next lines (`resolved.run_ids`, `resolved.tables_in_order`), so read the block, not the grepped line |
+| 3 | `validation_runs` by `bq` | `peek.py sql "<SELECT on synthetic_data_quality.validation_runs>"` (`peek.py runs` leaves out `dlq_by_rule`, `blocker_count` and `observed_blocker_ratio`); its `relationships_digest` should equal the registry's sha |
+| 4, 5: duplicates and orphans | the SQL below | the SQL below through `peek.py sql`. `uv run python scripts/local/peek.py fk <MODEL_FILE> --dataset <LANDING_DATASET>` is a quick first look (it exits 1 on a duplicate key or an orphan), not the contract: it reads the YAML, not the registry, so it sees no widened edge and no role; it skips identity columns and NULL keys; and it counts distinct orphan key tuples, not rows |
+| 5: fan-out | the SQL below | not as written: the emulator answers `APPROX_QUANTILES` wrongly (a p95 of 304 where the exact one was 1,041) and does not finish the `LEFT JOIN`. Count the children per parent key with a `GROUP BY` on the child alone, take exact quantiles by rank (`ROW_NUMBER() OVER (ORDER BY k)`, the row at `CEIL(q × n)`), and count the parents with no child by `EXCEPT DISTINCT` (parent keys minus child keys). The loop's offline evaluation of the launch (`loop.py run`) adds the eight `relationship.*` metrics, on the whole tables or on a closed sample (`--eval_roots`); on a closed sample `relationship.fanout_mean_ratio` compares two different sets of roots and is noisier than its 5 % warn (about 6.5 % at 200 roots), so read it beside the whole tables' mean |
+| 6, 7 | cross-check, verdict | unchanged; artifacts under `runs/<RUN_ID>/` |
+
+**Write orphan checks as a set difference, not a join.** The emulator has no
+indexes: a join of a child to its parent runs row by row and does not finish on
+tens of thousands of rows (`peek.py::orphan_sql` says how much slower), and a
+join to a subquery dropped the connection on a quarter of a million. `SELECT
+<child key> … EXCEPT DISTINCT SELECT <parent key> …` answers in seconds. The
+fan-out's `GROUP BY` on one table is fine.
 
 ---
 
@@ -188,9 +213,9 @@ Extract, with one `grep`/`python` pass over `msg` (entries are single-line
 | `relationships_loaded` / `relationship_model … sha=` | `sha` | must equal `contract.json.sha`. **Mismatch = the launch used a different model file than `MODEL_FILE`; report it and continue, but label every verdict "against a different contract"** |
 | `fk_edge_role edge= role= overlap=` | per edge | must match `contract.json` roles AND `overlap` (ADR 0037) |
 | `fk_driving_edge_defaulted table= edge= hint=` (WARNING) | per table | rule 4 fired — expect it on every table whose `driving_choice` is `first_declared`, and ONLY those. Present without a matching `first_declared`, or absent with one, means the launch read a different model |
-| `fk_edge_overlap_external table= edge= other= overlap= note=` (WARNING) | per overlapping PAIR with an external end | fix wave F3: `edge=` is always the external one, `other=` what it clashes with — driving∩external, external∩external, or external∩any non-driving edge, all three legitimate (the cross-edge ownership stop never applies to an external edge). Integrity on that pair is NOT resolved; Step 5 records it `unverifiable-by-design`, never a PASS |
+| `fk_edge_overlap_external table= edge= other= overlap= note=` (WARNING) | per overlapping PAIR with an external end | `edge=` is always the external one, `other=` what it clashes with — driving∩external, external∩external, or external∩any non-driving edge, all three legitimate (the cross-edge ownership stop never applies to an external edge). Integrity on that pair is NOT resolved; Step 5 records it `unverifiable-by-design`, never a PASS |
 | `relational_fk_edge … mode=fanout\|implied\|side_input\|conditional overlap=` (worker) | one line per edge, INCLUDING the driving one (`mode=fanout`) | the DAG path EVERY edge actually took this run; `overlap=` names the shared columns and appears only on `conditional` edges. `side_input` legitimately covers THREE roles: `independent`, the pre-ADR-0037 default for legacy metadata, and `external` (its parent is outside the launch, so it carries no `mode` key at all and the worker falls back to `side_input` by design — not a defect). Compare each line's `mode=` with the launcher's `fk_edge_role role=` for that edge — a disagreement OTHER than one of those three legitimate `side_input` pairings (e.g. a `conditional` role logged as `mode=side_input`, or `role=driving` without `mode=fanout`) is a wiring finding (ADR 0037) |
-| `fanout_bound … conditional= candidate_cap=` (worker) | per driven table | how many conditional edges rode with the keys and `--fk_candidate_cap` VERBATIM (fix wave F1 reverted an A3 attempt to clamp this to the measured max fan-out — there is no separate "effective" value any more) |
+| `fanout_bound … conditional= candidate_cap=` (worker) | per driven table | how many conditional edges rode with the keys and `--fk_candidate_cap` VERBATIM (there is no separate "effective" value) |
 | `batch_unmatched batch_id= keys_dropped= attempt= keys_digest=` (worker) | per batch | driving keys dropped before generation for a non-nullable conditional edge — sum them ONCE per `keys_digest` (a re-executed stage logs a batch again under a new `attempt=`, sometimes a new `batch_id`; only one attempt commits its counter) and compare with `fanout / keys_unmatched` and `fk.unmatched`. `batch_start`/`batch_done` carry the same two fields; the probe's `batch_ledger` counts them once per batch |
 | `fk_edge_widened table= ref= via= added=` | the derived widening | must match `contract.json.widenings` |
 | `fk_fanout_measured edge= parents= children= mean= p50= p95= max= zero_share=` | the SOURCE fan-out | Step 5 compares the landed fan-out to it |
@@ -347,8 +372,7 @@ relative) is a finding, and a `max` above the source's `max` is impossible
 by construction and therefore a generator regression. A landed `mean` or
 `max` BELOW the measured value is not automatically a finding, though —
 check the worker log, SCOPED TO THIS TABLE, for
-`fanout_rows_capped requested= emitted= capacity=` (fix waves A1/E2/E3 —
-logged once per worker process PER driven table, so check the table
+`fanout_rows_capped requested= emitted= capacity=` (logged once per worker process PER driven table, so check the table
 under review specifically, not just whether the milestone fired
 anywhere in the log) first: a key whose bounded dimensions (its cell
 count only when the PK's completing members are exact, times each
@@ -356,7 +380,10 @@ conditional edge's actual candidate count or 1 when it has none) offer
 fewer combinations than its source fan-out is deliberately capped, not a
 regression — this never fires for an inexact PK, which wraps instead and
 never caps. Present with no `fanout_rows_capped` line for this table, a
-shortfall IS a finding.
+shortfall beyond the sampling noise IS a finding. A landed `max` below the
+source's is common without one: each landed key draws its count from the
+source's histogram, so `n` keys miss a count that one of `N` source parents
+holds with probability (1 − 1/N)^n (42 % for 500 keys of 571).
 
 Documented / disabled edges: list them under "declared, not enforced" with
 no verdict. If both columns sets exist in the landed DDLs you MAY run the
@@ -381,8 +408,11 @@ Rules for the last column:
   missed it (name the mode: `exact` barrier vs `streaming` measurement).
 - SQL 0 and DAG > 0 under `exact` → ✅ (the barrier removed them; the count
   is the DLQ) — say so.
-- SQL 0 and DAG > 0 under `streaming` → ❌ contradiction: streaming does not
-  remove rows, so a non-zero measurement with a clean table means the two
+- `fk.orphan`: SQL 0 and DAG > 0 → the FK check diverted those rows to the DLQ,
+  in every uniqueness mode. The table is clean, and the count is still a
+  generator regression: ❌.
+- Duplicate rules: SQL 0 and DAG > 0 under `streaming` → ❌ contradiction:
+  streaming does not remove duplicates, so a non-zero measurement with a clean table means the two
   looked at different data (run-id scoping, overwrite, or a second launch).
 
 **`fk.unmatched` is not `fk.orphan` — they have opposite expectations.**
@@ -390,8 +420,8 @@ Give each conditional edge its own line and read them this way:
 
 | rule | what it counts | expected? |
 |---|---|---|
-| `fk.orphan` | a row LANDED whose whole FK tuple has no parent | **never** — the draw is joint by construction, so any non-zero value is a generator regression and a BLOCKER |
-| `fk.unmatched` | a row was NEVER GENERATED: the driving key's shared value had no candidate in the conditional parent, and the `rest` columns are not all NULLABLE, so the key was dropped before generation (ADR 0037 ruling B) | **expected when the SOURCE lacks that branch** — it is an input fact. Corroborate it: `SELECT COUNT(*) FROM (SELECT DISTINCT <overlap> FROM parent_of_the_driving_edge) EXCEPT DISTINCT (SELECT DISTINCT <overlap cols> FROM the conditional parent)` — if the source really is missing those shared values, the counts line up and the verdict stays PASS with a noted input gap; if the source HAS them, the join lost them and that is a defect |
+| `fk.orphan` | a generated row whose whole FK tuple has no parent: diverted to the DLQ, never landed | **never** — the draw is joint by construction, so any non-zero value is a generator regression. Treat it as a blocker in the verdict: `config/thresholds.yml` declares it one, but the in-DAG gate does not count it (`validation/summary.py::BLOCKER_RULE_IDS`), so the run can say `PASSED` |
+| `fk.unmatched` | a row was NEVER GENERATED: the driving key's shared value had no candidate in the conditional parent, and the `rest` columns are not all NULLABLE, so the key was dropped before generation (ADR 0037 ruling B) | **expected when the SOURCE lacks that branch** — it is an input fact. Corroborate it: `SELECT COUNT(*) FROM (SELECT DISTINCT <overlap> FROM parent_of_the_driving_edge EXCEPT DISTINCT SELECT DISTINCT <overlap cols> FROM the conditional parent)` — if the source really is missing those shared values, the counts line up and the verdict stays PASS with a noted input gap; if the source HAS them, the join lost them and that is a defect |
 
 Cross-check the three views of the same event before judging, but they are
 not all the same unit. The Beam counter (`fanout / keys_unmatched`) and the
@@ -417,6 +447,7 @@ the join.
 table has `pk_duplicates = 0`, `identity_duplicates = 0`, every enforced edge
 has `orphans = 0`, and every driven edge's fan-out is within noise; otherwise
 `FAIL` with the failing (table, check) pairs listed first. A non-zero
+`fk.orphan` count is a `FAIL` too. A non-zero
 `fk.unmatched` does NOT by itself make the verdict `FAIL` — it fails only
 when the source DOES hold the missing shared values (Step 6); otherwise it
 is a PASS with a named input gap, reported with its row count. `INCOMPLETE` when

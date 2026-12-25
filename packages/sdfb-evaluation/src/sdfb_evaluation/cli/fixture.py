@@ -19,6 +19,7 @@ flag) evaluates rows held in JSON files, with no call to GCP.
        "params": {"engine": "b1_rag"},                  (optional)
        "validation_runs": [ {row}, ... ],               (optional)
        "launch": {"model_name": "...", ...},            (optional)
+       "freetext_pools": [ {row}, ... ],                (optional)
        "tables": [{"name": "orders",
                    "schema": [{"name", "type", "mode"}, ...],
                    "pk": ["order_id"], "identity": [],
@@ -30,10 +31,20 @@ flag) evaluates rows held in JSON files, with no call to GCP.
     DIR/orders.source.json      [ {row}, ... ]   the source rows
     DIR/orders.synthetic.json   [ {row}, ... ]   the landed rows
 
+`freetext_pools` are the launch's rows of its free-text pool store (column,
+values, reference_digest, model_uri, target): with them the pool tests run
+offline as they do on BigQuery, on the pools stored under each table's
+reference digest and the key the launch's record states.
+
 The two files hold the whole table unless `rows_source` / `rows_synthetic`
 give the table's true row count: then the file is a uniform sample of it
 (its first `panel_rows` rows still the reference sample), and the plan says
-so, with the rate, as a sampled plan made on BigQuery does.
+so, with the rate, as a sampled plan made on BigQuery does. `"closed": true`
+says the samples of the tables so marked are closed under their edges (the
+local loop's `--eval_roots`: root rows and every row that hangs from them, on
+each side): the relational pass then reads an edge between two closed tables
+as whole, so orphans and fan-out are measured on it; every other pass still
+reads the sample as a sample.
 
 A cell is JSON-typed and read back as the BigQuery client types it (the
 encoder hashes canonical values, so the type matters): TIMESTAMP an
@@ -75,12 +86,17 @@ from datetime import date, datetime, time
 from decimal import Decimal
 from typing import Any
 
+from sdfb_evaluation.beam.census import FreeTextPool, pools_from_rows
 from sdfb_evaluation.beam.io import InMemorySources
 from sdfb_evaluation.catalogue import load_catalogue
 from sdfb_evaluation.context import offline
 from sdfb_evaluation.context.bq import normalize_fqn
 from sdfb_evaluation.context.budget import predict_shuffle_gb
-from sdfb_evaluation.context.launch import LaunchContext, RunRecord
+from sdfb_evaluation.context.launch import (
+    LaunchContext,
+    RunRecord,
+    column_routes,
+)
 from sdfb_evaluation.context.plan import (
     EvaluationPlan,
     Knobs,
@@ -97,7 +113,7 @@ __all__ = ["Fixture", "FixtureTable", "load_fixture"]
 MANIFEST = "fixture.json"
 _TABLE_KEYS = frozenset({
     "name", "schema", "pk", "identity", "edges", "panel_rows", "landing_table",
-    "source_table", "rows_source", "rows_synthetic"
+    "source_table", "rows_source", "rows_synthetic", "closed"
 })
 _EDGE_KEYS = frozenset({"cols", "ref", "ref_cols", "enforced"})
 
@@ -175,6 +191,8 @@ class FixtureTable:
   # The tables' true row counts when the rows above are samples of them.
   rows_source: int | None = None
   rows_synthetic: int | None = None
+  # The samples are closed under the table's edges (module docstring).
+  closed: bool = False
 
 
 def _names(spec: Mapping[str, Any], key: str, where: str) -> tuple[str, ...]:
@@ -263,7 +281,15 @@ def _table(directory: str, project: str, spec: Any) -> FixtureTable:
       synthetic_rows=sides[Side.SYNTHETIC.value],
       rows_source=_total(spec, "rows_source", sides[Side.SOURCE.value], where),
       rows_synthetic=_total(spec, "rows_synthetic", sides[Side.SYNTHETIC.value],
-                            where))
+                            where),
+      closed=_closed(spec, where))
+
+
+def _closed(spec: Mapping[str, Any], where: str) -> bool:
+  closed = spec.get("closed", False)
+  if not isinstance(closed, bool):
+    raise ValueError(f"{where}: closed must be true or false")
+  return closed
 
 
 @dataclass(frozen=True)
@@ -277,6 +303,31 @@ class Fixture:
   runs: tuple[Mapping[str, Any], ...] = ()
   # What no row records (the manual fields of a launch context).
   launch: Mapping[str, Any] = dataclasses.field(default_factory=dict)
+  # The launch's free-text pools, as its `freetext_pools` store holds them.
+  pools: tuple[Mapping[str, Any], ...] = ()
+
+  def free_text_pools(
+      self,
+      planned: EvaluationPlan) -> dict[str, dict[str, FreeTextPool]] | None:
+    """The launch's pools per table, from the fixture's `freetext_pools`
+    rows: those stored under each table's reference digest and, when the
+    launch's record states the key it stored them under, under that key.
+    None when the fixture carries none (`field.pool_memorization_lift`
+    then says so itself), as for a launch that names no pools table."""
+    if not self.pools:
+      return None
+    key = planned.launch.cache_key("freetext_pools")
+    found: dict[str, dict[str, FreeTextPool]] = {}
+    for entry in planned.tables:
+      if not entry.evaluated or not entry.reference_digest:
+        continue
+      pools = pools_from_rows(
+          row for row in self.pools
+          if row.get("reference_digest") == entry.reference_digest and
+          (key is None or row.get("model_uri") == key))
+      if pools:
+        found[entry.name] = pools
+    return found or None
 
   def _launch(self, tables: Sequence[TablePlan]) -> LaunchContext:
     """The launch these tables are evaluated for (module docstring)."""
@@ -351,13 +402,15 @@ class Fixture:
         role=role,
         panel=panel,
         pair_max_columns=knobs.pair_max_columns,
+        routes=column_routes(run.config, table.landing_table) if run else None,
         run_id=run.run_id if run else f"{evaluation_id}-{table.name}",
         model=self.launch.get("model_name") if run else "fixture",
         reference_digest=panel.digest if panel is not None else None,
         scope_reason="offline fixture: the landing rows as they are",
         rows_source=table.rows_source,
         rows_synthetic=table.rows_synthetic,
-        expected_rows=run.valid_count if run else None)
+        expected_rows=run.valid_count if run else None,
+        closed_sample=table.closed)
 
   def plan(self, *, knobs: Knobs, mode: str, trigger: str, runner: str,
            now: datetime, evaluation_id: str) -> EvaluationPlan:
@@ -433,6 +486,12 @@ def load_fixture(directory: str) -> Fixture:
   if launch and not runs:
     raise ValueError(f"{MANIFEST}: launch describes the launch whose "
                      "validation_runs the fixture carries; it has none")
+  pools = manifest.get("freetext_pools") or []
+  if not isinstance(pools, list) or not all(
+      isinstance(row, Mapping) and row.get("column") and
+      isinstance(row.get("values"), list) for row in pools):
+    raise ValueError(f"{MANIFEST}: freetext_pools must be a list of pool "
+                     "rows, each with its column and its values")
   if not isinstance(specs, list) or not specs:
     raise ValueError(f"{MANIFEST}: tables must be a non-empty list")
   tables = tuple(_table(directory, project, spec) for spec in specs)
@@ -445,4 +504,5 @@ def load_fixture(directory: str) -> Fixture:
       params=params,
       tables=tables,
       runs=tuple(shaped(runs)),
-      launch=dict(launch))
+      launch=dict(launch),
+      pools=tuple(dict(row) for row in pools))

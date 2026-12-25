@@ -1,0 +1,33 @@
+# Claim: retrieval runs in the pool stage only, once per column; the row path
+# has no model and no index.
+# Code: sdfb_beam/pipeline.py::build_pipeline, _population_branch;
+#       sdfb_beam/dofns/pools.py; sdfb_beam/dofns/generate.py::_setup_inner
+...@_style
+direction: down
+
+launcher: "Launcher\nsample, digest, what is stored?" {class: code}
+cold: "Only when the store has nothing for this sample" {
+  class: [beam; group]
+  direction: right
+  pop: "1. Population\nembed rows and values" {class: beam}
+  pools: "2. Pools, in setup()\nretrieve 8 examples,\ncall vLLM" {class: beam}
+  pop -> pools: "wait" {class: wait}
+}
+gen: "3. Generate\nNumPy, no model" {class: beam}
+check: "Validate and load" {class: beam}
+chunks: "rag_chunks\ntext, vectors" {
+  class: [gcp; with-icon]
+  width: 220
+  icon: ../icons/BigQuery-512-color.svg
+}
+store: "freetext_pools\nnew values" {
+  class: [gcp; with-icon]
+  width: 220
+  icon: ../icons/BigQuery-512-color.svg
+}
+launcher -> cold: {class: flow}
+cold.pop -> chunks: {class: flow}
+cold.pools -> store: {class: flow}
+cold -> gen: "wait for the pools" {class: wait}
+store -> gen: "values" {class: flow}
+gen -> check: "rows" {class: flow}

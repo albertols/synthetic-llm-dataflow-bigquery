@@ -51,7 +51,6 @@ export const DOCS = {
   article2: "docs/articles/02-type-system-freetext-resolution.md",
   articles: "docs/articles/README.md",
   throughput: "docs/designs/2026-09-07-generation-throughput-where-time-goes.md",
-  ws5: "docs/designs/2026-07-26-ws5-generation-throughput.md",
   expansion: "docs/designs/2026-08-05-freetext-expansion-modes.md",
   readme: "README.md",
   article1: "docs/articles/01-building-banking-synthetic-data-intro.md",

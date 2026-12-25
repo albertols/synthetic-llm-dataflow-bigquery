@@ -24,9 +24,10 @@ Preflight audit (read-only, reusable): `uv run --no-sync python3 scripts/deploym
 
 1. Confirm what fired: function logs — `gcloud functions logs read billing-killswitch --gen2 --region us-central1 --project $PROJECT_ID --limit 20`.
 2. Understand the spend first (gcp-cost-audit skill) — do NOT relink blindly.
-3. Relink: `gcloud billing projects link $PROJECT_ID --billing-account $BILLING_ACCOUNT_ID`.
-4. Re-verify: `./01_bootstrap_project.sh` (idempotent) then resume.
+3. In the same calendar month, raise `BUDGET_AMOUNT` and re-run `./04_budget_killswitch.sh`. Without it the function detaches billing again within hours.
+4. Relink: `gcloud billing projects link $PROJECT_ID --billing-account $BILLING_ACCOUNT_ID`.
+5. Re-verify: `./01_bootstrap_project.sh` (idempotent) then resume.
 
 ## Teardown
 
-`./teardown.sh` (granular, keeps project) or `./teardown.sh --full` (deletes project, 30-day recovery window).
+`./teardown.sh` (granular, keeps project) or `./teardown.sh --full` (deletes project, 30-day recovery window). Both leave the kill-switch account's `roles/billing.admin` on the billing account: remove it by hand (`public_cloud/deploy/gcp/README.md` §7).

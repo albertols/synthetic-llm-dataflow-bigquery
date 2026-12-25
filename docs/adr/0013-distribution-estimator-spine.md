@@ -1,57 +1,50 @@
 # ADR 0013 — Synthesis engines use an LLM-as-distribution-estimator spine, not per-row LLM generation
 
-- **Status**: accepted (2026-05-21). *Note 2026-11-13:* the B.2
-  `sdgx` fit below has never run in production. The locked sdgx 0.2.0 has
-  no `DataFrameConnector` and 0.2.1–0.2.4 pin `numpy<2`, so B.2's
-  distribution model has been the NumPy empirical backend (per-column
-  inverse-CDF and empirical categoricals) on every run; the engine now
-  probes for this once per process and logs it
-  (`b2_backend_fallback reason=sdgx_incompatible`,
-  [b2 README](../../packages/sdfb-core/src/sdfb_core/engines/b2_library/README.md)).
-  The decision (fit once, sample vectorized, LLM only for free text) is
-  unchanged. *Note 2026-11-16:* what a working fit would take and the
-  backend options are assessed in
-  [the B.2 backend assessment](../designs/2026-11-16-b2-library-backend-assessment.md);
-  no decision is taken there. *Note 2026-12-05:*
-  [ADR 0053](0053-b4-language-model-row-writer.md) adds `b4_great`, an
-  engine that does decode the bulk rows one by one (GReaT, the alternative
-  rejected below). It is opt-in and offered on the local loop only, so that
-  the method can be measured against the spine; this decision stays in
-  force for `b1_rag` and `b2_library`, the only engines a Dataflow launch
-  can name.
-- **Figures**: the spine's fidelity primitives and the rejected per-row-LLM
-  alternative (GReaT) are drawn in
-  [`2026-08-05-source-table-stats.md`](../designs/2026-08-05-source-table-stats.md)
-  (inverse-CDF concept set + appendix schematics); retrieval-side geometry in
-  [`2026-07-25-rag-retrieval-geometry-roadmap.md`](../designs/2026-07-25-rag-retrieval-geometry-roadmap.md).
+**Status:** ACCEPTED (2026-05-21). Notes on the `sdgx` fit were added on 2026-11-13 and 2026-11-16.
+**Exceptions:** two opt-in engines write each row with a fine-tuned model. `b4_great` is offered on the local loop only, to measure the method against this one (2026-12-05, [ADR 0053](0053-b4-language-model-row-writer.md)). `b5_nemo_safe_synthesizer` also runs on Dataflow ([ADR 0054](0054-b5-nemo-safe-synthesizer.md)). The decision stays in force for `b1_rag` and `b2_library`.
+**Full text:** [v0.14.0](https://github.com/albertols/synthetic-llm-dataflow-bigquery/blob/v0.14.0/docs/adr/0013-distribution-estimator-spine.md)
 
 ## Context
 
-Both M1 synthesis engines (B.1 RAG §7, B.2 library §6) must produce up to ~1M schema-conformant rows per table on Dataflow L4 workers, cheaply, while staying within the reference data's observed probabilistic ranges.
+The engines must produce about 1M rows per table at low cost, within the ranges seen in the reference data. The first plan for `b1_rag` was the obvious reading of "RAG engine": one prompt per row. Two separate literature reviews found that this fails on both points:
 
-The naive reading of "RAG engine" is *prompt the LLM per row*. Two independent 2026 literature dives agree this fails on both axes:
-
-- **Cost**: per-row token-by-token generation (GReaT / REaLTabFormer) is ~9,500× slower than statistical sampling ([arXiv 2507.19334](https://arxiv.org/html/2507.19334v1)). 1M rows ≈ 200M output tokens ≈ hundreds of L4-GPU-hours — the cost the project exists to avoid.
-- **Fidelity**: cell-by-cell LLM sampling follows linguistic token frequency, not data frequency, collapsing distributions toward uniform ([arXiv 2505.02659](https://arxiv.org/html/2505.02659v2)) — violating the "stay within observed ranges" requirement (e.g. a constant column must stay constant).
+- **Cost:** per-row generation (GReaT, REaLTabFormer) is about 9,500 times slower than statistical sampling ([arXiv 2507.19334](https://arxiv.org/html/2507.19334v1)). Our estimate for 1M rows was 200M output tokens, or hundreds of GPU-hours on an L4.
+- **Fidelity:** the LLM follows token frequency, not data frequency, so distributions drift toward uniform ([arXiv 2505.02659](https://arxiv.org/html/2505.02659v2)). Even a constant column may not stay constant.
 
 ## Decision
 
-Both engines use the **FASTGEN-family spine** ([arXiv 2507.15839](https://arxiv.org/pdf/2507.15839)): **the LLM runs O(1) times, not O(N)**. In `setup()` the LLM (or a fitted statistical library, for B.2) infers per-column distributions, classifies field types, and handles hard columns once over the reference data. `generate_batch(n)` then samples the bulk **vectorized in NumPy on CPU**. LLM guided-JSON decoding is reserved for genuinely generative free-text columns (bounded unique pool, sample-with-replacement).
+**The number of LLM calls does not grow with the number of rows** (the approach of FASTGEN, [arXiv 2507.15839](https://arxiv.org/pdf/2507.15839)).
 
-- **B.1 RAG**: distribution model = retrieval-conditioned (FAISS over `bge-small` embeddings) + LLM-inferred marginals/conditionals.
-- **B.2 library**: distribution model = fitted `sdgx` (Apache-2.0; SDV/GaussianCopula deferred pending BSL license sign-off) + LLM free-text patch.
+1. `setup()` learns the distribution of each column once, from the reference sample.
+2. `generate_batch(n)` samples the rows with NumPy on the CPU.
+3. The LLM writes only free text. It fills a bounded pool of unique values per column, and rows draw from the pool.
 
-How the spine grew into each engine: the [RAG layer design](../designs/2026-07-07-rag-layer-design.md) (B.1) and the [B.2 library choice](../../packages/sdfb-core/src/sdfb_core/engines/b2_library/SPIKE_LIBRARY_CHOICE.md).
+| Engine | Distribution model |
+| :-- | :-- |
+| `b1_rag` | Column profiles, with example values retrieved by embedding similarity (FAISS over `bge-small`) |
+| `b2_library` | A fitted library (`sdgx`), or the NumPy empirical backend |
+
+![Each column takes one route: constants, numbers, dates, categories, identifiers and keys need no model, and only free text calls it](../assets/diagrams/column-routes.svg)
+
+*The routes of `b1_rag` today. Later ADRs added the identifier, key and copula routes, and the rule stayed the same.*
+
+**The library.** `sdgx` was chosen for its Apache 2.0 licence. SDV's `GaussianCopula` is stronger, but its BSL licence needs a legal review first. The [library choice](../../packages/sdfb-core/src/sdfb_core/engines/b2_library/SPIKE_LIBRARY_CHOICE.md) compares them.
 
 ## Consequences
 
-- **Enables**: ~1M rows in minutes on a single L4 + CPU; fidelity preserved *by construction* (constants copied, numeric ranges clipped, categorical frequencies and simple joints sampled from the empirical/inferred distributions). GPU is used only on the small free-text path → far fewer GPU-hours. The O(N) sampling can optionally run **GPU-accelerated via cuDF/CuPy** (Apache-2.0) on the already-provisioned L4 (idle during the O(1) LLM phase) — a candidate path to **billions** of rows.
-- **Costs**: more engine-side machinery (column profiling, conditional sampling, a fidelity helper) than naive prompting; the LLM's role narrows to distribution inference + free-text.
-- **Forbids**: routing the bulk N rows through per-row LLM decoding. The vLLM guided-JSON path (ADR 0011) serves only the bounded free-text pool. The B.1/B.2 agent charters and the `engine-contract` / `reference-data` skills are updated to encode this spine (supersedes the earlier "prompt Gemma per row" framing in the B.1 charter).
+- The GPU works only on the free-text pools. The estimate was 1M rows in minutes on one L4 and its CPU.
+- Constants, ranges and category frequencies hold by construction.
+- The engines need more code than prompting: profiles, samplers and pools.
+- Do not send the bulk of the rows through the LLM in `b1_rag` or `b2_library`.
+
+![The launcher plans, the GPU works only before the first row, and the CPU generates, checks and loads](../assets/diagrams/run-sequence.svg)
+
+**Not built: sampling on the GPU.** The L4 is idle while rows are sampled. cuDF and CuPy (Apache 2.0) could use it, as a way to billions of rows. NumPy stays, because its draws are the ones the reproducibility tests pin.
+
+**The `sdgx` fit has never run (found 2026-11-13).** The locked 0.2.0 lacks a connector that the fit needs, and 0.2.1 to 0.2.4 require `numpy<2`. Every run used the NumPy backend. The engine now checks once per process and logs `b2_backend_fallback reason=sdgx_incompatible`. The decision holds without the library: learn once, sample in bulk, use the LLM for text. The [backend assessment](../designs/2026-11-16-b2-library-backend-assessment.md) (2026-11-16) lists the options and decides none.
 
 ## Related
 
-- [ADR 0006](0006-generation-engine-abc.md) — the `GenerationEngine` ABC this spine implements (unchanged).
-- [ADR 0011](0011-adopt-beam-vllm-model-handler.md) — the vLLM handler the free-text path uses.
-- [`docs/designs/2026-07-07-rag-layer-design.md`](../designs/2026-07-07-rag-layer-design.md) — the B.1 retrieval layer built on this spine.
-- `.claude/agents/b1-rag-engineer.md`, `.claude/agents/b2-library-engineer.md` — to be updated to this spine.
+- [ADR 0017](0017-custom-rag-layer-over-beam-ml-rag.md): the retrieval layer of `b1_rag`. Figures: [RAG layer design](https://github.com/albertols/synthetic-llm-dataflow-bigquery/blob/v0.14.0/docs/designs/2026-07-07-rag-layer-design.md) and [retrieval geometry](https://github.com/albertols/synthetic-llm-dataflow-bigquery/blob/v0.14.0/docs/designs/2026-07-25-rag-retrieval-geometry-roadmap.md).
+- [ADR 0022](0022-stats-driven-generation.md) and [ADR 0025](0025-marginal-fidelity-by-construction.md): the samplers. Figures, with the rejected per-row design: [source statistics design](../designs/2026-08-05-source-table-stats.md).
+- [ADR 0048](0048-row-coherent-sampling.md): columns that depend on each other.

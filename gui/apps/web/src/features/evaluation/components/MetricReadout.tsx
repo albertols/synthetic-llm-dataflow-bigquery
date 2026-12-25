@@ -59,6 +59,8 @@ export type MetricReadoutProps = {
   showScope?: boolean;
   /** Heading level of the title (default 4). */
   headingLevel?: 3 | 4 | 5;
+  /** How the engine produced the row's column (ADR 0051), when the launch recorded it. */
+  route?: string | null;
   className?: string;
 };
 
@@ -68,6 +70,7 @@ export function MetricReadout({
   tolerance,
   showScope = true,
   headingLevel = 4,
+  route,
   className,
 }: MetricReadoutProps) {
   const reading = readingOf(row);
@@ -146,7 +149,7 @@ export function MetricReadout({
       ) : null}
       <p className="text-xs leading-relaxed text-text-2">
         {replaced ? "Evaluator's rule: " : ""}
-        {explainStatus(row, reading)}
+        {explainStatus(row, reading, route)}
       </p>
     </article>
   );

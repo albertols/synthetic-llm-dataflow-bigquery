@@ -241,7 +241,7 @@ def bq_cross_validation(client,
         "distinct": agg["distinct_n"],
         "distinct_ratio": _ratio(agg["distinct_n"], n),
         "null_fraction": _ratio(agg["null_n"], n),
-        # Trimmed-empty parity signal (2026-08-05 spec C4).
+        # Trimmed-empty parity signal (ADR 0026).
         "empty_fraction": _ratio(agg["empty_n"], n),
         "zero_fraction": _ratio(agg["zero_n"], n) if is_numeric else None,
         "top_value_share": _ratio(agg["top_count"], n),  # repetition
@@ -343,7 +343,7 @@ def bq_cross_validation(client,
   }
 
 
-# --- post-run free-text fidelity rules (2026-08-05 spec C4) ---------------
+# --- post-run free-text fidelity rules (ADR 0026) ---------------
 # Mirrors config/thresholds.yml `scope: post_run` entries. Defaults are
 # duplicated here because the probe is a standalone script (no project
 # imports at runtime); pass a `rules` dict parsed from thresholds.yml to

@@ -1,0 +1,26 @@
+# Claim: the launcher decides, the GPU works only before the first row, and
+# the CPU does the rest.
+# Code: sdfb_beam/cli/run_pipeline.py::main; sdfb_beam/pipeline.py::
+#       build_pipeline, _population_branch, _blocker_gate
+...@_style
+layout: sequence
+
+launcher: "Launcher\n(CPU)" {class: code; icon: ../icons/terminal.svg}
+beam: "Beam stages\n(worker CPU)" {class: beam; icon: ../icons/beam-firefly-mascot.png}
+gpu: "Worker GPU\n(embedder, vLLM)" {class: nvidia; icon: ../icons/gpu-chip.svg}
+bq: "BigQuery" {class: gcp; icon: ../icons/BigQuery-512-color.svg}
+
+launcher -> bq: "Read at most 10,000 sample rows" {class: flow}
+launcher -> launcher: "Choose one route per column" {class: flow}
+launcher -> beam: "Start the job" {class: flow}
+cold: "Only when nothing is stored for this sample" {
+  shape: edge-group
+  beam -> gpu: "Embed the sample" {class: flow}
+  beam -> bq: "Store the vectors" {class: flow}
+  beam -> gpu: "Ask for text values" {class: flow}
+  gpu -> beam: "Values for the pools" {class: flow}
+  beam -> bq: "Store the pools" {class: flow}
+}
+beam -> beam: "Generate and check rows" {class: flow}
+beam -> bq: "Load the rows, the DLQ and the summary" {class: flow}
+beam -> beam: "Blocker gate" {class: flow}

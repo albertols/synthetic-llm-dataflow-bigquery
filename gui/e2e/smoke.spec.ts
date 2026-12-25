@@ -129,8 +129,9 @@ test("the BFF answers /api/* in mock mode and serves client routes", async ({ re
   expect(health.headers()["x-data-source"]).toBe("mock");
   expect(await health.json()).toMatchObject({ status: "ok", mode: "mock", project: null });
   const page = (await (await request.get("/api/evaluations?limit=2")).json()) as { total: number; items: unknown[] };
-  // The storyline's 40, the two evaluations of the adjusted-keys launch and the isolated-forest launch's one.
-  expect(page.total).toBe(43);
+  // The storyline's 40, the two evaluations of the adjusted-keys launch, the isolated-forest launch's one and the
+  // sweeps launches' seventeen.
+  expect(page.total).toBe(60);
   expect(page.items).toHaveLength(2);
   const spa = await request.get("/evaluation/eval-0001");
   expect(spa.ok()).toBe(true);

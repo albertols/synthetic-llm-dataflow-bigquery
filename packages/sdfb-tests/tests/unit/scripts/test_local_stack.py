@@ -669,12 +669,13 @@ def test_b4_great_is_offered_on_the_local_loop_only():
                "composer/sdfb_batches.py", "docker/flex_template_metadata.json",
                "docker/Dockerfile"):
     assert "b4_great" not in (_REPO / path).read_text(encoding="utf-8"), path
-  for script in ("run_local.py", "loop.py"):
-    text = (_REPO / "scripts" / "local" / script).read_text(encoding="utf-8")
-    assert '"b4_great"' in text, script
+  # `loop.py` takes its choices from the same tuple.
+  assert "b4_great" in _load("run_local").ENGINES
+  loop = (_REPO / "scripts/local/loop.py").read_text(encoding="utf-8")
+  assert "choices=list(run_local.ENGINES)" in loop
 
 
-def test_the_independent_config_sets_the_three_keys_as_they_were():
+def test_the_independent_config_sets_every_moved_default_as_it_was():
   """The "before" of every comparison with the defaults: master's value for
     each default that moved, so the caches stored before the move are found
     again (no cache key takes a suffix)."""
@@ -689,6 +690,21 @@ def test_the_independent_config_sets_the_three_keys_as_they_were():
       dotted: value_of(config, dotted) for dotted in MASTERS_VALUES
   } == MASTERS_VALUES
   assert {settings_salt(config, cache) for cache in CACHES} == {""}
+
+
+def test_a_local_launch_lets_torch_and_faiss_load_together(monkeypatch):
+  """On macOS each wheel brings an OpenMP runtime and the second to load
+    aborts the process; the launcher lets it in, there only, and leaves a
+    value the caller set alone."""
+  run_local = _load("run_local")
+  monkeypatch.delenv("KMP_DUPLICATE_LIB_OK", raising=False)
+  run_local.allow_two_openmp_runtimes("linux")
+  assert "KMP_DUPLICATE_LIB_OK" not in os.environ
+  run_local.allow_two_openmp_runtimes("darwin")
+  assert os.environ["KMP_DUPLICATE_LIB_OK"] == "TRUE"
+  monkeypatch.setenv("KMP_DUPLICATE_LIB_OK", "FALSE")
+  run_local.allow_two_openmp_runtimes("darwin")
+  assert os.environ["KMP_DUPLICATE_LIB_OK"] == "FALSE"
 
 
 def test_a_flag_after_the_separator_overrides_the_launcher_defaults():

@@ -88,7 +88,7 @@
       "tip": "Set it in a config file (--config_uri); a cache it shapes is rebuilt under the new value."
     },
     "engine": {
-      "purpose": "Which GenerationEngine runs, by its ENGINE_REGISTRY name: b1_rag (retrieval plus bounded LLM pools) or b2_library (the sdgx wrapper).",
+      "purpose": "Which GenerationEngine runs, by its ENGINE_REGISTRY name: b1_rag (retrieval plus bounded LLM pools), b2_library (the sdgx wrapper) or b5_nemo_safe_synthesizer (a base model fine-tuned once per table writes the rows, opt-in; the nemo section).",
       "up": "b2_library fits a library model once per worker and keeps more joint structure; numerics interpolate through 11 deciles.",
       "down": "b1_rag samples marginals from the whole sorted sample and seeds LLM pools by retrieval.",
       "tip": "Both engines sit behind one interface, so the pipeline, validation and audit are identical; swap with the flag."
@@ -169,58 +169,6 @@
       "down": "0: every observed value can be emitted exactly.",
       "tip": "Change it in a config file (--config_uri); 10 is the floor the validation probes already use. It asks the source where a launch has a source-value store, and otherwise drops only what the sample holds once."
     },
-    "base_model_uri": {
-      "purpose": "The local directory of the causal language model b4_great fine-tunes on the reference rows (config.json, the tokenizer files, model.safetensors). Never a hub name, and nothing is downloaded at run time.",
-      "up": "A directory: b4_great loads the model from it, offline.",
-      "down": "Empty: a b4_great launch stops in setup and says what to set. No other engine reads it.",
-      "tip": "scripts/local/bootstrap_macos.sh --great_weights fetches distilgpt2 once into models/distilgpt2/v1. b4_great is offered on the local loop only.",
-      "refs": [
-        {
-          "kind": "paper",
-          "label": "Borisov et al. 2023, Language Models are Realistic Tabular Data Generators (GReaT)",
-          "url": "https://arxiv.org/abs/2210.06280"
-        }
-      ]
-    },
-    "fit_steps": {
-      "purpose": "The most optimizer steps b4_great fine-tunes for, once per worker process.",
-      "up": "A lower loss and fewer sampled rows rejected, for a setup that takes linearly longer.",
-      "down": "A shorter setup; more sampled rows fail to parse and are drawn again.",
-      "tip": "The spike of 2026-12-05 ran 1,500 steps of 32 rows in 665 s on an Apple M6 GPU, the loss going from 5.29 to 0.82. On a CPU the wall-clock cap usually ends the fit first; great_fitted says which did."
-    },
-    "fit_seconds_max": {
-      "purpose": "The fine-tuning stops after this many seconds even when steps remain.",
-      "up": "More of the steps complete on a slow device.",
-      "down": "A setup bounded sooner; a fit cut short rejects more sampled rows."
-    },
-    "fit_batch_size": {
-      "purpose": "Reference rows per optimizer step, each written with its columns in a new random order.",
-      "up": "Steadier steps and more memory for each.",
-      "down": "Less memory; more steps for one pass over the reference rows."
-    },
-    "learning_rate": {
-      "purpose": "The peak AdamW learning rate of the fine-tuning, reached after 20 warm-up steps and decayed linearly to zero at the last step.",
-      "up": "Fewer steps to the same loss, until the fit turns unstable.",
-      "down": "A slower, steadier fit."
-    },
-    "temperature": {
-      "purpose": "The temperature b4_great samples rows at, over the whole vocabulary (no top-k or nucleus cut).",
-      "up": "Flatter draws: more rare values, and more rows rejected.",
-      "down": "Sharper draws: fewer rows rejected, and the common values take more than their share, which is why the default is 1.0.",
-      "tip": "1.0 samples the distribution the model learned, which is what keeps the marginals. On the spike's table the three commonest values of one column held 32 % of the source rows, 34 % of the rows sampled at 1.0 and 45 % at 0.7, and the mean of the amount column was 44.30 in the source, 43.88 at 1.0 and 19.35 at 0.7. The price is the valid share, 95.3 % at 1.0 against 98.9 % at 0.7."
-    },
-    "max_columns": {
-      "purpose": "The most columns of a table the language model writes. The columns past it, or past 0.8 of the model's context, are sampled by b2_library's samplers and named in great_columns_fallback.",
-      "up": "Longer sentences, so more tokens per row and a slower fit and sampling.",
-      "down": "More columns drawn independently of the rest of their row.",
-      "tip": "The spike measured about 11 tokens a column with distilgpt2's tokenizer, which puts about 92 columns of that shape in its 1,024-token context. Columns are kept in schema order."
-    },
-    "sample_batch": {
-      "purpose": "The most rows one decoding call generates at once.",
-      "up": "More rows per second on a GPU, and more memory per call.",
-      "down": "Less memory per call, and more calls.",
-      "tip": "Measured by the spike at temperature 1.0 on an Apple M6 GPU: 76.5 valid rows a second at 100 and 116.6 at 500; on its CPU, 19.5 at 100."
-    },
     "free_text_pool_max": {
       "purpose": "The most distinct values a free-text pool can hold, shared by both engines' ladders and the launcher's PK-capacity preflight. A PK routed to a pool caps at it.",
       "up": "More diversity per column, at LLM cost linear in the pool size.",
@@ -246,6 +194,13 @@
           "url": "https://docs.vllm.ai/en/stable/design/prefix_caching/"
         }
       ]
+    },
+    "pool_max_sequences": {
+      "purpose": "The most completions the pool ladders may have on the model server at once. Set, a round asks for what the pool still misses at the yield seen so far, not for a fixed count.",
+      "up": "A pool fills in one or two round trips; more of the KV cache is held while it does.",
+      "down": "Smaller rounds and more round trips; below the ladders running at once times the parallel choices, it narrows them too.",
+      "tip": "Change it in a config file (--config_uri), from the KV-cache peak the server reports under load (vllm:kv_cache_usage_perc; scripts/local/pool_ladder.py prints it per setting). A ladder's share is this number over the ladders running at once; 24 kept four columns free of preemption on the local server. A pool filled in fewer rounds is less varied.",
+      "formula": "n_r = \\min\\left(c,\\ \\max\\left(n,\\ \\left\\lceil 1.1\\,\\frac{T - |P|}{v\\,\\hat{y}} \\right\\rceil\\right)\\right)"
     },
     "pool_stagnation_window": {
       "purpose": "Once every escalation level has run, this many consecutive low-yield attempts end a pool ladder.",
@@ -309,9 +264,15 @@
         }
       ]
     },
+    "code_max_mean_len": {
+      "purpose": "A string column whose values average at most this many characters is a code, not text. It is sampled from its observed values and never asked of the model.",
+      "up": "More short columns (a house number, a floor, a unit) keep their own values.",
+      "down": "0: a short column of more than free_text_max_categories values is asked of the model, whose pool may hold no source value.",
+      "tip": "Change it in a config file (--config_uri). A model asked for values of a short code writes the source's own, every one is refused as a copy, and the pool is filled from the shape fallback or the launch fails (FreeTextEmptyYieldError). A launch logs short_code_column for each column it keeps. A column whose clause says route llm is still asked."
+    },
     "freetext_expansion": {
       "purpose": "The shape-preserving expander after pool draws: off (pool draws only), identifiers (code-like columns expand from their shape mix) or all.",
-      "up": "all also mutates digit runs inside texty draws: more distinct values, never an LLM call.",
+      "up": "all fills shapes for prose too: a text with a shape of its own is then repeated from the source. Never an LLM call.",
       "down": "off caps every free-text column's distinct count at the pool size.",
       "tip": "The default, identifiers, is what keeps a 90M-row run from repeating 512 codes."
     },
@@ -335,7 +296,8 @@
     "prompt_debug": {
       "purpose": "Log each built pool prompt as a milestone: off, redacted (seed exemplars elided) or full.",
       "up": "full logs verbatim prompts at WARNING: reference values reach Dataflow logs. Debug runs only.",
-      "down": "off logs nothing about prompts."
+      "down": "off logs nothing about prompts.",
+      "tip": "With b5_nemo_safe_synthesizer it also logs a few of the records the engine refused (nemo_refused_sample), at most three per kind of reason, table and worker process. redacted writes every letter as a and every digit as 9 and keeps the quotes, commas and line breaks; full is the model's text, which can be the source's."
     },
     "pool_pattern_guidance": {
       "purpose": "Constrain identifier-ish pool completions at decode time with a charset and length regex (vLLM structured output).",
@@ -385,6 +347,52 @@
       "purpose": "Populate synthetic_rag.rag_chunks from this run's reference sample (skipped when the digest is already present for this embedder).",
       "up": "true: chunks and vectors persist, and later runs read them instead of re-embedding; a no-op without rag_chunks_table.",
       "down": "empty: the engine embeds its 1,024 rows in setup on every fresh digest."
+    },
+    "adapters_uri": {
+      "purpose": "Where a table's fitted adapter is kept, a gs:// prefix or a local directory. A launch that finds the adapter of its reference sample and settings there trains nothing.",
+      "up": "Set: adapters outlive a job and its temp bucket, so a repeat launch reads them. They are trained on source rows, so the prefix must be as private as the source.",
+      "down": "Empty: under the launch's temp location on Dataflow, under output/ in a checkout."
+    },
+    "text_columns": {
+      "purpose": "Whether the fine-tuned model writes a free-text column with the rest of its row (model) or b2_library's pool path writes it (pool).",
+      "up": "model: the text agrees with the row it sits in, and no source value is rejected, so read the copy readings before trusting it with private text.",
+      "down": "pool: text as b1_rag and b2_library write it, drawn apart from the row, with their rejection of source values."
+    },
+    "fit_records": {
+      "purpose": "How many source records the fine-tuning shows the model (NeMo's num_input_records_to_sample). Past the size of the reference sample they are repeated passes over it.",
+      "up": "A longer fit, a lower loss and more valid rows on wide tables; after several passes the model starts returning source values.",
+      "down": "A shorter fit; with too few, completions stop parsing."
+    },
+    "fit_seconds_cap": {
+      "purpose": "Wall-clock seconds after which one table's fit stops and keeps the adapter it has.",
+      "up": "Room for a wide table or a slower GPU to see every record of fit_records.",
+      "down": "A bounded stage; a fit cut short is logged (stopped_by=seconds) and may write fewer valid rows."
+    },
+    "records_per_example": {
+      "purpose": "How many records one training example packs, which is also how many one completion writes (NeMo's max_sequences_per_example).",
+      "up": "Fewer and longer sequences, so less of each example is the schema prompt; the memory of a training step grows with the length.",
+      "down": "Shorter sequences that fit a smaller GPU and a smaller served context, at more steps for the same records."
+    },
+    "lora_rank": {
+      "purpose": "The rank of the adapter the fit trains (NeMo's lora_r); the model server is started to accept it.",
+      "up": "More trainable parameters and a larger adapter.",
+      "down": "A smaller, faster adapter that may not hold a wide table."
+    },
+    "row_temperature": {
+      "purpose": "The temperature completions are sampled at. The default is NeMo's.",
+      "up": "More varied rows, and more that fail to parse.",
+      "down": "More valid rows and sharper marginals."
+    },
+    "sequences_per_request": {
+      "purpose": "How many completions one generation request keeps in flight on the model server.",
+      "up": "A fuller server batch and more rows a second, until the server's KV cache is full and requests queue.",
+      "down": "Less memory on the server and a slower launch."
+    },
+    "record_guide": {
+      "purpose": "Whether the model server holds each completion to one record of the table's own shape (schema), every column once and a category of the reference sample where a column has few, or lets the model write as it was taught (off).",
+      "up": "schema (default): every completion is a record with known categories, so a wide table or a fit cut short still lands its rows; one record a request, and a category is the sample's whatever the model would have written.",
+      "down": "off: completions as NeMo samples them, several records each; for an adapter fitted long enough to write the table by itself.",
+      "tip": "On the same five adapters the share of records accepted went from 0.00-0.93 to 0.78-0.997 with schema (2026-12-17). A guided launch starts its model server with structured-outputs-config set for compact records (nemo_guide_server); serving.vllm_server_args can name another."
     },
     "env": {
       "purpose": "The threshold tier (dev, uat, prd) that selects the BLOCKER ratio a run may reach before it fails.",
@@ -472,12 +480,27 @@
     "vllm_dtype": {
       "purpose": "vLLM's --dtype: auto (the checkpoint's), float16 or bfloat16.",
       "up": "bfloat16 needs an L4-class GPU.",
-      "down": "float16 is required on T4 for bf16 checkpoints like Qwen; refused for Gemma (empty output)."
+      "down": "float16 is required on T4 for bf16 checkpoints like Qwen; Gemma writes empty output in it.",
+      "tip": "A dtype the model or the GPU cannot run is replaced by the one they can, and the launch says so (serving_adjusted) - float16 for Gemma runs in bfloat16, bfloat16 on a T4 runs in float16."
     },
     "vllm_max_model_len": {
       "purpose": "vLLM's --max-model-len cap; without it the KV cache is sized for the checkpoint's native context.",
       "up": "Longer prompts fit, and the KV cache takes more VRAM (262k native context killed a T4 at startup).",
-      "down": "Less VRAM for KV; 8,192 already dwarfs the synthesis prompts."
+      "down": "Less VRAM for KV; 8,192 already dwarfs the synthesis prompts.",
+      "tip": "A cap, never a raise - a checkpoint whose own context is shorter (TinyLlama has 2,048 tokens) is served with its own, since vLLM refuses a longer one. It is part of a b5_nemo_safe_synthesizer adapter's key, so another value fits every table again."
+    },
+    "vllm_server_args": {
+      "purpose": "Flags added to the vLLM server's command line, written flag or flag=value without the leading dashes and separated by spaces.",
+      "up": "language-model-only (default) serves a multimodal checkpoint for text alone; gpu-memory-utilization=0.92 pins the share of the card.",
+      "down": "Empty: the command the client builds alone, its memory share derived from the free VRAM and capped at 0.85.",
+      "tip": "Change it in a config file (--config_uri). The model, host, port, dtype and context length have keys or belong to the client, and are refused here. A text-only checkpoint ignores language-model-only. A server that exits at start with these flags is started once more without them, and the worker log says so (vllm_server_args_dropped).",
+      "refs": [
+        {
+          "kind": "doc",
+          "label": "vLLM serve arguments",
+          "url": "https://docs.vllm.ai/en/stable/cli/serve/"
+        }
+      ]
     },
     "autoscaling": {
       "purpose": "Fleet sizing: auto (pinned when --initial_workers is set), fixed (pinned, workers required) or throughput (Dataflow scales).",
@@ -491,9 +514,9 @@
     },
     "gpu": {
       "purpose": "The workers' GPU; a null vllm_dtype follows it.",
-      "up": "l4: bfloat16, more VRAM.",
+      "up": "l4: bfloat16, more VRAM. a100: 40 GB, the GPU fine-tuning is written for.",
       "down": "t4: cheaper; float16 only, no Gemma.",
-      "tip": "The Composer DAG picks the worker machine and accelerator from it (l4 or t4); the launcher derives a null vllm_dtype from it (t4 → float16, l4 → bfloat16) and records it. Gemma cannot run on a T4, and models too large for its VRAM fit only an L4."
+      "tip": "The Composer DAG picks the worker machine and accelerator from it (l4, t4 or a100); the launcher derives a null vllm_dtype from it (t4 → float16, l4 and a100 → bfloat16) and records it. Gemma cannot run on a T4, and models too large for its VRAM fit only an L4 or an A100. An A100 attaches to an A2 machine, where the region has one. A model the compatibility registry knows not to run on the profile asked for is launched on the cheapest one it runs on, and the launch says so (serving_adjusted)."
     },
     "sdk_containers": {
       "purpose": "SDK processes per worker.",
@@ -710,7 +733,7 @@
     }
   },
   "exported_from": {
-    "commit": "9ef9ecf7e78809e3acc63ef2fc383469772d1dfe",
+    "commit": "c316e4a83dc04a2bc609a545a54ebc5e25e63afe",
     "dirty": []
   }
 }

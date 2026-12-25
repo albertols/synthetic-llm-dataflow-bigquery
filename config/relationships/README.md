@@ -1,37 +1,38 @@
 # `config/relationships/` — the relational source of truth
 
-One YAML file per relational model. This folder decides which tables have
-PKs, which reference which, and which of those relationships a run
-actually generates from. Nothing else does: table descriptions in
-BigQuery are **not** read for relational structure (ADR 0032).
+**These YAML files decide which tables have keys, which tables reference which, and which references a launch generates from.** One file holds one model. The launcher never reads table descriptions for this ([ADR 0032](../../docs/adr/0032-relationships-as-config.md)).
 
-```bash
-# it is already the default — this is what a launch does implicitly
---relationships_uri=config/relationships
+| You want to | Read |
+| :-- | :-- |
+| Write a model | [The whole schema](#the-whole-schema) · [Rules](#rules-the-loader-enforces-at-launch) |
+| Leave a table out of a launch | [Three flags](#three-flags-three-different-jobs) |
+| Give a table several parents | [Every edge has a role](#multi-parent-children-every-edge-has-a-role-adr-0037) |
+| Generate each table of a model | [Whole-model launches](#whole-model-launches-tables-all-adr-0045) |
+| Know why a `pk:` was dropped | [The source wins](#but-if-the-source-disagrees-the-source-wins-adr-0038) |
+| Check an edit | [After editing](#after-editing) |
 
-# a GCS FOLDER: every *.yaml / *.yml directly under that prefix
---relationships_uri=gs://my-bucket/relationships
+## Where the launcher reads the models
 
-# or one specific file
---relationships_uri=gs://my-bucket/relationships/my_model.yaml
+| `--relationships_uri` | Loads |
+| :-- | :-- |
+| `config/relationships` (default) | each model in this folder, as packaged in the image |
+| `gs://my-bucket/relationships` | each `*.yaml` and `*.yml` directly in that folder |
+| `gs://my-bucket/relationships/my_model.yaml` | that file |
+| `""` | nothing: each table generates alone |
 
-# relationships off on purpose (every table generates alone)
---relationships_uri=""
-```
+- **One level only.** A file in a subfolder is not found.
+- **The extension matters.** A file without `.yaml` or `.yml` is not found.
+- **A wrong path stops the launch.** A path that you give must exist and hold a model. Only the packaged default may be empty.
+- The service account of the launcher needs `storage.objects.list` and `storage.objects.get` on the bucket.
 
-Three things to know about a `gs://` override:
+**Samples are skipped in a folder scan.** They are `example_*`, `*.example.*` and `*_example.*` files. The log says `relationships_example_skipped`. To load a sample, name its file.
 
-- **One level, no recursion.** The match is `<uri>/*.yaml` and
-  `<uri>/*.yml`; Beam's `*` does not cross `/`, so
-  `gs://bucket/models/legacy/x.yaml` is NOT picked up by
-  `gs://bucket/models`. Trailing slash optional.
-- **The extension matters.** A file without `.yaml`/`.yml` is invisible.
-- **A wrong URI stops the launch.** An unlistable path, or a path you
-  passed explicitly that holds no models, raises — it never degrades into
-  "no relationships declared", which would generate every table alone and
-  still look like a successful run. Only the packaged default may be
-  empty. The launcher's service account needs
-  `storage.objects.list` + `get` on the bucket.
+| Sample | Shows |
+| :-- | :-- |
+| `example_retail.yaml` | a commented model with aliases |
+| `example_star_diamond.yaml` | a child with several parents |
+| `example_isolated_forest.yaml` | tables without relationships, for a whole-model launch |
+| `gcp_public_fk_example.yaml` | real public tables of `bigquery-public-data.thelook_ecommerce`. The Dataflow Solution Guides deployment launches with it. |
 
 ## The whole schema
 
@@ -43,7 +44,7 @@ tables:
   A_TABLE:                    # key = table NAME (no dataset, no project)
     pk:       [COL_A, COL_B]  # composite is fine; [] or omitted = no PK
     identity: [COL_C]         # unique-but-not-key columns
-    enabled:  true            # default true — see "Detaching" below
+    enabled:  true            # default true — see "Three flags"
     note:     order header    # optional, for humans
     source_table: other_ds.A_TABLE_V2  # optional (ADR 0045): read this table's source here
     num_rows: 5000                     # optional: this table's rows (never on a driven child)
@@ -56,260 +57,107 @@ tables:
         note:     optional prose
 ```
 
-`ref` names a table in the same model (bare name) **or** an already-landed
-parent outside it (`dataset.table` — dataset-qualified is what marks it
-external). `ref_cols` need not be the parent's full PK: any projection
-works, because the child draws from `SELECT DISTINCT ref_cols` of the
-parent's landed rows.
-
-## Samples are never loaded from a directory scan
-
-`example_*.yaml`, `*.example.yaml` and `*_example.yaml` are documentation.
-The loader skips them when it scans a directory
-(`relationships_example_skipped` in the launcher log), so a real model that
-reuses a sample's table names never collides with it. To load a sample on
-purpose, point `--relationships_uri` at the file itself.
-
-`gcp_public_fk_example.yaml` is the one sample that describes real, public
-tables: `users`, `orders` and `order_items` from the fictitious
-`bigquery-public-data.thelook_ecommerce` dataset. The Dataflow Solution
-Guides deployment launches with it; its Terraform README shows how those
-tables are snapshotted and landed.
-
-## Toggling tables: what the registry derives for you
-
-`enabled: true/false` is the only edit a launch needs. When a child ends up
-with several enforced edges and none is marked `drives: true`, the registry
-picks the **most-derived parent** — the candidate that itself descends from
-every other candidate over enforced edges (A_TABLE → C_TABLE drives when
-C_TABLE → B_TABLE exists). It then **widens** the driving parent's edge to
-the other parent with the column pairs the child pins by referencing the
-same columns in both (`fk_edge_widened` in the launcher log), so the other
-edge is *implied* and the inherited columns are copied from the
-grandparent. When no parent descends from the others, the
-FIRST DECLARED enforced edge drives and the launcher says so
-(`fk_driving_edge_defaulted`, WARNING) — `drives: true` is how you
-choose a different one. See "Which edge drives" below.
+- `ref` is a table of the same model, by name, or a landed table outside it. A dataset marks the outside table: `dataset.table`.
+- `ref_cols` need not be the parent's primary key (PK). Any of its columns work.
+- A column in `identity:` that also has a `pattern` gets its values from that pattern, not a UUID. The log says `identity_constraint_owned`.
 
 ## Three flags, three different jobs
 
+![enabled vs enforced](../../docs/designs/assets/relationships-flags.png)
+
+*`enabled` belongs to a table, and `enforced` belongs to an edge (`relationships.py::RelationshipRegistry`).*
+
 | Flag | Where | Meaning |
-|---|---|---|
-| `enabled: false` | table | **Detach.** The table leaves the graph; anything that reached the rest of the model only through it detaches with it. It still generates when you target it directly — the flag governs participation, not permission. A child's edge to a disabled parent is not drawn and not counted by preflight P4: that FK member keeps its own route (pattern, typed, categorical). |
-| `enforced: false` | edge | **Document only.** The relationship is real and appears in the card and the diagram, but no keys are drawn from it and `fk.orphan` has nothing to check. For join keys that exist in the business model and not in the DDL. |
-| `drives: true` | edge | **Driving edge.** When a child has multiple enforced in-model parents, mark exactly one edge `drives: true` — the parent whose keys this table is generated from (ADR 0036). Optional: with no marker the registry derives the driving edge (most-derived parent, else first declared). Every other enforced edge takes a role from its overlap with this one — `implied`, `independent` or `conditional` (ADR 0037) — and none of them is a launch stop; two `drives: true` on one table is. |
+| :-- | :-- | :-- |
+| `enabled: false` | table | **Detach.** The table leaves the model, with each table that reached the model only through it. You can still generate it alone. A child's column that references it gets its values like any other column. |
+| `enforced: false` | edge | **Document only.** The card shows the edge, but no keys come from it. Use it for a join key that the schema does not have. |
+| `drives: true` | edge | **Choose the driving parent.** The child follows this parent's keys. It is optional, and only one edge per table can have it. |
 
-Worked example: `A ← B ← C`. Set `enabled: false` on `B` and a launch on
-`A` generates `A` alone — `C` reached `A` only through `B`.
+Example: `A ← B ← C`. With `enabled: false` on `B`, a launch of `A` generates `A` alone.
 
-### Driven fan-out: widened edges and the implied rule (ADR 0036)
+`enabled` is the only edit that most launches need. The registry derives the rest, as the next section shows.
 
-A child whose PK contains its parent's FK (a per-parent key, not a
-table-wide one) is generated FROM its parent's landed keys instead of a
-random draw against a sampled key pool — see ADR 0036 for why a random
-draw collides. That child needs exactly one **driving edge**: the
-parent whose keys it consumes. Everything else follows from `cols` and
-`drives`:
+## Multi-parent children: every edge has a role (ADR 0037)
 
-- **Widen the driving edge to carry inherited columns.** `ref_cols`
-  need not be the parent's PK alone — add every column a grandchild
-  will need FROM this table's own key tuple. `C_TABLE`'s edge to
-  `B_TABLE` widens from `[D_COL_001] → B_TABLE` to `[D_COL_001,
-  D_COL_024, D_COL_025, C_COL_009] → B_TABLE (same cols)`: the tuple
-  already travels jointly, so grouping by the wide tuple equals
-  grouping by the parent key, and `A_TABLE` (driven by `C_TABLE`) copies
-  the extra columns straight from the key instead of sampling them.
-- **One driving edge, the rest implied.** When a child has several
-  enforced in-model edges, mark exactly one `drives: true`. An edge is
-  **implied** — satisfied by construction, no keys drawn from it, no
-  launch stop — when its columns are a subset of the driving edge's
-  columns AND the driving parent carries those columns from that other
-  parent through its own enforced edge, transitively. `A_TABLE`'s edge
-  straight to `B_TABLE` is implied through `C_TABLE`'s widened edge
-  above: `A_TABLE` never draws `B_TABLE` keys itself, but its rows are
-  still valid children of `B_TABLE` because `C_TABLE` already proved
-  it. An edge that is neither driving nor implied is **not** a stop
-  any more: it is `independent` or `conditional` (ADR 0037 — next
-  section).
+You never declare a role. The columns and the graph decide it.
 
-### Multi-parent children: every edge has a role (ADR 0037)
+![Star, diamond and grandparent shapes: one driving edge per child, and an independent, conditional or implied role for each other edge](../../docs/assets/diagrams/relationship-shapes.svg)
 
-A child may reference several parents. The registry gives **every**
-enforced edge one of five roles — you never declare a role, and since
-ADR 0037 no combination of edges is a launch stop except two `drives:
-true` markers on one table.
+*Arrows go from a child to its parent. The letters are the primary key (`relationships.py::RelationshipRegistry.edge_roles`).*
 
-| role | when | DAG path | what a row gets |
-|---|---|---|---|
-| `driving` | the parent whose landed keys this child is generated from (ADR 0036) | the key-batch request stream | the whole driving tuple + inherited columns + PK cells |
-| `implied` | its columns are a subset of the driving edge's AND the driving parent carries them from that parent, transitively | none — nothing to draw | satisfied through the driving edge |
-| `independent` | shares **no** column with the driving edge (a star-schema dimension) | the sampled key pool as a side input (ADR 0030/0031) | a whole parent key tuple, drawn per row |
-| `conditional` | shares **at least one** column with the driving edge (a diamond branch) | a co-partitioned `CoGroupByKey` on the shared columns, before batching | shared columns from the driving key; the rest is a candidate that exists in the parent for that shared value |
-| `external` | the parent is outside the launch (`dataset.table`) | the driver-side key pool | a whole tuple |
+| Role | When | What a row gets | In the Dataflow job graph |
+| :-- | :-- | :-- | :-- |
+| `driving` | the parent that the child follows ([ADR 0036](../../docs/adr/0036-parent-driven-fanout-generation.md)) | the whole parent key, with inherited columns | an arrow from the parent's valid rows, through `FanoutKeys` |
+| `implied` | the driving edge has all its columns, and the driving parent carries them from that same parent | a copy from the driving key | nothing |
+| `independent` | it shares no column with the driving edge | a whole parent key, drawn per row | a side input |
+| `conditional` | it shares a column with the driving edge | the shared value from the driving key, and the other columns from a parent row with that value | an arrow into a join (`CoGroupByKey`) |
+| `external` | the parent is outside the launch | a whole key from the landed table | nothing: the launcher reads the keys |
 
-Overlap is by **child column name**: the child column `T` in `(T,L) ->
-left` and in `(T,R) -> right` is ONE column with ONE value, so it must
-satisfy both parents — that is why an overlapping edge cannot ride a
-side-input pool (the pool would overwrite `T`) and gets the join
-instead. The edge's columns outside the overlap are its `rest`; a
-`rest` that is empty makes the edge a pure **existence filter** (the
-child's key must also exist in that parent).
+- **The job graph shows where data moves.** Its arrows go from parent to child, the opposite of the `fk:` lines. An edge without an arrow is correct when its role is `implied` or `external`.
+- **Prove integrity after the run, not from the graph.** The prompt `/e2e_fk_pk_validator` runs one orphan query per enforced edge and expects 0.
+- A conditional edge can have no other columns. It is then only a filter: the child's key must also exist in that parent.
 
-The card names the role on every edge, so `card.py` is the check:
+### Which edge drives
 
-```text
-        |   +- (B_KEY) --> dim_b (B_KEY)     [enforced, independent]
-        |   +- (T,R) --> right (T,R)         [enforced, conditional on (T)]
-```
+The first rule that matches decides:
 
-#### Which edge drives — the rule, in order
+1. The child has one enforced edge inside the model.
+2. One edge has `drives: true`.
+3. One parent descends from each other candidate parent. There must be two different parents.
+4. No rule matched: the **first declared** edge drives. The launcher logs the WARNING `fk_driving_edge_defaulted`.
 
-1. **One** internal enforced edge → it drives.
-2. Exactly one edge marked `drives: true` → it drives.
-3. No marker, with **at least two DISTINCT candidate parents**: the
-   parent that **descends from every other candidate parent** drives,
-   and its edge to the other parent is widened with the child's pins
-   (`fk_edge_widened`).
-4. No marker, and either no ancestry between the parents **or only ONE
-   distinct candidate parent** (two enforced edges to the SAME parent —
-   final review, ADR 0037: rule 3's ancestry check ran over an empty
-   set of "other" parents and was vacuously true, mislabelling this case
-   `"derived"`) → the **first declared** internal enforced edge drives.
-   The launcher logs `fk_driving_edge_defaulted table= edge= hint='mark
-   drives: true to choose'` at **WARNING** and the card tags it `DRIVES
-   (first declared — mark drives: true to choose)`. Reorder the `fk:`
-   list or add `drives: true` to choose a different one. The edge chosen
-   is the same either way; only the label and the WARNING changed.
-5. More than one `drives: true` on one table → `RelationshipError`.
-6. Two **non-driving, IN-MODEL** edges writing the same child column →
-   `RelationshipError`. See "Two non-driving edges cannot write the same
-   column" below. (An `external` edge is exempt — see that section.)
+To choose another parent, add `drives: true` or change the order of the `fk:` list. Two edges with `drives: true` stop the launch.
 
-`drives: true` is always the override; toggling `enabled` is still
-enough to launch.
+### Widened edges: how a grandchild inherits columns
 
-#### Two non-driving edges cannot write the same column
+A child can copy columns that its parent took from its own parent. The edge between those two must then carry them:
 
-`edge_roles` gives every non-driving edge a role from its overlap with
-the DRIVING edge alone — it never compared two non-driving edges with
-EACH OTHER, so two of them could claim the same child column and the
-last one drawn silently won: two `independent` edges each write a whole
-pool tuple in declaration order, so the second destroys the first's
-columns and nearly every row is diverted as `fk.orphan` — after the GPU
-already generated it; two `conditional` edges whose `rest` overlaps are
-applied in plan order and `conditional` edges are not gated by
-`fk.orphan` at all, so those referentially broken rows LAND uncaught.
-`RelationshipRegistry._check_column_ownership` (final review, ADR 0037)
-now raises on the first such pair:
+| Edge | Columns |
+| :-- | :-- |
+| `C_TABLE` → `B_TABLE`, as declared | `D_COL_001` |
+| The same edge, widened | `D_COL_001`, `D_COL_024`, `D_COL_025`, `C_COL_009` |
+
+`A_TABLE`, driven by `C_TABLE`, now copies the extra columns, so its own edge to `B_TABLE` is `implied`. You can write the wide edge yourself. Otherwise rule 3 widens it and logs `fk_edge_widened`.
+
+### Two edges that do not drive cannot write the same column
+
+The second edge would overwrite the first and leave a key that its parent never held. The launch stops with this message:
 
 ```text
 child: edges (X,Y)->pa [independent] and (X,Z)->pb [independent] both write (X) — one child column cannot be owned by two edges: the second draw overwrites the first, landing a tuple its parent never held. Make one edge's columns a SUBSET of the other's so it is implied, mark the edge this table is generated from `drives: true`, document one edge (`enforced: false`, so no keys are drawn from it), or disable one parent (`enabled: false`).
 ```
 
-Four ways out, matching the message:
+There are four ways out:
 
-1. Make one edge's columns a **subset** of the other's, so the registry
-   resolves it as `implied` instead of a second independent write.
-2. Mark the edge this table is actually generated from `drives: true`.
-3. **Document** one edge (`enforced: false`) — a documented edge is
-   drawn in the card and never draws keys, so it stops competing for the
-   column.
-4. **Disable** one of the two parents (`enabled: false`).
+1. Make the columns of one edge a subset of the other's, so that it becomes `implied`.
+2. Mark the edge that the table follows with `drives: true`.
+3. Document one edge with `enforced: false`.
+4. Disable one of the two parents with `enabled: false`.
 
-The DRIVING edge itself is deliberately outside this check — `implied` /
-`independent` / `conditional` are disjoint from it by construction (the
-role IS the overlap test with the driving edge). **Every `external`
-edge is exempt too** (fix wave F3): none of the four remedies apply to
-one — an external edge never becomes `implied` (its role is assigned
-before any subset analysis), `drives: true` is inert for it, and an
-external parent has no `tables:` entry to disable or document. Stopping
-there refused the classic denormalised child (every parent external, on
-one ancestry line) that the identical shape with in-model parents ships
-today as `implied`. Every pair with an external end — driving∩external,
-external∩external, or external∩any non-driving edge — instead logs one
-`fk_edge_overlap_external table= edge= other= overlap= note=` WARNING
-(`edge=` always the external one): the last edge written keeps the
-shared column, so `other`'s tuple may not exist in its own parent — a
-real risk, unchanged from before ADR 0037, now visible instead of
-silent. Bring the parent inside the launch to resolve it. The report
-reads the MODEL, not the launch's resolved edge roles, so it fires in a
-SINGLE-TABLE launch too (fix wave G3) — the shape where it matters most,
-since a denormalised child's parents are all external and no roles are
-resolved at all.
+**An `external` edge warns instead of stopping.** The log says `fk_edge_overlap_external` and names both edges, also in a launch of one table. The last edge that writes keeps the column, so the other key may not exist in its parent. Bring the parent into the launch to solve it.
 
-**Out of scope for now:** resolving the clash automatically instead of
-stopping the launch, via a candidate/pool-level join on the columns the
-two parents share — that would let both non-driving edges draw jointly
-from the intersection instead of one silently overwriting the other.
-Not implemented; recorded as future work in
-[ADR 0037](../../docs/adr/0037-multi-parent-children.md) Consequences.
+### `--fk_candidate_cap` (default 64)
 
-#### `--fk_candidate_cap` (default 64)
+A conditional edge keeps at most this many parent tuples per shared value.
 
-A conditional edge keeps at most `M = --fk_candidate_cap` candidate
-tuples per shared value (a deterministic hash-ordered sample), so a hot
-shared key never carries an unbounded list into a request. `M` is used
-VERBATIM — the operator's flag, not clamped to anything measured (fix
-wave F1 reverted an attempt to clamp it to the measured max fan-out:
-`M` sizes a SAMPLE shared by every driving key on that join value, not a
-per-key allotment, so clamping it collapsed a 1:1 driving edge's shared
-value to one candidate — a point mass, on the default flag).
+- When the PK has no free member, a parent key cannot have more children than its combinations allow. The rest is not generated, and `fanout_rows_capped` says so.
+- When a member such as a pattern, a number or a date completes the PK, nothing is cut. Candidates then repeat.
+- **A higher cap helps only when the parent has more candidates than the cap.** The [figure in ADR 0037](../../docs/adr/0037-multi-parent-children.md) shows the limit.
 
-A key whose fan-out exceeds the candidates it was handed is CAPPED at
-the joint capacity — the cell count ONLY when the PK's completing
-members are exact, times the actual candidate count (or **1**, a NULL
-fill) of each conditional edge whose `rest` supplies a **PK member** —
-if, and only if, the PK's completing members are exact. An edge whose
-`rest` sits outside the `pk:` distinguishes no child, so it multiplies
-nothing (fix wave G1: counting it emitted rows the PK could not
-represent, which landed or diverted as `pk.duplicate` with no warning);
-preflight P4 always counted only the PK-touching edges, and the engine
-now spells the same rule.
-the shortfall is reported once per worker process **per driven table**
-as `fanout_rows_capped`. An INEXACT PK never caps: its candidate digits
-wrap instead (reusing candidates in a seeded order) while its cells keep
-drawing independently from their measured weights. Raising the cap only
-buys back the capping/wrapping the cap itself caused: a shared value the
-parent simply has too few distinct candidates for is capped or wrapped
-the same way at any cap. See the figure in
-[ADR 0037](../../docs/adr/0037-multi-parent-children.md) (D4).
+### When the parent has no candidate for a key
 
-#### When the parent has no candidate for a key (ruling B)
+| The columns of the edge that are not shared | Result |
+| :-- | :-- |
+| All NULLABLE in the landing and the generation schema, and none in the `pk:` | The row lands with NULL there. The orphan query leaves it out. |
+| Any other case, or no such column | The key is dropped before generation and goes to the DLQ as `fk.unmatched`. |
 
-A driving key whose shared value does not exist in the conditional
-parent at all:
+- When a schema or the `pk:` prevents the NULL, the log says `fk_nullable_schema_mismatch`.
+- `fk.unmatched` is a fact of the source: that branch does not exist there. `fk.orphan` is a defect of the generator.
+- **Neither rule trips the blocker gate today.** Read both counts in `validation_runs.dlq_by_rule`.
 
-- **every `rest` column NULLABLE** in BOTH the landing schema AND the
-  generation schema (fix wave A4 — landing alone let a REQUIRED
-  generation column reject the row silently) **AND absent from the
-  PRIMARY KEY THE RUN ENFORCES** — this file's `pk:`, with the DDL
-  constraint standing in only when the model declares none (fix waves
-  F2 + G2 — the record model rejects a NULL on a declared PK column
-  whatever its mode says, and reading the BQ table constraint alone
-  never fired on the canonical setup, where it is absent;
-  on ADR 0037's own diamond the child PK's last member IS the
-  co-parent's column, so this is the default shape, not a corner) → the
-  engine writes `NULL` there. The row lands, legitimately parentless
-  (the orphan query excludes NULL tuples, as it always has). Either
-  failure is treated as NON-nullable and logged once per edge as
-  `fk_nullable_schema_mismatch … reason= pk=` (WARNING) — `reason=` is
-  `declared_pk`, `schema_mode_mismatch`, or both, and `pk=` names the
-  offending `rest` columns.
-- **otherwise** → the key is dropped **before** generation (no GPU spend
-  on a row that cannot be valid), counted as `fanout/keys_unmatched`,
-  and reported as one DLQ envelope per key, `rule_id="fk.unmatched"`,
-  weighted by that key's expected rows so the BLOCKER gate sees the
-  rows that were lost. An empty `rest` (existence filter) is never
-  nullable, so its unmatched keys are always dropped.
+### Example: a star
 
-`fk.unmatched` is NOT `fk.orphan`: an orphan is a generator regression
-and never expected, while an unmatched key means the SOURCE lacks that
-branch.
-
-#### Worked example — a star fact
-
-Two dimensions with no ancestry between them
-(`config/relationships/example_star_diamond.yaml`):
+Both examples are in `example_star_diamond.yaml`.
 
 ```yaml
   dim_a:
@@ -333,13 +181,11 @@ Two dimensions with no ancestry between them
         |   +- (B_KEY) --> dim_b (B_KEY)   [enforced, independent]
 ```
 
-Add `drives: true` to the `dim_b` edge and the WARNING goes away with
-the roles swapped.
+With `drives: true` on the `dim_b` edge, the WARNING disappears and the roles change places.
 
-#### Worked example — a true diamond
+### Example: a diamond
 
-`bottom` reaches `top` through both `left` and `right`, so `T` must be
-one value satisfying both:
+`bottom` reaches `top` through `left` and through `right`, so `T` must be one value that fits both.
 
 ```yaml
   top:
@@ -363,86 +209,38 @@ one value satisfying both:
 ```
 
 ```text
- wave 3 | bottom                   pk(T,L,R)
+   --   | bottom                   pk(T,L,R)
         |   +- (T,L) --> left (T,L)   [enforced, DRIVES]
         |   +- (T,R) --> right (T,R)   [enforced, conditional on (T)]
 ```
 
-`T` and `L` are inherited from the driving key; `R` is drawn from the
-`right` rows that actually carry that `T`. The two branches are drawn
-independently given `T` — the source's joint `(L, R)` distribution is
-not reproduced (ADR 0037, Consequences).
-
-Render either shape without launching:
-
-```bash
-uv run --no-sync python3 scripts/relationships/card.py \
-  --relationships-uri config/relationships/example_star_diamond.yaml --all
-```
-
-## What the Dataflow job graph draws
-
-The role table above is also the map of what the job graph shows — and of
-what it deliberately does not. The graph draws **data dependencies**, so
-its arrows point the OPPOSITE way to this file's `fk:` arrows: out of a
-parent's landed rows, into the child that consumes them.
-
-| role | in the Dataflow job graph |
-|---|---|
-| `driving` | a real edge — the parent's `valid` rows → `FanoutKeys` (project the tuple, drop NULLs, `FanoutDistinct` unless the projection already holds the parent's PK) → `Reshuffle` → the child's key batches |
-| `conditional` | a real edge — the parent's rows → Top-M per shared value → `CoGroupByKey` with the driving keys |
-| `independent` | a **side input** into the child's generate step (the ADR 0030/0031 sampled key pool) |
-| `implied` | **nothing at all** — not even a parent lookup |
-| `external` | nothing — the parent is outside the launch and its key pool is built driver-side |
-
-So a child that declares several foreign keys often has **one** arrow
-into it, not one per key. That is correct, not a missing edge. Take the
-grandparent shape (`c` with edges to `p` and to `gp`): the `(G)->gp`
-edge resolves `implied`, because its columns are a subset of the driving
-edge's AND `p` itself carries `G` from `gp` — either through its own
-declared edge, or after the launcher **widens** that edge with the
-columns `c` pins (`fk_edge_widened`, ADR 0036 rev 2). So `c` copies `G`
-straight out of the driving key tuple it already received from `p`, and
-that value exists in `gp` because `p`'s own edge is what put it there.
-No data has to travel from `gp` to `c`, so no edge is drawn. **The graph
-shows where data moves; a key that needs no data of its own needs no
-arrow.**
-
-**Do not read integrity off the graph — prove it after the run.** The
-`/e2e_fk_pk_validator` prompt
-(`.github/prompts/e2e_fk_pk_validator.prompt.md`) reads the contract
-through this registry, so implied and widened edges arrive exactly as the
-launch resolved them, and runs one **whole-tuple orphan query per
-enforced edge** — the child's `cols` LEFT JOINed against
-`SELECT DISTINCT ref_cols` of the parent, NULL tuples excluded, expecting
-`orphans = 0` — then cross-checks every count against
-`validation_runs.dlq_by_rule`. An implied edge that drew no arrow is
-proven there like every other edge; an `external` one is checked against
-its own FQN when that table is readable.
+`T` and `L` come from the driving key, and `R` from a `right` row with the same `T`. The two branches are independent for each `T`, so the joint shares of `L` and `R` are not copied.
 
 ## What a launch does with it
 
-| Target(s) | `--generate_fk_relationships` | Result |
-|---|---|---|
-| one table | `false` | that table only; any enforced edge is loudly ignored |
-| one table | `true` (default) | the table's whole **enabled** component, parents first, in ONE Dataflow job (ADR 0030) |
-| many tables | `false` | each independently — concurrent isolated generation |
-| many tables | `true` | the union of their components. Rare and expensive; the launcher says so |
+![What each scenario generates](../../docs/designs/assets/relationships-scenarios.png)
 
-A table that appears in no model file generates alone, with `--pk_cols` /
-`--identity_cols` for its keys — zero config for one-off tables. A table
-that IS in a model takes its keys from the model, and a conflicting
-`--pk_cols` is ignored with a WARNING.
+*One model, four launches (`run_pipeline.py::plan_launch`).*
+
+| Targets | `--generate_fk_relationships` | Result |
+| :-- | :-- | :-- |
+| one table | `false` | That table only. A WARNING names the enforced edges that it ignores. |
+| one table | `true` (default) | Its whole enabled component, parents first, in one Dataflow job. |
+| several tables | `false` | Each table on its own. |
+| several tables | `true` | The union of their components. It is rare and expensive, and the launcher says so. |
+
+- **A table in no model** generates alone. Its keys come from `--pk_cols` and `--identity_cols`.
+- **A table in a model** takes its keys from the model. The launcher ignores a different `--pk_cols` and logs a WARNING.
 
 ## Whole-model launches (`tables: all`, ADR 0045)
 
-`--tables=all` (config: `launch.tables: all`) generates every
-`enabled: true` table of ONE model file — `--relationships_uri` must name the
-file, not a folder — reading each source from `--source_dataset` under the
-table's name and landing it in `--landing_dataset`. `enabled: false` tables
-are skipped. Connected components stay together: the launch is split into
-batch jobs of at most `launch.max_tables_per_job` tables (default 10), and a
-component larger than that runs whole, as its own job.
+`--tables=all` (config: `launch.tables: all`) generates each table with `enabled: true` of one model file.
+
+- `--relationships_uri` must name the file, not a folder.
+- Each source is the table with the same name in `--source_dataset`. It lands in `--landing_dataset`.
+- The launch runs batch jobs of at most `launch.max_tables_per_job` tables (default 10). A component is never split, so a larger one runs whole in its own job.
+- **A global `--pk_cols` or `--identity_cols` is refused.** Declare keys per table.
+- `--reference_table`, `--landing_table` and `--ddl_uri` are not read. Each one that you give logs `launch_option_unused`.
 
 ```yaml
 model: isolated_forest_example
@@ -454,53 +252,35 @@ tables:
   T_LEGACY: {enabled: false}                                # skipped by `tables: all`
 ```
 
-(`config/relationships/example_isolated_forest.yaml`; a directory scan skips
-it, so name the file.)
+Two keys change one table. Explicit launches read them too.
 
-| Key | Means | Rules |
-|---|---|---|
-| `source_table` | where the table's source is read | `[project.]dataset.table`; a two-part name takes the source dataset's project (`--source_dataset`, or the reference table's dataset in an explicit launch); applies to explicit launches too |
-| `num_rows` | the table's own rows | an integer ≥ 1 (`5000`, never `"5000"` or `true`); a table a parent drives (ADR 0036) may not set it — the load refuses the model; applies to explicit launches too |
+| Key | Meaning | Rules |
+| :-- | :-- | :-- |
+| `source_table` | where the source of the table is | `[project.]dataset.table`. Without a project, it takes the one of `--source_dataset`, or of the reference table in an explicit launch. |
+| `num_rows` | the rows of this table | A whole number from 1: `5000`, never `"5000"` or `true`. A table that a parent drives cannot set it: the load stops. |
 
-Each table the model overrides is announced once, by the job that generates
-it, before any table of that job is read (a CLI run of several batches
-announces each batch's overrides when that batch starts):
+The log announces each such table once, before its job reads a table:
 `SDFB_MILESTONE name=table_override num_rows=5000 source_table=<project>.other_ds.RATES_V2 table=T_RATES`.
-A model without the two keys keeps its sha12, so its caches and every
-launch of it are unchanged.
+A model without these keys keeps its digest, and so its caches.
 
-A global `--pk_cols` / `--identity_cols` is refused with `--tables=all`:
-declare `pk:` / `identity:` per table. `--reference_table`,
-`--landing_table` and `--ddl_uri` are not read (one `launch_option_unused`
-WARNING each when given).
+### Launch it
 
-**In the source repository (golden source)**, see the plan without
-launching, then launch it with the Composer generation DAG
-(`composer/synthetic_beam_bigquery.py`, trigger `tables` = `all`; an empty
-`source_dataset` or `landing_dataset` takes the `project.dataset` of the
-deployment's default source or landing table) or `run_model.py`
-(RUN_PLAYBOOK §9d). Both, and this dry run, exist only there:
-`scripts/launch/run_model.py` and `composer/` are not shipped in the
-Dataflow Solution Guides copy. A `config_uri` file's `launch.tables` decides
-the DAG's branch: a file that says `all` runs the batches whatever the
-trigger says.
+**In the source repository**, look at the plan first. This command launches nothing:
 
 ```bash
-# golden source only
+# source repository only
 uv run --no-sync python3 scripts/launch/run_model.py --dry_run \
   --relationships_uri=<the model file> --source_dataset=<P>.<SRC> \
   --landing_dataset=<P>.<LAND> --dlq_table=<P>.synthetic_data_quality.dlq \
   --num_rows=1000 --run_id=plan --model_uri=gs://<B>/synthetic/models/<f>/<m>/<v>/
 ```
 
-**In the Dataflow Solution Guides copy**, run the launcher itself from a
-checkout with `--tables=all` and the same options, plus a run id of its own
-and Beam's: it logs the same plan (`model_launch_plan`, the `MODEL LAUNCH`
-block) before it reads any table, then runs the batches one after another,
-in sequence, and a failed batch does not stop the next. A table that fails
-preflight is skipped with its component and the rest of its batch runs
-(below); the launch then exits 1 naming every skipped table. There is no
-dry run: this launches.
+Then launch with `run_model.py`, or with the Composer DAG and `tables` = `all`.
+
+- In the DAG, an empty `source_dataset` or `landing_dataset` takes the dataset of the deployment's default table.
+- A `launch.tables` value in a `config_uri` file wins over the trigger.
+
+**In the Dataflow Solution Guides copy**, `run_model.py` and the DAG do not exist. Run the launcher from a checkout. **It has no dry run: this command launches.**
 
 ```bash
 uv run --no-sync python3 -m sdfb_beam.cli.run_pipeline --tables=all \
@@ -511,181 +291,92 @@ uv run --no-sync python3 -m sdfb_beam.cli.run_pipeline --tables=all \
   --sdk_container_image=<the GPU image> <Beam's other options>
 ```
 
-A Flex Template launch runs one Dataflow job, so it takes a plan of one
-batch, or one `batch_index` with its `batch_count`, and refuses more.
+It logs the plan (`model_launch_plan`) and runs the batches one after another. A failed batch does not stop the next one. At the end, it exits 1 and names each skipped table.
+
+A Flex Template runs one job. It takes a plan of one batch, or one `batch_index` with its `batch_count`.
 
 ### When a table fails
 
-Under `tables: all` the table is the unit of failure, not the batch job
-(ADR 0045 D6, revised 2026-10-31): a table that fails preflight is skipped
-with the other tables of its connected component inside the batch, a table
-whose gate trips fails alone, and the job ends DONE. Every table's verdict
-is its `validation_runs` row:
+With `tables: all`, a failed table does not fail its batch job. Its row in `validation_runs` holds the verdict, and `status_reason` holds the cause.
 
 | The row | What happened | The batch job |
-|---|---|---|
-| `FAILED_PREFLIGHT` | skipped before generation: its preflight stopped it (or a read failed, or another table of its component did); `valid_count` 0, the reason in `status_reason` | runs on: the batch's other tables land |
-| `FAILED_BLOCKER` | generated and landed, then the BLOCKER gate tripped; the gate's sentence in `status_reason` | ends DONE: the verdict is recorded, not raised |
-| no row | nothing recorded for the table: its batch job failed (every table of the batch skipped, a one-table batch whose table stopped at preflight, or an infrastructure failure), or no `validation_runs_table` was named | failed, or the record is off |
+| :-- | :-- | :-- |
+| `FAILED_PREFLIGHT` | Skipped before generation. The table, or another table of its component, failed a check or a read. | continues with the other tables |
+| `FAILED_BLOCKER` | Generated and landed, then the blocker gate tripped. | ends `DONE` |
+| `FAILED_NO_ROWS` | None of the planned rows is valid. `no_rows:` means that the engine made none. `parent_empty:` means that the driving parent landed none. A landing table in `overwrite` mode is emptied. | ends `DONE` |
+| no row | The job failed, or no `validation_runs_table` was given. The job also fails when each table of the batch is skipped, or when the only table of a batch stops at preflight. | failed, or the record is off |
 
-In the source repository the Composer generation DAG fails a `tables=all`
-run from those rows (`fail_if_a_table_failed`, naming each table, its status
-and its reason) while it evaluates every batch that reached DONE. Explicit
-launches keep today's behaviour: one table's preflight stop stops the
-launch, and a tripped gate fails its Dataflow job.
+In the source repository, the DAG task `fail_if_a_table_failed` then fails the run and names each table. Each batch that reached `DONE` is still evaluated.
+
+**An explicit launch is different.** One preflight stop stops the launch, and a tripped gate fails the job.
 
 ## `pk:` must actually BE a key
 
-Preflight measures the declared PK against the reference sample and
-**stops the launch** when it repeats on more than half the rows: the run
-would land about as many rows as the tuple has distinct values and divert
-the rest as `pk.duplicate` (2026-08-25: 99.4% duplicates in the sample →
-74 rows landed of 1,000,000, BLOCKER gate tripped 11 minutes and one GPU
-later). Fix the `pk:` (usually a missing discriminating column), lower
-`--num_rows`, or move the column to `identity:` if it was never a key.
-One exception, and it is the common relational one: a driven child whose
-FULL source was measured no longer stops here — the measurement decides
-instead (next section).
+Preflight checks the declared PK in the reference sample. **It stops the launch when half of the rows or more repeat a key** and the launch asks for more rows than there are keys. Most rows would go to the DLQ. In one run, 99.4% of the sample repeated, and 74 of 1,000,000 rows landed.
 
-A column listed under `identity:` that ALSO carries a `pattern` (or any
-clause the router can sample) is generated from that clause — unique per
-run, never a source value — instead of a UUID. The launcher logs
-`identity_constraint_owned` when that happens.
+To solve it, do one of these:
+
+- Add the missing column to `pk:`. This is the usual cause.
+- Ask for fewer rows.
+- Move the column to `identity:` if it was never a key.
 
 ### …but if the SOURCE disagrees, the source wins (ADR 0038)
 
-The stop above reads the 10,000-row reference **sample**. A driven child
-(one generated from its parent's landed keys, ADR 0036) gets something
-much stronger: the **declared `pk:` itself, measured over the full
-source child** — distinct key tuples over rows, a composite key counted
-as a tuple — beside the fan-out measurement of its driving edge.
+For a child that follows its parent, the launch measures the declared `pk:` on the **full source**. That measurement decides, and the sample does not.
 
-That measured repeat share is compared with **this run's BLOCKER gate**
-(`blocker_failure_ratio`, `config/thresholds.yml`), and that comparison
-is the whole decision:
+| The source's share of repeated keys | What the launch does |
+| :-- | :-- |
+| would pass the blocker gate | It keeps the key. The few repeats count as `pk.duplicate`, and `preflight_pk_source_repeats` gives the share. |
+| would fail the blocker gate | It drops the key for this run and continues. |
 
-| measured source repeat share | what the launch does |
-|---|---|
-| **above** the gate | the key cannot survive generation — generation reproduces the source, so the share would land as `pk.duplicate` and fail the run. The `pk:` is DROPPED (below) |
-| **at or below** the gate | the key is KEPT. `preflight_pk_source_repeats` reports the share, and the few repeats divert as `pk.duplicate` like any other table's — a source that is 0.4% dirty does not lose its key |
+A share `s` in the source becomes `s / (1 + s)` at the gate. A gate of 0.2 therefore refuses a source above 0.25.
 
-The share is converted to what the gate will actually compute — a source that repeats `s` of its rows lands `s / (1 + s)`, because the gate counts generated plus diverted rows — so a 0.2 gate really refuses a source above 0.25.
+When the launch drops a key:
 
-When that figure is above the gate, the launch no longer stops. It:
+1. The table still follows its parent, so it repeats keys like the source.
+2. The log shows a `MODEL ADJUSTED` banner and one `model_adjusted` WARNING per change.
+3. **The log holds the corrected YAML** (`model_adjustment_model`), and a copy is next to the staged files of the job. Paste it here to make the change permanent.
+4. The run still counts `pk.duplicate` on that table, but the gate leaves it out. `validation_runs.excluded_blocker_rules` names the rule. Each other rule still blocks.
+5. `validation_runs` compares `source_repeat_share` with `landing_repeat_share`. The tolerance is ±0.05. A run without a measured share writes no verdict.
+6. The children of that table are sized from its distinct keys, not its rows (`model_adjustment_descendant_rows`).
 
-1. **drops** that `pk:` from the EFFECTIVE model for this run — nothing
-   else changes, so the table still generates from its driving edge with
-   the measured fan-out untouched and reproduces the source's key-repeat
-   distribution;
-2. prints a multi-line `MODEL ADJUSTED` banner and one
-   `model_adjusted table= change= declared= measured= consequence=`
-   WARNING milestone per adjustment;
-3. emits the **effective model** as YAML — your file with those tables'
-   `pk:` removed and a comment naming the measurement — beside the job's
-   staged artifacts and verbatim in the log
-   (`model_adjustment_model`). Paste it back here to make it permanent;
-4. keeps MEASURING `pk.duplicate` on that table (it is forced to
-   `uniqueness_mode=streaming`, so nothing is removed) but stops
-   COUNTING it toward the BLOCKER gate, naming the exclusion in
-   `validation_runs.excluded_blocker_rules`. The exclusion leaves BOTH
-   sides of the gate's ratio — the denominator is the rows the run
-   generated, not those plus the expected duplicates — so every OTHER
-   blocker rule on that table still fails at the configured threshold.
-   Every other table's `pk.duplicate` still blocks;
-5. writes the proof: `validation_runs.source_repeat_share` vs
-   `landing_repeat_share`, their delta, and whether it is within ±0.05.
-   Both describe the DECLARED PK — the source share is measured over
-   exactly the columns `pk.duplicate` is counted over — so the verdict
-   is like-for-like whatever the shape of the key. (A conflict proven by
-   the cell-capacity ladder rather than by a measurement of the key
-   itself carries no share, and no verdict is written for it.);
-6. sizes any table driven BY the adjusted one off its DISTINCT landed
-   keys, not its rows — an adjusted parent lands repeated keys, so
-   `rows × (1 - source_repeat_share)` of them are distinct, and that is
-   what a child fans out over (`model_adjustment_descendant_rows`).
-
-This is the 2026-09-12 `E_TABLE` case: its `pk:` was a single column
-that is also its driving FK edge, and the source carries a median of two
-rows per key value (50.25% of its rows repeat a key). The sample saw 40
-duplicates in 10,000 rows and could not tell.
-
-It is also the 2026-09-13 `F_TABLE` case, which is why the measurement
-is of the KEY and not of the edge: `pk: [D_COL_001, CONTINUOUS_NR]`
-driven by `(D_COL_001)`. The driving edge repeats 61.75% of that
-source's rows; the declared key repeats 29.08% of them. Reading the edge
-says nothing about the key — that launch generated the table and then
-failed the BLOCKER gate at 0.2908 against 0.2. A declared `pk:` whose
-members are all inside the driving edge costs no extra scan (the fan-out
-already measured that tuple); one with a member outside it costs one
-GROUP BY, cached with the fan-out.
-
-Two things this does NOT do:
-
-- **the sample never adjusts anything.** 0.4% duplicates in a 10k sample
-  is far too weak to drop a declared key on; it stays the warning it
-  always was. Its >50% STOP also steps aside for a table whose full
-  source was measured (`preflight_pk_sample_stop_deferred`) — a signal
-  too weak to drop a key is too weak to veto one — and still stops every
-  table that has no measurement.
-- **it never edits this file.** The adjustment is per-launch and
-  re-derived from the measurement every launch. Making it permanent is
-  your deliberate paste.
-
-Pass `--on_model_conflict=stop` to refuse the launch instead, exactly as
-before ADR 0038. Model SELF-contradictions — an unknown column, two
-edges both `drives: true`, two edges writing one child column, an
-ambiguous role — stop under BOTH settings, because no measurement can
-resolve a model that contradicts itself.
+- **The launch never edits this file.** Each launch measures again, or reads the cache.
+- The measurement costs one query when the `pk:` is not the driving edge, and none when it is.
+- A sample never drops a key. It is too small: one table had 40 duplicates in 10,000 sample rows, and 50.25% in its source.
+- `--on_model_conflict=stop` stops the launch instead of dropping the key.
+- **A model that contradicts itself always stops.** Examples are an unknown column, two edges with `drives: true` and two edges that write one column.
 
 ## A tuple that drives a grandchild is a key of its owner (ADR 0046)
 
-There is no `unique:` key, and you do not need one. When a driving edge's
-`ref_cols` are NOT the parent's PK — `D` driven by `B` on
-`(COL_P, COL_Q, COL_R)`, which `B` inherits from `A` on a widened edge — the
-grandchild fans out over the DISTINCT tuples `B` offers. The registry traces
-that tuple to the table that generates it (`A`) and treats it as an implied
-**candidate key** of `A`'s `pk:`. The launch then measures it on `A`'s
-source, in one scan:
+There is no `unique:` key, and you do not need one. Take `D`, driven by `B` on columns that `B` copied from `A`. `D` can use only the distinct tuples that `B` offers. The launch therefore treats the tuple as a possible key of `A` and measures it on the source of `A`:
 
-| the source says | the launch does | log line |
-|---|---|---|
-| distinct tuples = distinct PK values = distinct (PK, tuple) pairs, within 0.1 % | both engines generate the tuple 1:1 with `A`'s rows: one column of it (the widest integral one) is derived from the row's position, inside its observed support and never a source value | `candidate_key_adopted owner= cols= pk= … discriminator= widened=` |
-| anything else (keys share a tuple, or one key has several) | nothing changes: the tuple's columns are drawn one by one, as before | `candidate_key_rejected reason=not_one_to_one …` |
-| 1:1, but the column cannot hold the rows even widened to its digit count | as above, per column | `candidate_key_rejected reason=capacity needed= available=` |
+| The source says | The launch does | Log line |
+| :-- | :-- | :-- |
+| one tuple per PK value, within 0.1% | each row of `A` gets its own tuple, and no source value is copied | `candidate_key_adopted` |
+| keys share a tuple, or one key has several | the columns are drawn one by one | `candidate_key_rejected reason=not_one_to_one` |
+| one tuple per key, but too few free values | the same | `candidate_key_rejected reason=capacity` |
+| one tuple per key, but no whole-number column without NULL | the same | `candidate_key_rejected reason=no_integral_discriminator` |
+| not measured: `A` has a parent that drives it | the same | `candidate_key_rejected reason=owner_is_driven` |
 
-Either way the job reports what the grandchild got, for every driving edge:
-`fk_parent_key_collapse table=B cols=COL_P,COL_Q,COL_R child=D expected=
-landed= share=` — `landed` is the distinct tuples `B` offered, `expected`
-the distinct `A` keys behind them. A share well below 1 is a WARNING. A
-tuple owned by a table that is itself driven is reported
-`reason=owner_is_driven` and stays per column.
+`fk_parent_key_collapse` then compares the parent keys expected and offered, for each driving edge. It is a WARNING below 0.99.
 
 ## Rules the loader enforces at launch
 
-- every `fk.ref` names a table in the model, or is `dataset.table`
-- `cols` and `ref_cols` have the same arity, and neither is empty
-- a table belongs to exactly ONE model file
-- one `fk:` entry per `(cols, ref, ref_cols)` on a table — a duplicate
-  entry is a parse error (`declared twice`), because "the first declared
-  edge drives" must not depend on which copy you meant
-- enforced edges form a DAG (no cycles)
-- `source_table` is `[project.]dataset.table`; `num_rows` is an integer ≥ 1
-  and is not set on a table a parent drives (ADR 0045)
-- every column named by `pk` / `identity` / an enforced `fk.cols` exists in
-  the real table (preflight P2 — this is where a YAML typo stops the run,
-  before any GPU spend)
+A file that does not parse stops the launch. So does each broken rule:
 
-A file that exists but does not parse **stops the launch**. An empty or
-missing folder is fine: it means "no relationships declared anywhere".
+- An unknown key is an error.
+- Each `ref` is a table of the model, or `dataset.table`.
+- `cols` and `ref_cols` have the same number of columns, and at least one.
+- A table does not reference itself.
+- A table belongs to one model file only.
+- One table does not declare the same edge twice.
+- The enforced edges have no cycle.
+- `source_table` and `num_rows` follow the [rules above](#whole-model-launches-tables-all-adr-0045).
+- Each column in `pk`, `identity` and an enforced `cols` exists in the real table. Preflight P2 checks this before any GPU starts.
 
 ## Real names stay out of git
 
-Everything here is committed, so everything here uses aliases
-(`X_TABLE` / `COL_XXX`), apart from the public `thelook_ecommerce` example.
-The folder is gitignored apart from the samples and this README, so a real
-model file dropped next to
-them ships in your image build and can never be committed by accident.
-The `gs://` override keeps real names off the filesystem entirely.
+**Use aliases such as `X_TABLE` and `COL_XXX` in each file that you commit.** Only the public `thelook_ecommerce` example has real names. Git ignores this folder except the samples and this README. An ignored model still ships in an image that you build from your clone. A `gs://` path keeps real names off the disk.
 
 ## After editing
 
@@ -700,3 +391,5 @@ uv run --no-sync python3 scripts/relationships/card.py \
 # check every table the models reference actually exists
 uv run --no-sync python3 scripts/deployment_prerequisites.py --project <p>
 ```
+
+`card.py --mermaid` also prints the diagram source.

@@ -2,24 +2,16 @@
 mode: agent
 description: >
   Assess ONE evaluation or a fleet of them (a time span, an engine, a
-  relationship model) of the statistical evaluator packages/sdfb-evaluation,
-  as an LLM judge that never does the arithmetic. A deterministic digest
-  (scripts/e2e/evaluation_digest.py) counts the evaluation_* rows at field,
-  column, pair, row, table and relationship level and by family (fidelity,
-  privacy, integrity, diversity); this prompt reads it against a fixed rubric
-  and writes three things: the status of each engine (b1_rag, b2_library and
-  its backend, any later engine), the configuration-level quick wins
-  (llm_prompt_constraint, config/generator.yaml knobs, relationship model,
-  evaluation setup) and the code-level candidates, each finding with its
-  evidence, its hypothesis, what would falsify it and the metric that would
-  accept the fix. Optional, DEV only: aggregate SQL probes for what no
-  catalogue metric measures (timestamp order in a row and across a foreign
-  key, invented category combinations) and a rubric review of a few landed
-  synthetic rows. Complements end_to_end_validation_report_generation: same
-  table and column aliases, joined by generation job id. Output:
-  runs/evaluation_reports/<REPORT_ID>/{real,oss}/ (report, findings.json,
-  handoff.md, digest), the oss/ side aliased for every table and ready for
-  the OSS-side evaluation-interpreter agent, plus
+  relationship model) of the statistical evaluator packages/sdfb-evaluation, as
+  an LLM judge that never does the arithmetic. A deterministic digest
+  (scripts/e2e/evaluation_digest.py) counts the evaluation_* rows; this prompt
+  reads it against a fixed rubric and writes the status of each engine, the
+  configuration-level quick wins and the code-level candidates, each finding
+  with its evidence, hypothesis, falsifier and acceptance metric. Optional, DEV
+  only: aggregate SQL probes and a review of a few landed synthetic rows.
+  Complements end_to_end_validation_report_generation (same aliases, joined by
+  generation job id). Output: runs/evaluation_reports/<REPORT_ID>/{real,oss}/,
+  the oss/ side ready for the evaluation-interpreter agent, plus
   output/end_to_end_evaluation_report_YYYY_MM_DD_HH_MM.md.
 ---
 
@@ -39,23 +31,15 @@ an assessment a person can act on and another agent can continue from:
 3. **Code-level candidates** — what no configuration can move, with the
    evidence that says so.
 
-*Claim: each stage does one thing, and only the last two judge.*
+Each stage does one thing, and only the last two judge:
 
-```mermaid
-flowchart LR
-  classDef beam  fill:#eb6834,color:#fff,stroke:#b44f26
-  classDef cpu   fill:#1baf7a,color:#fff,stroke:#127a55
-  classDef store fill:#2a78d6,color:#fff,stroke:#1d5599
-  classDef data  fill:#6b7280,color:#fff,stroke:#4b5563
-
-  E["🔀 sdfb-evaluation<br/>measures"]:::beam --> T[("🗄️ evaluation_*<br/>tables")]:::store
-  T --> D["⚙️ evaluation_digest.py<br/>counts, aliases"]:::cpu
-  V[("🗄️ validation_runs<br/>runs/JOB_ID bundles")]:::store --> J
-  D --> J["🧑‍⚖️ this prompt<br/>judges on a rubric"]:::data
-  P["⚙️ evaluation_probes.py<br/>opt-in, DEV"]:::cpu -.-> J
-  J --> O[("📄 oss/ report<br/>findings.json, handoff")]:::store
-  O --> I["🧑‍⚖️ evaluation-interpreter<br/>verifies against code"]:::data
-```
+| Stage | Reads | Does |
+| :-- | :-- | :-- |
+| `sdfb-evaluation` (Beam) | source and landing tables | measures, writes `evaluation_*` |
+| `evaluation_digest.py` | `evaluation_*` | counts, aliases |
+| `evaluation_probes.py` (opt-in, DEV) | source and landing tables | measures what no metric covers |
+| this prompt | the digest, the probes, `validation_runs`, `runs/<JOB_ID>` bundles | judges on a rubric, writes the `oss/` report, `findings.json` and the hand-off |
+| the `evaluation-interpreter` agent | the `oss/` side | verifies against the code |
 
 The judge is developer tooling. It is not part of the generation pipeline
 and proposes nothing that `CLAUDE.md` rules out (no managed service, no
@@ -146,9 +130,14 @@ What a local run cannot say, to be written in the report and not left out:
   need no LLM call (`llm_route_unused`). A finding about free-text quality
   needs a run with `-- --freetext_expansion=off` and the real client.
 
-The local sources are public (`thelook_ecommerce`, NYC taxi trips), so their
-real names are not sensitive. The `oss/` side is aliased all the same, and a
-report that sets a local run beside a deployment's stays in alias space.
+The local sources are public (`thelook_ecommerce`, NYC taxi trips and the five
+open datasets of `scripts/local/open_data.py`), so their table and column names
+are not sensitive. Two of the open datasets hold real records, though:
+`housing_es` (buildings, with their addresses) and `mortgages` (applicants,
+with their demographics). Their rows stay in `data/` and the emulator: a row
+review of them writes counts and verdicts, never a value, and no row of theirs
+goes into either side of the bundle. The `oss/` side is aliased all the same,
+and a report that sets a local run beside a deployment's stays in alias space.
 
 ---
 
@@ -261,7 +250,9 @@ python scripts/e2e/evaluation_digest.py show --digest $D --section offenders.pai
 
 ## Step 2 — Check the lever map's premises against this checkout
 
-The lever map rests on ten facts about the engines. Do not re-derive them
+The lever map rests on ten facts about `b1_rag` and `b2_library`. None of them
+describes `b5_nemo_safe_synthesizer`, whose rows a fine-tuned model writes (ADR
+0054): grade its cells, and write its causes as open questions. Do not re-derive them
 and do not trust this file's memory of them: confirm each with one `grep -c`
 (expected at least 1). A premise whose anchor is gone is **unverified in this
 checkout**: any finding that leans on it is written as a hypothesis for the
@@ -271,16 +262,15 @@ OSS side to settle, and the report lists the premise as stale.
 
 | # | Premise | Anchor (`grep -c -- '<text>' <file>`) |
 | :-- | :-- | :-- |
-| P1 | By default both engines draw every non-key column from its own marginal. Only foreign-key tuples, fan-out cells and inherited columns are joint (P10 is the exception, when a run turned it on) | `each column is sampled from its own marginal` in `$C/engines/b1_rag/engine.py`; `a key, a cell or an inherited column` in `$C/engines/fanout.py` |
-| P2 | `b1_rag` temporal draws blend an observed instant with a uniform one inside a floored range; they do not follow the source distribution | `distribution-following yet` in `$C/engines/b1_rag/_fidelity.py`; `temporal_max_age_years_b1` in `config/generator.yaml` |
+| P1 | `b2_library`, and `b1_rag` with `generation.row_structure: independent`, draw every non-key column from its own marginal. Only foreign-key tuples, fan-out cells and inherited columns are joint. `b1_rag`'s default since 2026-12-04 is `coupled` (P10) | `each column is sampled from its own marginal` in `$C/engines/b1_rag/engine.py`; `a key, a cell or an inherited column` in `$C/engines/fanout.py` |
+| P2 | With `row_structure: independent`, `b1_rag` temporal draws blend an observed instant with a uniform one inside a floored range; they do not follow the source distribution | `distribution-following yet` in `$C/engines/b1_rag/_fidelity.py`; `temporal_max_age_years_b1` in `config/generator.yaml` |
 | P3 | The source statistics (calendar mixes, NULL patterns, deciles) are measured for people; the engines profile on their own and read none of them except the exact distinct count that sizes a pool | `Engines do NOT read these` in `$C/stats/source_stats.py`; `weekday/hour-preserving temporal bucket` in `docs/adr/0022-stats-driven-generation.md` |
 | P4 | An LLM free-text pool holds at most `free_text.free_text_pool_max` values (512), sampled with replacement; `b2_library`'s pool size is a constant | `def _pool_target` in `$C/engines/b1_rag/engine.py`; `_DEFAULT_POOL_SIZE =` in `$C/engines/b2_library/freetext.py` |
 | P5 | A prompt constraint acts only on a column that takes a free-text route; `route: "llm"` forces that route for STRING-like types only. It cannot change a numeric, temporal or categorical distribution, a NULL rate, or anything across columns | `def parse_prompt_constraint` in `$C/contracts/prompt_constraint.py`; `route` in `$C/engines/b1_rag/profile.py` |
-| P6 | NULLs are drawn per column, independently | `def _apply_nulls_numpy` in `$C/engines/b1_rag/_fidelity.py` |
+| P6 | NULLs are drawn per column, independently, except the NULL groups of `coupled` (P10) | `def _apply_nulls_numpy` in `$C/engines/b1_rag/_fidelity.py` |
 | P7 | A categorical column replays the reference sample's values at their sample frequencies, rare values included, unless the run set `generation.min_value_count` (P10); the other k-anonymity floors are constants, not knobs | `_NUMERIC_KANON_MIN_COUNT =` in `$C/engines/b1_rag/engine.py`; `_FREE_TEXT_HEAD_MIN_SHARE =` in `$C/engines/b1_rag/profile.py` |
 | P8 | `b2_library`'s empirical backend interpolates numerics through 11 deciles and, for small pools, blends verbatim reference values at the `similarity` share | `def _decile_points` in `$C/engines/b2_library/fidelity.py`; `_REFERENCE_BLEND_MAX_DISTINCT =` in `$C/engines/b2_library/freetext.py` |
 | P9 | The sdgx backend has not generated; a run labelled `b2_library` ran the empirical backend, and only the worker log says so (`generation_plan … backend=sdgx_fallback_empirical`, `b2_backend_fallback`) — BigQuery records the engine, not the backend | `has never generated in production` in `$C/engines/b2_library/backends.py`; `sdgx_fallback_empirical` in `$C/engines/b2_library/engine.py` |
-
 | P10 | `b1_rag` has four file keys (ADR 0048). Three are on by default since 2026-12-04 and were off in every release before (`row_structure: coupled`, `min_value_count: 10`, `closed_vocabulary_unseen_mass: 0.01`); `row_structure_llm` is off. `generation.row_structure: coupled` draws the columns of a row through one Gaussian copula, computes the columns that are a function of others, decides together the NULLs of columns NULL on the same rows, and draws temporals by inverse transform; `generation.row_structure_llm` adds model-proposed relations, verified on the sample; `free_text.closed_vocabulary_unseen_mass` keeps a saturated code list categorical; `generation.min_value_count` floors what is emitted exactly. `b2_library` has none of them | `def _fit_row_plan` in `$C/engines/b1_rag/engine.py`; `row_structure: coupled` in `config/generator.yaml` |
 
 **P10 and the run's own values.** Whether a run used any of the four keys is
@@ -657,11 +647,10 @@ cp $R/real/report.md output/end_to_end_evaluation_report_$(date +%Y_%m_%d_%H_%M)
 
 ## Consistency rules (always enforce)
 
-- **The digest counts; the judge reads.** No number without a JSON behind it.
+The judge's rules bind every step. In addition:
+
 - **Never "b2_library" without its backend.**
-- **Not evaluated is not a pass.** Unproven cells lead the verdict.
-- **Compare within a comparability group**, and latest per table unless the
-  question is history.
+- **Unproven cells lead the verdict.**
 - **Every finding:** observation, inference, hypothesis, falsifier, lever,
   acceptance metric, severity, confidence. One missing and it is an open
   question.

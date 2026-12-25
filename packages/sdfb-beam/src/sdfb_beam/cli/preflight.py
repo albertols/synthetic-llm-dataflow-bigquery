@@ -17,7 +17,7 @@ The checks are metadata-only (milliseconds, zero DAG cost) and fail with
 the exact fix, following the pool-table precedent in ``run_pipeline.py``
 (the 2026-07-25 TEST_1 lesson: a cryptic driver NotFound costs a run).
 
-Check ladder (2026-08-05 spec, WS-A A3; relational input per ADR 0032):
+Check ladder (ADR 0028; relational input per ADR 0032):
   P2  model columns exist in the schema    → SystemExit naming them
   P3  FK parents resolved (when a resolver is provided) → SystemExit
   P4  the PK's generator can cover num_rows → SystemExit (ADR 0028)
@@ -682,7 +682,7 @@ def edge_supplied_members(
     conditional_rest: Mapping[str, tuple[str, ...]] | None,
 ) -> EdgeSupply:
   """The ONE rule for what a non-driving edge supplies and when it
-    counts (ADR 0037 §6; ruling 12 of the 2026-09-11 review). Both
+    counts (ADR 0037 §6; ruling 12). Both
     readers call THIS — `resolve_fanout` at measure time and
     `_check_driven_pk` at check time — because two spellings of the rule
     disagree on some model and the disagreement lands as a launch stop.

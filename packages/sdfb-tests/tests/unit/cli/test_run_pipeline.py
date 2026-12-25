@@ -13,8 +13,8 @@
 #  limitations under the License.
 """Unit tests for `sdfb_beam.cli.run_pipeline` — arg parsing and factory.
 
-Design: docs/DESIGN.md §5 Fidelity; §6 Throughput
-(ADR 0027, 0034).
+Design: docs/DESIGN.md §3 Serving; §5 Fidelity; §6 Throughput
+(ADR 0027, 0034, 0055).
 """
 
 # Test module: pytest fixtures and white-box access are intentional.
@@ -277,7 +277,10 @@ def test_parse_args_vllm_dtype_derives_from_the_default_gpu():
 
 
 def test_parse_args_vllm_dtype_accepts_float16():
-  args, beam_argv = parse_args([*_common_args(), "--vllm_dtype", "float16"])
+  # A model float16 is safe for: for Gemma it is not, and the launch runs
+  # in bfloat16 (ADR 0055, test_serving_compatibility.py).
+  argv = [*_common_args()[:-1], "gs://bucket/models/qwen3/4b-instruct-2507/v1/"]
+  args, beam_argv = parse_args([*argv, "--vllm_dtype", "float16"])
   assert args.vllm_dtype == "float16"
   assert beam_argv == []
 

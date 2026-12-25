@@ -1,0 +1,36 @@
+# Claim: Terraform copies what the job reads and creates empty tables for what
+# it writes; three tables are generated and products is only copied.
+# Code: dsg/terraform/bigquery.tf; config/relationships/gcp_public_fk_example.yaml
+...@_style
+direction: down
+
+public: "bigquery-public-data.thelook_ecommerce\nusers, orders, order_items, products" {
+  class: [gcp; with-icon]
+  width: 420
+  icon: ../icons/BigQuery-512-color.svg
+}
+source: "synthetic_source\nusers, orders, order_items" {
+  class: [gcp; with-icon]
+  width: 320
+  icon: ../icons/BigQuery-512-color.svg
+}
+products: "synthetic_data.products\ncopied, never generated" {
+  class: [gcp; with-icon]
+  width: 320
+  icon: ../icons/BigQuery-512-color.svg
+}
+job: "Generation job, one launch\nusers, then orders, then order_items" {
+  class: [beam; with-icon]
+  width: 390
+  icon: ../icons/beam-firefly-mascot.png
+}
+landing: "synthetic_data\nusers, orders, order_items" {
+  class: [gcp; with-icon]
+  width: 320
+  icon: ../icons/BigQuery-512-color.svg
+}
+public -> source: "Terraform copies rows" {class: flow}
+public -> products: "Terraform copies all" {class: flow}
+source -> job: "bounded sample" {class: flow}
+products -> job: "product_id" {class: flow}
+job -> landing: "generated rows" {class: flow}

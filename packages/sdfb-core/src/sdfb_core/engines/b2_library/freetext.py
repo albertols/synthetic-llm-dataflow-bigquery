@@ -260,7 +260,7 @@ class FreeTextHook:
         per-position template.
         """
     # One uniform draw decides null → empty → value, so the two sparsity
-    # modes never double-count (2026-08-05 spec C1; mirrors B.1).
+    # modes never double-count (mirrors B.1).
     null_frac = profile.null_fraction if profile.nullable else 0.0
     empty_frac = profile.empty_fraction
     u = rng.random(n)

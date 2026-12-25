@@ -19,17 +19,10 @@ This skill adds judgment. NEVER edit the generated numbers or charts.
 3. Where ADC exists locally, optionally enrich with live Dataflow/BQ detail
    (`scripts/e2e/e2e_gcp_probe.py`) — never required.
 
-Scope note: this skill owns the *measured* half only. The narrative half —
-what was added / changed / removed — is `CHANGELOG.md`'s `[Unreleased]`
-block, which the same Action promotes and publishes as the tag's GitHub
-Release via `scripts/release/make_release_notes.py`. Fill that block in as
-work lands, not at release time.
 4. Redaction rules are identical to the generator's: no FQNs, column names,
    or data values — `table_1`/`col_1` tokens only. `scripts/e2e/redaction.py`
-   has no CLI of its own — after editing the `## Insights` section, re-run
-   the leak scan by sibling-importing it (same idiom
-   `e2e_bundle_export.py`/`make_release_report.py` use) and scanning the
-   version dir you just edited:
+   has no CLI. After you edit the `## Insights` section, import it and scan the
+   version directory:
 
    ```bash
    uv run --no-sync python3 - <<'PY'
@@ -76,9 +69,14 @@ work lands, not at release time.
    Run from the repo root (matches every other `scripts/e2e/` invocation).
    A nonzero exit means a real identifier/column survived into
    `docs/releases/<version>/` — fix the `## Insights` prose before committing.
-5. Commit as `docs(releases): <version> insights [release-report]` — the
+5. Commit as `docs(releases): <version> insights [release-report]`. **The
    `[release-report]` marker is the ONLY self-trigger guard in
-   `release_tag_report.yaml` (`if: !contains(head_commit.message, '[release-report]')`);
-   without it the push to master tags a spurious next version (v0.1.0's
-   insights would have minted v0.1.1). Push to master directly (the report
-   commit itself is pushed by the Action the same way).
+   `release_tag_report.yaml`** (`if: !contains(head_commit.message, '[release-report]')`).
+   Without it, the push to master tags a spurious next version. Push to master
+   directly, as the Action does for the report commit.
+
+## Scope
+
+This skill owns the *measured* half only. The narrative half (added, changed, removed) is `CHANGELOG.md`'s `[Unreleased]`
+block. The same Action promotes it and publishes it as the tag's GitHub Release (`scripts/release/make_release_notes.py`).
+Fill that block in as work lands, not at release time.

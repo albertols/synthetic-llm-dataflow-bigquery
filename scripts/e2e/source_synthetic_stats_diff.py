@@ -72,8 +72,8 @@ _UNSUPPORTED_BQ_TYPES = frozenset({"RECORD", "STRUCT"})
 # "fail" at double. `decile_ks` is already non-negative; `entropy_gap` uses
 # its raw (signed) value -- only synthetic collapsing *below* source entropy
 # is a defect, a more-diverse synthetic column is not. "parity" bundles
-# null_delta/empty_delta (the empty-parity seam, ADR 0022 / 2026-08-05
-# fidelity design) via its max absolute magnitude.
+# null_delta/empty_delta (the empty-parity seam, ADR 0022)
+# via its max absolute magnitude.
 _WARN_ENTROPY_GAP = 0.3
 # Mirrors the `numeric.decile_ks` post-run rule in config/thresholds.yml
 # (warn 0.2 / fail 0.4) — promoted to the catalog after the 2026-08-11 R1

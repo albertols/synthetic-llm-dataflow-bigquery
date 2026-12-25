@@ -27,8 +27,9 @@ Dataflow worker asks its vLLM server.
 One run per candidate, never two servers at once: both would hold the same
 weights in unified memory. Raw results go to `runs/local_bakeoff/<label>.json`
 (gitignored evidence) with the server's log beside them; the write-up
-`docs/LOCAL_LLM_SERVER_BAKEOFF.md` and its figures are generated from the
-numbers copied into `scripts/doc/make_local_server_bakeoff_figures.py`.
+`docs/designs/2026-12-01-local-llm-server-bakeoff.md` takes its tables and
+figures from the numbers copied into
+`scripts/doc/make_local_server_bakeoff_figures.py`.
 
 Gates (a candidate that fails one cannot stand in for production):
 

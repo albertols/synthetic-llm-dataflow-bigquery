@@ -74,6 +74,8 @@ export const listSearchSchema = searchParams({
   page: integer({ min: 0, max: 10_000 }),
   /** Evaluation ids ticked for compare. */
   pick: stringList(),
+  /** Seed sweeps ticked for compare (two at most: their ids from `/api/sweeps`). */
+  psweep: list(text({ max: 64 }), 2),
 });
 export type EvaluationListSearch = SearchOf<typeof listSearchSchema>;
 
@@ -89,6 +91,10 @@ export const compareSearchSchema = extend(listSearchSchema, {
   /** Diff rows: every metric or only the ones that changed beyond noise. */
   rows: oneOf(["changed", "all", "not_comparable"]),
   family: oneOf(["overall", "fidelity", "privacy", "integrity", "diversity"]),
+  /** Two seed sweeps (A, B) compared reading by reading against their seed-to-seed spread. */
+  sweeps: list(text({ max: 64 }), 2),
+  /** Engines side by side: the latest evaluation (or sweep) per engine of one tables and row count. */
+  engines: flag(),
 });
 export type EvaluationCompareSearch = SearchOf<typeof compareSearchSchema>;
 

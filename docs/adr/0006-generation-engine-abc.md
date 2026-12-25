@@ -1,31 +1,34 @@
 # ADR 0006 — `GenerationEngine` ABC + `ModelClient` Protocol shape
 
-- **Status**: accepted (2026-05-18)
+**Status:** ACCEPTED (2026-05-18).
 
 ## Context
 
-Two distinct synthesis strategies coexist in M1: B.1 (RAG-driven prompting) and B.2 (tabular library fit, e.g. CTGAN / TVAE, with LLM augmentation on free-text columns). Multiple engines could share a single Beam DoFn without sharing implementation if the seam is right; the wrong seam forces the DoFn to know about every engine internally.
+M1 has two different strategies: `b1_rag` prompts with retrieved examples, and `b2_library` fits a tabular model and uses the LLM for free text only. Both must run in one Beam DAG and share one DoFn. With the wrong seam, the DoFn would have to know the internals of each engine.
 
-Additionally, the LLM call needs to be *swappable*: real vLLM on Dataflow GPU workers; deterministic fake on the laptop DirectRunner. The DoFn shouldn't care which is in use.
+The LLM must also be replaceable: vLLM on Dataflow, a deterministic fake on a laptop. The DoFn must not know which engine or which client it uses.
 
 ## Decision
 
-Two seams:
+Two seams in `sdfb_core/engines/base.py`:
 
-1. **`GenerationEngine` ABC** in `sdfb_core.engines.base` — `setup(model_client, ctx)`, `generate_batch(n, cfg) → Iterator[GeneratedRecord]`, `teardown()`. Engines auto-register their string name in `ENGINE_REGISTRY` at import time; the Beam DoFn carries the name (string) and looks up the class via `get_engine(name)`.
-2. **`ModelClient` Protocol** — single method `generate_json(prompt, json_schema, *, max_tokens, temperature, n, seed) → list[dict]`. Real impl: `VLLMModelClient`. Test impl: `FakeModelClient` (canned-cycle or echo-from-pool modes).
+1. **`GenerationEngine` (ABC)**: `setup(model_client, ctx)`, `generate_batch(n, cfg)` and `teardown()`. An engine registers its name in `ENGINE_REGISTRY` at import. The DoFn carries the name and calls `get_engine(name)`.
+2. **`ModelClient` (Protocol)**: one method, `generate_json(prompt, json_schema, *, max_tokens, temperature, n, seed, top_p, top_k)`, which returns `list[dict]`. `VLLMModelClient` is the real client and `FakeModelClient` is the test client.
 
-Engines never `import vllm` directly. The DoFn never directly references engine classes.
+Engines never import vLLM. The DoFn never names an engine class.
+
+![The engines behind one interface](../assets/diagrams/engines-overview.svg)
 
 ## Consequences
 
-- **Enables**: parallel B.1 / B.2 work in separate worktrees behind one contract. The same Beam DAG runs both engines without changes. Laptop tests of every engine using `FakeModelClient` (no GPU). Future engines (e.g. diffusion-based tabular for B.3) slot in by registering their name.
-- **Costs**: extra indirection. The contract's surface (3 methods + 1 Protocol) must be honored even by experimental engines — see the five contract tests in `packages/sdfb-tests/tests/unit/engines/test_abc_contract.py`.
-- **Forbids**: engine implementations that bypass the Protocol (direct vLLM import) or construct heavy state inside `generate_batch` (anti-pattern: must be in `setup()`).
+- One DAG runs every engine, and every engine is testable without a GPU. `b1_rag` and `b2_library` could be built in parallel behind the contract.
+- A new engine registers a name. `b5_nemo_safe_synthesizer` did so ([ADR 0054](0054-b5-nemo-safe-synthesizer.md)).
+- The cost is one more level of indirection. Experimental engines must honour the whole contract too.
+- No engine may go around the protocol with a direct vLLM import.
+- Heavy state belongs in `setup()`, never in `generate_batch()`.
+- Later ADRs added optional methods with a default, such as `plan_columns` and `generate_for_keys`. `b5` also uses a second protocol, `TextCompletionClient`.
 
 ## Related
 
-- ABC: `packages/sdfb-core/src/sdfb_core/engines/base.py`.
-- Registry: `ENGINE_REGISTRY` in `packages/sdfb-core/src/sdfb_core/engines/__init__.py`.
-- Tests: `packages/sdfb-tests/tests/unit/engines/test_abc_contract.py`.
-- Skill: `.claude/skills/engine-contract.md`.
+- Contract tests: `packages/sdfb-tests/tests/unit/engines/test_abc_contract.py`.
+- Recipe: `.claude/skills/engine-contract.md`.

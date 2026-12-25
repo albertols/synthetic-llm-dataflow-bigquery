@@ -58,6 +58,7 @@ _SECTION_TITLES = {
     "free_text": "FREE TEXT — pools, routing and expansion",
     "rag": "RAG — the embedder, the chunk store and the exemplar pick",
     "great": "GREAT — b4_great, a language model that writes rows (local)",
+    "nemo": "NEMO — b5_nemo_safe_synthesizer, a fine-tuned model writes rows",
     "guardrails": "GUARDRAILS — the gate and the landing write mode",
     "relational": "RELATIONAL — keys, edges and FK key samples",
     "serving": "SERVING — the model, vLLM and the worker fleet",
