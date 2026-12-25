@@ -18,14 +18,22 @@ Measured numbers behind these releases live in [`docs/releases/`](docs/releases/
 - **A `great` section in the generator config**, with eight keys that only `b4_great` reads: `base_model_uri`, `fit_steps`, `fit_seconds_max`, `fit_batch_size`, `learning_rate`, `temperature`, `max_columns` and `sample_batch`. None shapes a persisted cache.
 - **`scripts/local/bootstrap_macos.sh --great_weights`** fetches the base model once into `models/distilgpt2/v1`, at one revision and checked against its sha256. It also installs the `embedding` extra. `config/generator.local.great.example.yaml` is the config that uses it.
 - **An opt-in `torch` test marker** (`uv run pytest -m torch -q`), for tests that fine-tune and sample. They use a small random model, read no weights and download nothing.
-- **The DSG sync refuses a page whose figure does not ship** ([ADR 0040](docs/adr/0040-dsg-donation-golden-source-sync.md)). Before, it turned the figure into a link to a web page, and the shipped document showed nothing.
 
 ### 🔧 Changed
 
 ### ⚡ Performance
 
 ### 🐛 Fixed
-- **Two tests no longer assume that the checkout is this repository.** `test_ci_gates.py` skips its two checks of the CI workflow when `.github/workflows/ci.yml` is absent. The local stack's store check compares only the tables of its own datasets in `config/bq_schema/`. A synced copy with its own CI or landing schemas stays green.
+
+### 🗑️ Removed
+
+### 📗 Docs
+- **`b4_great` has two figures:** how the engine works, and the Dataflow path that is not built. The overview of the engines shows it too.
+
+## [v0.14.1] — 2026-12-25
+
+### 🚀 Added
+- **The DSG sync refuses a page whose figure does not ship** ([ADR 0040](docs/adr/0040-dsg-donation-golden-source-sync.md)). Before, it turned the figure into a link to a web page, and the shipped document showed nothing.
 
 ### 🗑️ Removed
 - **Superseded documents are deleted:** 14 designs from July to September and `docs/M4_SETUP.md`. ADRs and the kept designs hold what is still true, and the files stay readable at [tag `v0.14.0`](https://github.com/albertols/synthetic-llm-dataflow-bigquery/tree/v0.14.0/docs/designs). Code comments that cited them name the ADR.
@@ -39,7 +47,6 @@ Measured numbers behind these releases live in [`docs/releases/`](docs/releases/
 - The playbook no longer teaches keys in table descriptions, which nothing reads since ADR 0032, and `DEPLOYMENT_PREREQUISITES.md` lists the two worker roles it left out (`dataflow.worker`, `artifactregistry.reader`).
 - Statements that the code contradicts are corrected. The generation job has no gate for copied source rows: post-run probes and the evaluation measure them. `fk.orphan` rows go to the DLQ, but the blocker gate does not count them. `b1_rag` samples numbers through the whole sorted sample, and only `b2_library` through 11 deciles.
 - The [`visual-first-documentation`](.claude/skills/visual-first-documentation/SKILL.md) skill now covers draw.io, D2, icons, word limits and how to shorten a document.
-- **`b4_great` has two figures:** how the engine works, and the Dataflow path that is not built. The overview of the engines shows it too.
 - **Every ADR, the local-stack, GUI, evaluator, NeMo and DSG pages, the skills and the agents follow the same rules.** No decision changes. An ADR keeps what was explored in compact form, and links its full text at tag `v0.14.0`. The articles stay as they were.
 - **`freetext_expansion=all` is described as it works.** On prose it repeats source texts, because a shape seen once is the text itself. The help texts said that it changes digits in pool draws. Use it for codes only. The default, `identifiers`, is not affected.
 - The GUI and the `validation-mode-a` skill no longer describe a reject output of the BigQuery load: the pipeline has none.
