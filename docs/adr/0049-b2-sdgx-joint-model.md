@@ -1,203 +1,211 @@
-# ADR 0049 — `b2_library` fits an `sdgx` model for how the columns of a row go together; the column profiles keep the values
+# ADR 0049 — `b2_library` ties the columns of a row together with its own copula; the profiles keep the values
 
-**Status:** ACCEPTED on the local stack (Apple M6 / 32 GB, 2026-12-03) — both models fit and sample on Python 3.14 beside numpy 2 and pandas 3, and the local loop scores them on four skew scenarios and one relational model. **Not run on Dataflow**: the image has not been built with `sdgx` 0.2.4, and the fit has not been timed on a worker or on a wide table. The default (`empirical`) is unchanged for that reason.
-**Revised 2026-12-06** ([below](#revision-2026-12-06-b2s-own-copula-its-rules-finer-marginals-and-the-default)): the copula is this repository's own and the default, the rules of a row are computed under it, and every b2 marginal is the whole sorted sample. Not run on Dataflow either.
-**Evidence:** [`docs/designs/2026-12-03-b2-sdgx-backend.md`](../designs/2026-12-03-b2-sdgx-backend.md) (the loop's readings per backend, named runs under `runs/local_loop/`).
-**Amends:** [ADR 0013](0013-distribution-estimator-spine.md) — its B.2 fit can now run; what the fitted model is used for is narrower than ADR 0013 assumed (D2).
-**Follows:** [the B.2 backend assessment](../designs/2026-11-16-b2-library-backend-assessment.md) — this is its option C, with each of the five defects it listed designed out rather than patched.
-**Keeps:** [ADR 0001](0001-no-managed-gcp-services.md) and hard constraint 4 (`sdgx`'s `SingleTableGPT` calls a hosted API and is never constructed) · [ADR 0022](0022-stats-driven-generation.md) (marginals by inverse CDF over the profile's quantiles) · [ADR 0031](0031-joint-fk-key-draws.md), [ADR 0036](0036-parent-driven-fanout-generation.md), [ADR 0046](0046-driving-key-candidate-keys.md) (key columns are overwritten after sampling and never enter the model) · [ADR 0043](0043-generator-config.md) (one `_const` key, default = every earlier release).
+**Status:** Accepted on the local stack (2026-12-03). [Revised on 2026-12-06](#revision-2026-12-06-the-copula-is-our-own-and-the-default): the copula is this repository's own, and it is the default. Not run on Dataflow.
+**Evidence:** [the readings of the `sdgx` models](../designs/2026-12-03-b2-sdgx-backend.md), and the tables below. **Full text:** [this record before it was shortened](https://github.com/albertols/synthetic-llm-dataflow-bigquery/blob/e136210138927a47bbc912933ac8be9edec90c04/docs/adr/0049-b2-sdgx-joint-model.md).
+**Amends:** [ADR 0013](0013-distribution-estimator-spine.md). Its `b2_library` fit can now run, and the fitted model does less than that record assumed (D2).
+**Follows:** [the backend assessment](../designs/2026-11-16-b2-library-backend-assessment.md). This is its option C, and since the revision also its option B.
+**Keeps:** no hosted API ([ADR 0001](0001-no-managed-gcp-services.md)). `sdgx`'s `SingleTableGPT` calls one, and is never built. Marginals by inverse CDF ([ADR 0022](0022-stats-driven-generation.md)). Key columns stay out of the model ([ADR 0031](0031-joint-fk-key-draws.md), [ADR 0036](0036-parent-driven-fanout-generation.md), [ADR 0046](0046-driving-key-candidate-keys.md)).
 
 ## Context
 
-`b2_library` was selected to wrap the open-source [`sdgx`](https://github.com/hitsz-ids/synthetic-data-generator) ([ADR 0013](0013-distribution-estimator-spine.md)), and it never did: the locked 0.2.0 has no in-memory connector, and the releases that have it declare `numpy<2`. Every b2 table has been sampled by the NumPy empirical backend, one column at a time. The local loop's baseline shows what that costs ([baseline](../designs/2026-12-03-local-inner-loop-baseline.md)): every pair of columns that depends on each other in the source is independent in what lands, and columns that are NULL on the same rows are NULL at chance.
+`b2_library` was chosen to wrap the open-source [`sdgx`](https://github.com/hitsz-ids/synthetic-data-generator), and it never did. The locked 0.2.0 has no in-memory connector, and the releases that have one declare `numpy<2`. So the NumPy backend drew every table one column at a time. [The local baseline](../designs/2026-12-03-local-inner-loop-baseline.md) shows the cost. Columns that depend on each other in the source are independent in what lands, and columns NULL on the same rows are NULL at chance.
 
-The assessment of 2026-11-16 found that making the fit run was the smaller part. Behind it sat five defects in the wrapper: NULL rates lost, CTGAN training on the GPU the vLLM server holds, one unseeded model per process, `similarity` and the temporal quantiles ignored, and reference rows cached on the worker's disk.
+To make the fit run was the smaller part. The assessment found five defects behind it:
 
-Three things were probed on this machine before deciding (throwaway environments, `sdgx` 0.2.4 with the workspace's numpy, pandas, scipy, scikit-learn and torch):
+- NULL rates were lost.
+- CTGAN trained on the GPU that the vLLM server holds.
+- Each process fitted its own model, without a seed.
+- `similarity` and the temporal quantiles were ignored.
+- Reference rows were cached on the worker's disk.
+
+Three probes came before the decision (`sdgx` 0.2.4 with this workspace's numpy, pandas, scipy, scikit-learn and torch):
 
 | Probe | Result |
 |---|---|
-| `sdgx`'s models with its `numpy<2` pin replaced | both fit and sample on Python 3.14 / numpy 2.3.5 / pandas 3.0.3 |
-| The same through `sdgx`'s `Synthesizer`, as the old wrapper called it | CTGAN fails on pandas 3's string dtype unless `future.infer_string` is turned off for the process; rows are cached under `./.sdgx_cache` and `./.ndarry_cache` |
-| The models fitted directly on a frame connector with `cacher="NoCache"` | no pandas option needed, no file written |
+| The models of `sdgx`, with its `numpy<2` pin replaced | both fit and sample on Python 3.14, numpy 2.3.5 and pandas 3.0.3 |
+| The same through `sdgx`'s `Synthesizer`, as the old wrapper did | CTGAN fails on pandas 3's string type unless `future.infer_string` is off for the whole process. Rows are cached under `./.sdgx_cache` and `./.ndarry_cache` |
+| The models fitted directly, with `cacher="NoCache"` | no pandas option, no file written |
 
 ## Decision
 
-```mermaid
-flowchart LR
-  classDef cpu   fill:#1baf7a,color:#fff,stroke:#127a55
-  classDef data  fill:#6b7280,color:#fff,stroke:#4b5563
-  R["⚪ reference rows"]:::data
-  P["⚙️ column profiles<br/>as before"]:::cpu
-  J["⚙️ joint frame<br/>scores, tokens,<br/>NULL pattern"]:::cpu
-  M["⚙️ sdgx model<br/>fitted once, CPU"]:::cpu
-  S["🎲 model sample<br/>per batch"]:::cpu
-  U["⚙️ rank in the model's<br/>own marginal"]:::cpu
-  V["⚙️ profile inverse CDF"]:::cpu
-  O["⚪ rows"]:::data
-  R --> P --> V
-  R --> J --> M --> S --> U --> V --> O
-```
+![Under each value of b2_backend, a source of ranks feeds the column profiles, which give the values; only the copula also computes columns](../assets/diagrams/b2-backends.svg)
 
-### D1 — one key, three values, default unchanged
+*The backend decides where in its distribution each value of a row falls. The profile decides the value.*
 
-`generation.b2_backend`: `empirical` (default), `sdgx_copula`, `sdgx_ctgan`. With `empirical` the rows are the ones every release has produced, bit for bit, and the `generation_plan` line now says `backend=empirical` instead of `sdgx_fallback_empirical`. The engine's constructor flag `use_sdgx` is gone; `B2LibraryEngine(backend=…)` overrides the configuration for a test.
+### D1 — One key chooses the backend
 
-### D2 — the model decides the pairing, the profiles decide the values
+`generation.b2_backend` had three values: `empirical` (default), `sdgx_copula` and `sdgx_ctgan`. The revision changed the values and the default. The constructor flag `use_sdgx` is gone; a test passes `B2LibraryEngine(backend=…)`.
 
-The fitted model's rows are never emitted. Each cell of its sample is replaced by its position in the model's own distribution of that column — the probability integral transform, randomised inside a run of equal values — which is a uniform in (0, 1). `EmpiricalBackend.sample_column` maps that uniform through the column's profile, exactly as it maps the generator's own uniform under `empirical`.
+### D2 — The model decides the pairing, the profiles decide the values
 
-That one choice removes four of the assessment's five defects, and a sixth it did not list:
+A row of the fitted model never lands. Each cell of its sample becomes its position in the model's own distribution of that column. Inside a run of equal values the position is random, so the result is uniform in (0, 1). `EmpiricalBackend.sample_column` then maps it through the column's profile, exactly as it maps the generator's own uniform under `empirical`. That one choice removes the defects:
 
 | Defect behind the old fit | Why it cannot occur |
 |---|---|
-| NULL rates lost (`sdgx` writes 0 and `'NAN_VALUE'`) | the frame holds no NULL; one column of it names each row's NULL pattern, and a pattern is drawn at the reference rows' own shares |
-| `similarity` ignored | the categorical inverse CDF is the temperature-reweighted one, read at the model's uniform |
-| temporal columns lose their shape | an instant enters the frame as a number and leaves through `sample_temporal`'s quantile vector |
-| a model's own marginal is wrong (a parametric fit of a skewed amount; a category over-drawn) | only the order of the model's draws is used; its marginal cancels against itself |
-| ranges, rounding, decimal scale | the profile's, as under `empirical` |
+| NULL rates lost (`sdgx` writes 0 and `'NAN_VALUE'`) | the frame holds no NULL. One column names each row's NULL pattern, and patterns are drawn at the reference rows' own shares |
+| `similarity` ignored | the uniform goes through the category table that `similarity` has already re-weighted |
+| temporal columns lose their shape | an instant enters the frame as a number and leaves through the profile |
+| the model's own marginal is wrong | only the order of its draws is used, so its marginal cancels out |
+| ranges, rounding and decimal scale | they are the profile's, as under `empirical` |
 
-A consequence to state plainly: **no marginal moves with the backend.** What b2's 11-decile interpolation loses inside a decile, it loses under every backend.
+As a result, **no marginal, NULL rate or range moves with the backend.**
 
-### D3 — the frame the model is fitted on
+### D3 — What the model is fitted on
 
-A number or an instant enters as the normal score of its mid-rank (any increasing function of a column gives the same uniforms afterwards, and this is the one both models fit best); a category as a token for its position in the profile; and one more column that names each row's NULL pattern (which of its columns are NULL), so columns NULL together, and NULLs that are nested, stay so exactly. A missing value is filled with the value of a row that resembles it (the nearest row in the complete column it follows most closely), so the model sees no marker that is not data and a column that is mostly NULL still shows what it follows. Left out and drawn on their own: constants, free-text columns, a category list wider than 512 values, and every column the engine overwrites after sampling (parent keys, a driven child's cells, adopted candidate keys).
+| A column that is | enters the frame as |
+|---|---|
+| a number or an instant | the normal score of its mid-rank |
+| a category | a token for its position in the profile |
+| NULL on some rows | nothing of its own: one more column names each row's NULL pattern, so nested NULLs stay nested |
+| a missing value | the value of the most similar row, so the model sees no marker that is not data |
+| a constant, free text, a list of more than 512 categories, or a key that the engine overwrites | nothing: it is drawn on its own |
 
-### D4 — the fit is direct, in memory, on the CPU, seeded
+### D4 — The fit is direct, in memory, on the CPU and seeded
 
-The backend fits `GaussianCopulaSynthesizerModel` or `CTGANSynthesizerModel` itself, over a `DataFrameConnector` with `cacher="NoCache"`, instead of going through `sdgx`'s `Synthesizer`. That drops the processors D2 makes redundant, the pandas option, and both on-disk caches. CTGAN is constructed with `device="cpu"`. `sdgx` draws from numpy's and torch's process-wide generators, so every call into it runs inside a lock that seeds both and restores them; the fit's seed is derived from the reference digest, so every worker starts from the same one. `sdgx`'s INFO logging (several lines per sample call) is disabled. The engine the pool branch builds never samples a row, so it fits no model and leaves the `generation_plan` line to the engine that does.
+The backend fits `sdgx`'s model classes itself, not through `Synthesizer`. That drops the pandas option and both caches on disk. CTGAN gets `device="cpu"`. `sdgx` draws from the process-wide generators of numpy and torch, so a lock seeds and restores them around each call. The seed comes from the reference digest, so every worker starts from the same one. The pool branch samples no row, so it fits no model.
 
-### D5 — the dependency is pinned and held by one override
+### D5 — One override holds the dependency
 
-`sdgx==0.2.4` in `sdfb-beam`'s `library` extra, and `override-dependencies = ["numpy>=2.3.3,<2.5.0"]` at the workspace root: the range pandas 3 and Apache Beam 2.76 already agree on, in place of `sdgx`'s `numpy<2`. The lock moves `sdgx` and nothing else's version.
+`sdgx==0.2.4` is in the `library` extra of `sdfb-beam`. `override-dependencies = ["numpy>=2.3.3,<2.5.0"]` at the workspace root replaces its `numpy<2`. That is the range on which pandas 3 and Beam 2.76 already agree. No other locked version moves.
 
-### D6 — a fit that does not happen is said, never assumed
+### D6 — A fit that does not happen is said
 
-`b2_backend_fitted` (backend, columns, NULL patterns, seconds) when it ran; `b2_backend_fallback` with `reason=` `sdgx_not_installed` / `sdgx_incompatible` (once per process), `sdgx_fit_failed` or `nothing_to_couple` (per table) when it did not, and the table is generated by the empirical draws. `generation_plan backend=` is one of `empirical`, `sdgx_copula`, `sdgx_ctgan`, `sdgx_fallback_empirical`.
+`b2_backend_fitted` reports the backend, columns, NULL patterns and seconds. `b2_backend_fallback` gives a `reason=`, and the empirical draws then generate the table:
+
+| Reason | Said |
+|---|---|
+| `sdgx_not_installed`, `sdgx_incompatible` | once per process |
+| `sdgx_fit_failed`, `nothing_to_couple` | once per table |
+
+`generation_plan backend=` names what sampled each table.
 
 ## Alternatives considered
 
-- **Emit the model's rows.** The straightforward reading of "wrap `sdgx`", and what the old wrapper would have done. It brings back every defect in D2's table, and the model's values would need their own answer to [ADR 0023](0023-source-domain-pool-rejection.md)'s question (is this a source value?).
-- **Keep going through `Synthesizer`**, with `future.infer_string` off around each call. A process-wide pandas option flipped per batch, beside other DoFn threads that use pandas.
-- **A copula written here** (the assessment's option B). [ADR 0048](https://github.com/albertols/synthetic-llm-dataflow-bigquery/pull/37) builds one for `b1_rag` in `sdfb_core/engines/joint/`, with tie-aware scores, ordered categories and computed columns, and it keeps more than either `sdgx` model does on the same scenarios (the design document's last table). This ADR does not rule it out for b2; it makes the library the engine is named after do what it can, and measures it.
-- **SDV / `copulas` / `ctgan` upstream.** BUSL-1.1 ([`SPIKE_LIBRARY_CHOICE.md`](../../packages/sdfb-core/src/sdfb_core/engines/b2_library/SPIKE_LIBRARY_CHOICE.md)); unchanged.
-- **`sdgx`'s `SingleTableGPT`.** A hosted LLM API: hard constraint 4.
+- **Emit the model's rows.** This is the plain meaning of "wrap `sdgx`". It brings back every defect of D2's table. The model's values would also need their own answer to [ADR 0023](0023-source-domain-pool-rejection.md): is this a source value?
+- **Keep `Synthesizer`, with `future.infer_string` off around each call.** That flips a process-wide pandas option per batch, beside other DoFn threads that use pandas.
+- **A copula written here** (option B). First left open, because `b2_library` should show what its library can do. The revision chose it.
+- **SDV, `copulas` and the original `ctgan`.** Their licence is BUSL-1.1 ([library choice](../../packages/sdfb-core/src/sdfb_core/engines/b2_library/SPIKE_LIBRARY_CHOICE.md)).
+- **`SingleTableGPT`.** A hosted LLM API.
 
-## Consequences
+## Revision 2026-12-06: the copula is our own, and the default
 
-- b2 can keep rank dependence and shared NULLs with one line of configuration, and its marginals, NULL rates and privacy readings do not move when it does.
-- It cannot keep a rule between columns (a pickup before its drop-off, a total that is the sum of its parts): a model that pairs ranks has no notion of one, and b2 has no computed columns.
-- The package the fit depends on has had no release since 2024-12-03 and is held in place by an override. If a future numpy or pandas breaks it, the engine falls back and says so (D6); nothing else in the workspace imports it.
-- `sdgx_ctgan` is not the same model twice, on one machine or across workers, whatever the seed: two workers of one job sample from two fits of the same data. `sdgx_copula` is the same model from the same seed on one machine.
-- A fitted backend does not pickle (`sdgx`'s metadata holds a lambda), and raises if asked. The pipeline builds the engine on the worker.
-- Calls into a fitted model are serialised within a process: `sdgx` draws from numpy's and torch's process-wide generators, so the lock that seeds them is held for each sample. The values are still computed outside it. What that costs a worker with several threads is not measured.
-- The image already installs the `library` extra; with this lock it carries `sdgx` 0.2.4. A worker fits one model per process and per table, on its CPU.
-- CI's default environment has no `library` extra: the tests that fit `sdgx` itself are skipped there and run where the extra is installed. The rest of the backend is tested everywhere on a stand-in model.
-
-## Acceptance
-
-Local, met on 2026-12-03 (design document, § Evidence):
-
-1. With `b2_backend: empirical`, the frozen golden rows and the five ABC contract tests pass unchanged.
-2. Both models fit on Python 3.14 / numpy 2 / pandas 3, on the CPU, and leave no file in the working directory (`test_b2_sdgx_backend.py`).
-3. On the four skew scenarios, `sdgx_copula` loses fewer rank-dependent pairs than `empirical`, invents none, and the count of failing `column.*` cells stays within one of `empirical`'s; `row.null_pattern_tvd` passes; the copying tests pass.
-
-Dataflow, open:
-
-4. The image builds from this lock, and a b2 job with `b2_backend: sdgx_copula` logs `b2_backend_fitted` for every table and no `b2_backend_fallback`.
-5. `SdgxBackend.fit` on the deployment's widest b2 table finishes inside the worker's start-up budget; if it does not, the table list for this backend is narrowed, not the budget widened.
-6. On landed tables the evaluator's `pair.spearman_delta` fail share falls against the same tables under `empirical`, and no `column.*` or `row.*` privacy metric regresses.
-
-## Revision 2026-12-06: b2's own copula, its rules, finer marginals, and the default
-
-**Claim:** a launch with no config file draws the columns of a `b2_library` row together through the Gaussian copula `b1_rag` already uses, computes the columns that are a function of others, and draws every number and instant through its whole sorted sample.
-
-| | Was (D1–D6) | Is |
+| | Was (D1 to D6) | Is |
 |---|---|---|
-| `generation.b2_backend` values | `empirical` (default), `sdgx_copula`, `sdgx_ctgan` | `copula` (default), `empirical`, `sdgx_ctgan`; `sdgx_copula` is a deprecated name of `copula` |
-| What pairs the columns under the copula | `sdgx`'s `GaussianCopulaSynthesizerModel` | `sdfb_core/engines/joint` ([ADR 0048](0048-row-coherent-sampling.md) D2), NumPy only |
-| A column that is a function of others | drawn, its rule broken at close to chance | computed, under `copula` |
-| The marginal of a number or an instant | 11 deciles | every observed value, shared with `b1_rag` |
-| How a launch sets the key | a config file | a flag, a DAG parameter, a Flex Template parameter, or a file |
+| Values of the key | `empirical` (default), `sdgx_copula`, `sdgx_ctgan` | `copula` (default), `empirical`, `sdgx_ctgan`. `sdgx_copula` is a deprecated name of `copula` |
+| What links the columns | `sdgx`'s `GaussianCopulaSynthesizerModel` | `sdfb_core/engines/joint` ([ADR 0048](0048-row-coherent-sampling.md) D2), NumPy only |
+| A column that is a function of others | drawn, its rule broken close to chance | computed, under `copula` |
+| Marginal of a number or an instant | 11 deciles | every observed value, as in `b1_rag` |
+| Where the key is set | a config file | also a flag, a DAG parameter and a Flex Template parameter |
 
-```mermaid
-flowchart LR
-  classDef cpu   fill:#1baf7a,color:#fff,stroke:#127a55
-  classDef data  fill:#6b7280,color:#fff,stroke:#4b5563
-  R["⚪ reference rows"]:::data
-  P["⚙️ column profiles<br/>whole sorted sample"]:::cpu
-  C["⚙️ Gaussian copula<br/>joint.coupling"]:::cpu
-  L["⚙️ rules of a row<br/>joint.relations"]:::cpu
-  U["🎲 coupled uniforms<br/>per batch"]:::cpu
-  V["⚙️ inverse CDF<br/>empirical_cdf"]:::cpu
-  D["⚙️ derived columns<br/>joint.derive"]:::cpu
-  O["⚪ rows"]:::data
-  R --> P --> V
-  R --> C --> U --> V --> D --> O
-  R --> L --> D
-```
+### R1 — Why our own copula
 
-### R1 — The copula is this repository's own
+Every pair that `sdgx`'s copula still lost had a column with few values on at least one side. It ranks at random inside a run of equal values, and the correlation cannot see through that noise. Ours gives the run one score, the mean of a normal over its share, and corrects the correlation for it ([Olsson et al. 1982](https://doi.org/10.1007/BF02294164)). A category with no order is cut in the order of the latent it explains best. One more latent holds each row's NULL pattern.
 
-`copula` (`b2_library/copula_backend.py`) fits the copula of `sdfb_core/engines/joint` over b2's own profiles: one latent per column, scored through the column's own CDF with a tie-aware score (a value that fills a share of the column gets one score, the mean of a normal over that share), pairs measured on the rows that hold both, a discrete column's correlation corrected for its coarseness ([Olsson, Drasgow & Dorans 1982](https://doi.org/10.1007/BF02294164)), one latent for each row's NULL pattern, and a category with no order of its own cut in the order of the latent it explains best (`joint.nominal_order`). The construction is the one `sdgx` wraps ([Patki, Wedge & Veeramachaneni 2016](https://doi.org/10.1109/DSAA.2016.49)); D2 is unchanged, the copula decides where in its distribution each row's value falls and the profile decides the value.
-
-Why not `sdgx`'s: on the four skew scenarios every pair it still lost had a column with few values on at least one side (§1 of the design document). Its uniforms come from a rank randomised inside a run of equal values, which the correlation cannot see through; a tie-aware score keeps the run as one value. The own copula also needs no extra, is the same model from the same rows on every worker, pickles, and samples without the process-wide lock D4 needed. `SdgxBackend` now fits CTGAN only.
+It also needs no extra, gives the same model from the same rows on every worker, pickles, and samples without the lock of D4. The construction is the one that `sdgx` wraps ([Patki et al. 2016](https://doi.org/10.1109/DSAA.2016.49)). `SdgxBackend` now fits CTGAN only.
 
 ### R2 — The rules of a row
 
-Under `copula` the four kinds of rule of ADR 0048 D3 are read off the reference rows (`joint.relations`) and applied after each draw (`joint.derive`): an instant that follows another by a tight gap, a total that is the sum of its parts and an amount no column carries, a calendar part of an instant, a code that fixes its label. What a derived column still draws (the gap, the rest) has a latent of its own; a total is added up from its parts as they land, quantized, so it holds to the cent; a derived column keeps its own NULLs and its observed range; an identity column is coupled and never computed (`rules.py` is b2's side: its columns on a number line, and a computed number back as a cell). The Consequences' "it cannot keep a rule between columns" holds for `empirical` and `sdgx_ctgan` only.
+Under `copula`, the four kinds of rule of ADR 0048 D3 are read off the reference rows (`joint.relations`) and applied after each draw (`joint.derive`):
 
-### R3 — The marginals: the whole sorted sample
+- an instant that follows another by a tight gap
+- a total that is the sum of its parts
+- a calendar part of an instant
+- a code that fixes its label.
 
-D2 said "no marginal moves with the backend", and with it "what b2's 11-decile interpolation loses inside a decile, it loses under every backend". The first still holds; the second is gone. Every backend now maps a number's or an instant's uniform through every observed value (`sdfb_core/engines/empirical_cdf.py`, inverse transform sampling, [Devroye 1986, ch. II](https://luc.devroye.org/rnbookindex.html)): a spike at zero, a run of round amounts and the top of a long tail survive. `b1_rag` draws its numbers, and its instants when coupled, through the same two functions, so the engines no longer differ there. An instant that two to nine sample rows share is moved between its neighbours (`RareTies`): inverse transform is flat between equal values, and a rare real instant would otherwise come back; one many rows share (a load time) lands at its share. `similarity` still reshapes categories only, and `temporal_max_age_years_b2` still collapses the older instants onto the floor.
+A total is added up from its parts as they land, so it holds to the cent. A computed column keeps its own NULLs and its observed range. An identity column is linked but never computed. `empirical` and `sdgx_ctgan` still keep no rule.
 
-This changes every b2 row with a number or an instant, `empirical` included. The parity goldens' b2 scenario was captured again at the change (`sdfb_tests/config_parity.py::RECAPTURED`, laid over master's file, which stays unedited, [ADR 0043](0043-generator-config.md) R6).
+### R3 — The marginals use the whole sorted sample
 
-### R4 — The default, and the key on every surface
+Every backend now maps a uniform through every observed value (`engines/empirical_cdf.py`, inverse transform sampling, [Devroye 1986](https://luc.devroye.org/rnbookindex.html)). A spike at zero, a run of round amounts and the top of a long tail survive. `b1_rag` uses the same two functions.
 
-`copula` is the default. Unlike ADR 0048's keys, `b2_backend` is a launcher flag (`--b2_backend`), a Composer DAG parameter and a Flex Template parameter, so an environment carries it without a file. It shapes no stored cache: no `salt.BUILT_UNDER` entry, nothing is built again. Its old value is in `config_parity.MASTERS_VALUES`, under which the pipeline goldens run; at today's defaults the parity fixture's ten reference rows are too few for the copula (under 30 it draws as `empirical` and `b2_backend_fallback reason=nothing_to_couple` says so), so b2 lands its golden rows there too.
+Inverse transform is flat between equal values, so a rare real instant would come back. An instant that two to nine sample rows share is therefore moved between its neighbours (`RareTies`). One that many rows share, such as a load time, lands at its share.
 
-The way back is `empirical` on any surface or in a file ([`config/generator.local.empirical.example.yaml`](../../config/generator.local.empirical.example.yaml); [`generator.local.independent.example.yaml`](../../config/generator.local.independent.example.yaml) holds it beside ADR 0048's three keys). `sdgx_copula` selects `copula` and logs `b2_backend_renamed` (a WARNING, once per process); the DAG's trigger form leaves it out.
+**This changes every `b2_library` row with a number or an instant, also under `empirical`.** The golden rows of that scenario were captured again ([ADR 0043](0043-generator-config.md) R6).
 
-**Why now, ahead of the Dataflow acceptance.** The maintainer's decision, on the local loop's open datasets (below). The evidence is a laptop's, and the readings were taken before R3; they are to be taken again at the branch head.
+### R4 — The default, and the way back
+
+`copula` is the default on every surface. The key shapes no stored cache, so nothing is built again. A table under 30 reference rows is drawn as `empirical`, and `b2_backend_fallback reason=nothing_to_couple` says so.
+
+The way back is `empirical`, by flag, DAG parameter or file ([example](../../config/generator.local.empirical.example.yaml)). `sdgx_copula` selects `copula` and logs `b2_backend_renamed` once per process. The DAG's form leaves it out.
+
+**Why before the Dataflow acceptance:** it is the maintainer's decision, on the open datasets of the local loop. The evidence comes from a laptop. These first readings were taken before R3:
 
 <!-- b2-open-table:begin -->
 | table | engine and backend | rank-dependent pairs lost | category pairs lost | rules broken | failing column cells |
 |---|---|---:|---:|---:|---:|
 | `mortgages` | `b2_library[empirical]` | 35.8 of 42 | 23 of 25 | 93 of 120 | 99.4 |
 | `mortgages` | `b2_library[copula]` | 2.6 of 42 | 5.2 of 25 | 67.2 of 120 | 70.2 |
-| `payments` | `b2_library[empirical]` | 2.6 of 3 | 0.6 of 18 | MEASURED_BY_LEAD | MEASURED_BY_LEAD |
-| `payments` | `b2_library[copula]` | 0 of 3 | 0.6 of 18 | MEASURED_BY_LEAD | MEASURED_BY_LEAD |
-| `claims` | `b2_library[empirical]` | MEASURED_BY_LEAD | MEASURED_BY_LEAD | MEASURED_BY_LEAD | MEASURED_BY_LEAD |
-| `claims` | `b2_library[copula]` | MEASURED_BY_LEAD | MEASURED_BY_LEAD | MEASURED_BY_LEAD | MEASURED_BY_LEAD |
-| `accidents` | `b2_library[empirical]` | MEASURED_BY_LEAD | MEASURED_BY_LEAD | MEASURED_BY_LEAD | MEASURED_BY_LEAD |
-| `accidents` | `b2_library[copula]` | MEASURED_BY_LEAD | MEASURED_BY_LEAD | MEASURED_BY_LEAD | MEASURED_BY_LEAD |
-| `housing` | `b2_library[empirical]` | MEASURED_BY_LEAD | MEASURED_BY_LEAD | MEASURED_BY_LEAD | MEASURED_BY_LEAD |
-| `housing` | `b2_library[copula]` | MEASURED_BY_LEAD | MEASURED_BY_LEAD | MEASURED_BY_LEAD | MEASURED_BY_LEAD |
+| `payments` | `b2_library[empirical]` | 2.6 of 3 | 0.6 of 18 | not measured | not measured |
+| `payments` | `b2_library[copula]` | 0 of 3 | 0.6 of 18 | not measured | not measured |
 | `mortgages` | `b1_rag`, master's defaults | 6.6 of 42 | 2.6 of 25 | | |
 | `claims` | `b1_rag`, master's defaults | 4 of 41 | 22.2 of 121 | | |
 | `certificates` | `b1_rag`, master's defaults | 1.4 of 75 | 18.8 of 74 | | |
-| `payments` | `b1_rag`, master's defaults | MEASURED_BY_LEAD | 14 of 18 | | |
+| `payments` | `b1_rag`, master's defaults | not measured | 14 of 18 | | |
 <!-- b2-open-table:end -->
 
-The table is printed by `uv run --no-sync python3 scripts/doc/make_b2_library_figures.py --open-table`, from its `OPEN` and `B1_DEFAULTS` blocks (the only place those readings are typed); `MEASURED_BY_LEAD` marks a reading still to be taken.
+`uv run --no-sync python3 scripts/doc/make_b2_library_figures.py --open-table` prints this table.
 
-### R5 — What a deployment sees on its next launch
+### R5 — What a deployment sees
 
-- **Every b2 row changes**: its columns are paired, its derived columns computed, its numbers and instants drawn finer. One `b2_backend_fitted backend=copula columns=… relations=… derived=… seconds=…` milestone per table and process says what was fitted; `generation_plan backend=copula` (or `copula_fallback_empirical`).
-- **A nullable column that is one value on the rows that hold one** keeps its NULLs (a clamp copied the value over them, on master too).
-- **The image needs nothing new for the default**: the copula is NumPy only. `sdgx_ctgan` still needs the `library` extra.
+- **Every `b2_library` row changes.** Each table logs one `b2_backend_fitted backend=copula columns=… relations=… derived=… seconds=…` per process.
+- **A nullable column with one value keeps its NULLs.** A clamp copied the value over them in every earlier release.
+- **The image needs nothing new.** Only `sdgx_ctgan` needs the `library` extra.
 
-### Acceptance of the revision
+### R6 — Measured on the revised code (2026-12-07 and 2026-12-08)
 
-Local, met on invented rows (`uv run python scripts/ci/run_gates.py`): `test_b2_copula_backend.py` (a planted dependence reaches the rows, every marginal is the empirical backend's, the four rules hold, one seed one batch, the backend pickles), `test_empirical_cdf.py` (one marginal for both engines, the same uniforms giving the same numbers), `test_b2_inverse_cdf.py` (a spike, round amounts and the top of a tail survive; a rare instant never lands), `test_b2_backend_key.py` (the default, the flag, the way back, no cache).
+Five seeds at 5,000 rows per dataset, on the local loop. A separate check counts the pairs, without the code of the evaluator or of the engines. A pair is *tied* at a strength of 0.30 or more in the source, and *lost* when what lands has under half of it. `b1_rag` runs at `master`'s defaults.
 
-Open, on the local loop: the table above at the branch head, all five open datasets.
+| Table and reading | `b1_rag` | `empirical` | `copula` |
+|---|---:|---:|---:|
+| mortgages: tied pairs lost, of 258 | 211 | 258 | **189** |
+| mortgages: rules broken in a row (mean) | 61.8 of 120 | 68.6 of 121 | **38.0** of 121 |
+| mortgages: utility for `action_taken` (real rows: 0.968) | **0.767** | 0.531 | 0.659 |
+| certificates: tied pairs lost, of 230 | 104 | 230 | **66** |
+| certificates: utility for the energy rating (real rows: 0.931) | 0.561 | 0.491 | **0.725** |
+| beneficiaries: tied pairs lost, of 93 | 0 | 93 | 0 |
+| beneficiaries: `table.detection_auc` (mean) | 1.000 | 0.986 | **0.792** |
+| accidents: tied pairs lost, of 6 | 4 | 6 | 4 |
+| accidents, people: rules broken, of 3 | 0.0 | 3.0 | 0.0 |
 
-Open, on Dataflow, replacing items 4 to 6:
+*Utility: a model trained on the landed rows and tested on source rows it has not seen.*
 
-4. A b2 job at the defaults logs `b2_backend_fitted backend=copula` for every table with 30 reference rows or more, and no `b2_backend_fallback` for them.
-5. The copula's fit on the deployment's widest b2 table (the relation search grows faster than the column count) finishes inside the worker's start-up budget; if it does not, the search is narrowed, not the budget widened.
-6. On landed tables `pair.spearman_delta`'s fail share falls against the same tables under `empirical`, the rules the source obeys hold, and no `column.*` or `row.*` privacy metric regresses.
+Column by column, the engines are close. The exception is beneficiaries, where `b2_library` is off on 5 of 31 columns and `b1_rag` on 3. Detection still separates the two sides on the wide tables (0.996 to 1.000).
 
-If item 4 or 6 fails, the default goes back to `empirical` in one commit: the value line and the `MASTERS_VALUES` entry.
+At 100,000 rows every row lands. Mortgages take 117 s against 30 s at 5,000 rows, with a peak of 1.4 GB. Certificates take 242 s with stored pools. The copula loses 3 of 40 rank-dependent pairs of mortgages, and `b1_rag` loses 12 of 44.
+
+**Found, and not fixed here:**
+
+| Finding | Where |
+|---|---|
+| A string column above 50 distinct values goes to free text, also when it is a code list. Card payments land 9,169 merchant codes against 104 in the source | `_CATEGORICAL_MAX_CATEGORIES` in `fidelity.py`. The fix is to share `b1_rag`'s rule for closed lists |
+| At 100,000 rows such a column gets one new value per row when it looks like an identifier: 99,164 town names against 958 | `freetext.py::_generate_fill`. **This is the first thing to change** |
+| NULL patterns collapse on two tables: `row.null_pattern_tvd` is 0.75 on inpatient claims (`b1_rag`: 0.15) | a hypothesis, not checked: `MAX_NULL_PATTERNS = 64` in `frame.py` |
+| Rare reference values may land as they are | `rare_ties.spread` is not applied to draws that are not whole numbers (`backends.py`). A separate check did not confirm it on numeric columns with 500 or more values |
+
+## Consequences
+
+- `b2_library` keeps rank dependence, shared NULLs and the rules of a row by default. Its marginals, NULL rates and ranges do not depend on the backend.
+- `sdgx` has had no release since 2024-12-03, and an override holds it. If a later numpy or pandas breaks it, the engine falls back and says so. Nothing else imports it.
+- `sdgx_ctgan` is not the same model twice, whatever the seed. Two workers of one job sample from two fits.
+- A fitted `sdgx` model does not pickle (its metadata holds a lambda). The pipeline builds the engine on the worker.
+- The lock of D4 serialises `sdgx`'s draws within a process. Its cost on a worker with several threads is not measured.
+- A worker fits one model per process and per table, on its CPU.
+- CI has no `library` extra, so it skips the tests that fit `sdgx` itself. A stand-in model covers the rest.
+
+## Acceptance
+
+**Met on the local stack.** On 2026-12-03, the golden rows and the ABC contract did not change under `empirical`. Both models fitted and left no file. `sdgx_copula` lost fewer pairs than `empirical` on four scenarios, and invented none. On 2026-12-06, on invented rows:
+
+| Test file | What it holds |
+|---|---|
+| `test_b2_copula_backend.py` | a planted dependence reaches the rows, marginals equal `empirical`'s, the four rules hold, one seed gives one batch, the backend pickles |
+| `test_empirical_cdf.py`, `test_b2_inverse_cdf.py` | one marginal for both engines. A spike, round amounts and a tail survive, and a rare instant never lands |
+| `test_b2_backend_key.py` | the default, the flag, the way back, no cache |
+
+**Open, on Dataflow:**
+
+1. A `b2_library` job at the defaults logs `b2_backend_fitted backend=copula` for every table with 30 reference rows or more, with no `b2_backend_fallback` for them.
+2. The fit on the widest `b2_library` table ends inside the worker's start-up budget. The search for rules grows faster than the column count. If it does not, narrow the search, not the budget.
+3. On landed tables the fail share of `pair.spearman_delta` falls against `empirical`, the source's rules hold, and no `column.*` or `row.*` privacy metric gets worse.
+
+If 1 or 3 fails, the default goes back to `empirical` in one commit: the value line and the `MASTERS_VALUES` entry.

@@ -1,22 +1,22 @@
 # `b2_library` with an `sdgx` backend: what each model keeps, measured
 
-**Status:** ACCEPTED on the local stack (Apple M6 / 32 GB, 2026-12-03). **Not run on Dataflow.** **Revised by [ADR 0049](../adr/0049-b2-sdgx-joint-model.md) on 2026-12-06:** `copula`, this repository's own Gaussian copula with the rules of a row, replaces `sdgx_copula` and is the default, and b2's marginals are no longer 11 deciles (§3's last paragraph is done). The `sdgx_copula` readings below are `sdgx`'s model as measured on 2026-12-03.
-**Decision:** [ADR 0049](../adr/0049-b2-sdgx-joint-model.md) · **Before it:** [the engines' baseline on the local loop](2026-12-03-local-inner-loop-baseline.md), [the B.2 backend assessment](2026-11-16-b2-library-backend-assessment.md) · **How to run it:** [`docs/LOCAL_STACK.md`](../LOCAL_STACK.md) §8.
+**Status:** Accepted on the local stack (Apple M6, 32 GB, 2026-12-03). Not run on Dataflow. **Revised on 2026-12-06** by [ADR 0049](../adr/0049-b2-sdgx-joint-model.md#revision-2026-12-06-the-copula-is-our-own-and-the-default): this repository's own `copula` replaces `sdgx_copula` and is the default, and the marginals are no longer 11 deciles. The readings below are those of `sdgx`'s own models.
+**Before it:** [the baseline of the local loop](2026-12-03-local-inner-loop-baseline.md), [the backend assessment](2026-11-16-b2-library-backend-assessment.md). **Run it:** [`LOCAL_STACK.md`](../LOCAL_STACK.md#b2_library-backends). **Full text:** [this document before it was shortened](https://github.com/albertols/synthetic-llm-dataflow-bigquery/blob/e136210138927a47bbc912933ac8be9edec90c04/docs/designs/2026-12-03-b2-sdgx-backend.md).
 
-`b2_library` drew every column on its own. `generation.b2_backend` now lets it fit one of `sdgx`'s models on the reference rows, and use that model for one thing: how the columns of a row go together. This document shows what that buys on the local loop, what it does not, and how it works.
+`b2_library` drew every column on its own. A fitted `sdgx` model now decides one thing: how the columns of a row go together. This document shows what that brings, what it does not, and how it works.
 
 ## 1. Evidence
 
-Forty loop runs of `b2_library` in eight sweeps of five seeds: each `sdgx` backend on the four skew scenarios (24,000 real NYC taxi trips each, 10,000 of them the reference sample, 5,000 rows generated), each sweep judged against the baseline of its scenario when it ends. The `empirical` rows are those baselines, sweeps over the same five seeds. Three single runs complete it: each backend on one relational model, and one more with a holdout.
+Each `sdgx` backend ran on four skew scenarios with five seeds, 40 runs in all. A scenario holds 24,000 real NYC taxi trips. 10,000 of them are the reference sample, and each run generates 5,000 rows. The `empirical` rows are the baseline, on the same seeds. Three single runs complete it: one per backend on a relational model, and one with a holdout.
 
 ```bash
 uv run python scripts/local/loop.py sweep --table trips --source_dataset nyc_taxi --engine b2_library --num_rows 5000 --seeds 5 \
-    --label sdgx_copula --fresh --config config/generator.local.sdgx.example.yaml --against baseline -- --client_type=fake
+    --label sdgx_ctgan --fresh --config config/generator.local.sdgx.example.yaml --against baseline -- --client_type=fake
 ```
 
 ![Lost pairs per scenario and backend, and the fit's cost](assets/b2-sdgx-backends.png)
 
-*An `sdgx` model brings back most of the rank dependence `b2_library` loses on every scenario. The copula is fitted in a few seconds, the GAN in over a minute; on association between categories and bins the GAN keeps more.*
+*An `sdgx` model brings back most of the rank dependence on every scenario. The copula fits in seconds, the GAN in over a minute. The GAN keeps more association between categories and bins.*
 
 <!-- sdgx-table:begin -->
 | scenario | `b2_backend` | rank-dependent pairs lost | invented | association pairs lost | invented | NULL block broken | pickup after drop-off | month is not the pickup's | failing column cells | `table.detection_auc` |
@@ -34,7 +34,14 @@ uv run python scripts/local/loop.py sweep --table trips --source_dataset nyc_tax
 | `trips_regime` | `sdgx_copula` | 6.2 of 37 | 0 | 38.2 of 58 | 0 | n/a | 45.4% | 20.8% | 38.2 | 0.9993 |
 | `trips_regime` | `sdgx_ctgan` | 2.8 of 37 | 0 | 16.4 of 58 | 0 | n/a | 50.3% | 9.7% | 38.2 | 0.9994 |
 
-Each cell is the mean of five seeds. Readings that moved against the `empirical` baseline by more than the seed-to-seed spread, of the readings judged (`loop.py compare`, 95 % for the comparison as a whole), per scenario in the table's order: `sdgx_copula` 19 of 26, 18 of 26, 18 of 26, 16 of 31; `sdgx_ctgan` 16 of 26, 16 of 26, 16 of 26, 16 of 31.
+Each cell is the mean of five seeds.
+
+| readings that moved against `empirical` | `trips` | `trips_hot_days` | `trips_heavy_zone` | `trips_regime` |
+|---|---:|---:|---:|---:|
+| `sdgx_copula` | 19 of 26 | 18 of 26 | 18 of 26 | 16 of 31 |
+| `sdgx_ctgan` | 16 of 26 | 16 of 26 | 16 of 26 | 16 of 31 |
+
+`loop.py compare` counts a reading that moved by more than the seed-to-seed spread, at 95 % for the whole comparison.
 
 Fit on `trips` (10,000 reference rows, CPU): `sdgx_copula` 5.4 s, `sdgx_ctgan` 77.1 s. Largest day of `trips_hot_days`, 42.6% of the source's rows: `empirical` 30.9%, `sdgx_copula` 30.8%, `sdgx_ctgan` 31.4%.
 
@@ -44,113 +51,96 @@ Fit on `trips` (10,000 reference rows, CPU): `sdgx_copula` 5.4 s, `sdgx_ctgan` 7
 | `sdgx_copula` | 0 of 12 | 0 | 0.024 |
 | `sdgx_ctgan` | 12 of 12 | 1 | 0.028 |
 
-At a million generated rows (every public trip as the source, evaluated on a uniform sample of 100,000 per side), `empirical` → **`sdgx_copula`**: rank-dependent pairs lost 18 of 18 → **7 of 18**; NULL block broken 12.2% → **0.0%**; pickup after drop-off 50.3% → **44.5%**. The launch takes 162 s → **186 s** and the pipeline's process peaks at 4.3 → **4.8 GiB**.
+| a million rows (every public trip as the source, evaluated on 100,000 per side) | rank-dependent pairs lost | NULL block broken | pickup after drop-off | launch | peak memory |
+|---|---:|---:|---:|---:|---:|
+| `empirical` | 18 of 18 | 12.2% | 50.3% | 162 s | 4.3 GiB |
+| `sdgx_copula` | 7 of 18 | 0.0% | 44.5% | 186 s | 4.8 GiB |
 
 `orders` with a holdout, `sdgx_copula`: landed rows near a reference row 65, near a held-out row 65.
 <!-- sdgx-table:end -->
 
 ![What the backend changes on trips, and what it cannot](assets/b2-sdgx-moves.png)
 
-*Columns that are NULL together stay together under either model. An order between two columns is still broken at close to chance, and a classifier still tells landed rows from source rows: neither is a matter of how ranks are paired.*
+*Columns that are NULL together stay together under both models. The order of two instants still breaks close to chance, and a classifier still tells landed rows from source rows.*
 
-Read together:
+What the readings say:
 
-- **Rank dependence comes back, not all of it.** Every pair still lost under the copula is weakened, not gone, and every one has a column with few values on at least one side: a tax that is one value on almost every row, a toll that is zero on most, a month that takes two values. A randomised rank inside a run of equal values is noise the model's correlation cannot see through. The copula invented no rank pair in any run.
-- **The NULL structure is exact.** The frame carries each row's NULL pattern as one category (§2), so columns NULL on the same rows are NULL on the same rows, and nested NULLs (an order not shipped has no delivery date) keep their nesting: on the relational launch `row.null_pattern_tvd` goes from failing to passing.
-- **The relational launch gains the most under the copula**: all twelve pairs, timestamps that follow each other within days and are NULL on most rows (§2 says why that needed care). **The GAN recovers none of them**: 300 epochs on a few thousand rows do not find a dependence that tight.
-- **Nothing about a single column moves**: the count of failing column cells is the same under every backend to within one, and the comparison does not call it moved under either. Nor does it call `table.detection_auc`, `table.pmse_ratio`, the partition readings or the copying tests moved: what an `sdgx` model changes is how the columns of a row go together, and only that. §3.
-- **`sdgx_ctgan` is the costlier and the less predictable of the two.** It keeps more association on every scenario and more rank dependence on two of the four. It also takes about fifteen times as long to fit, per table and per worker process; it invented dependence the source does not have (twelve to fifteen rank pairs on `trips_hot_days` on every seed, and one to three on `trips` on most); it leaves the order of the pickup and the drop-off where `empirical` has it, at chance, where the copula at least moves it; it is not the same model twice from one seed. The copula is the one to try first.
-- **`orders` fails `row.near_match_rate` under every backend**, `empirical` included: it is a narrow table of timestamps and a status. With a holdout the landed rows are as near to rows the engine never saw as to its reference rows, and `row.near_match_lift` passes (the figures' script records both counts).
+- **Rank dependence comes back, but not all of it.** Every pair that the copula still loses is weakened, not gone. Each has a column with few values on at least one side. Examples are a tax with one value on almost every row, and a month with two values. A random rank inside a run of equal values is noise that the correlation cannot see through. The copula invented no rank pair in any run.
+- **The NULL structure is exact.** The frame carries each row's NULL pattern as one category (§2). Nested NULLs stay nested too: an order that has not shipped has no delivery date.
+- **The relational launch gains the most under the copula**, with all twelve pairs back. **The GAN recovers none of them.** 300 epochs on a few thousand rows do not find a dependence that tight.
+- **No single column moves.** The count of failing column cells stays within one of `empirical`'s. `table.detection_auc`, `table.pmse_ratio`, the partition readings and the copying tests do not move either.
+- **`sdgx_ctgan` costs more and is less predictable.** It keeps more association on every scenario, and more rank dependence on two of four. But it has four costs:
+  - Its fit takes about fifteen times as long, per table and per worker process.
+  - It invents dependence: twelve to fifteen rank pairs on `trips_hot_days` on every seed, and one to three on `trips` on most.
+  - It leaves the order of pickup and drop-off at chance.
+  - One seed does not give the same model twice.
+- **`orders` fails `row.near_match_rate` under every backend.** It is a narrow table of timestamps and a status. With a holdout, landed rows are as near to rows the engine never saw as to its reference rows, and `row.near_match_lift` passes.
 
 ## 2. How it works
 
-```mermaid
-flowchart TB
-  classDef cpu   fill:#1baf7a,color:#fff,stroke:#127a55
-  classDef data  fill:#6b7280,color:#fff,stroke:#4b5563
-  subgraph FIT["once per worker, in setup()"]
-    R["⚪ reference rows"]:::data
-    F["⚙️ joint frame<br/>scores, tokens,<br/>NULL pattern"]:::cpu
-    M["⚙️ sdgx model<br/>copula or CTGAN"]:::cpu
-    D["⚙️ its own marginals<br/>from 20,000 draws"]:::cpu
-    R --> F --> M --> D
-  end
-  subgraph BATCH["every batch"]
-    S["🎲 model sample<br/>n rows"]:::cpu
-    U["⚙️ rank of each cell<br/>in the model's marginal"]:::cpu
-    V["⚙️ profile inverse CDF<br/>sample_column"]:::cpu
-    O["⚪ n rows"]:::data
-    S --> U --> V --> O
-  end
-  M --> S
-  D --> U
-```
+![Once per worker the reference rows become a frame, the model is fitted, and its marginals are read; every batch turns the model's sample into ranks and the ranks into the profiles' values](../assets/diagrams/b2-model-ranks.svg)
 
 **The frame** (`sdgx_backend.py::joint_frame`). The model never sees a raw value:
 
 | A column that is | enters the frame as | because |
 |---|---|---|
-| a number, an instant | the normal score of its mid-rank (`_normal_scores`) | only its order reaches the rows, so any increasing function will do, and this one is what both models fit best: `sdgx`'s copula fits a beta distribution per column, and on a raw amount with one extreme value the fit crowds every row into a corner |
-| a category of up to 512 values | a token for its position in the profile | the model must treat it as discrete, and the way back is the profile's own order |
-| NULL on some rows | no column of its own: one more column names each row's NULL pattern (`_null_patterns`) | the pattern is the thing to keep; the 64 most frequent are kept as they are |
-| a key the engine overwrites, a constant, free text | nothing | the model's opinion of them would be thrown away |
+| a number or an instant | the normal score of its mid-rank | only its order reaches the rows. `sdgx`'s copula fits a beta distribution per column, and one extreme raw amount pushes every row into a corner |
+| a category of up to 512 values | a token for its position in the profile | the model must treat it as discrete |
+| NULL on some rows | no column of its own: one more column names each row's NULL pattern | the pattern is the thing to keep. The 64 most frequent stay as they are |
+| a key that the engine overwrites, a constant, free text | nothing | the model's opinion would be thrown away |
 
-A cell with no value holds the value of a row that resembles it (`_fill`): the row nearest in the complete column this one follows most closely. The first version filled it from a random row, and the relational launch showed the cost: a return date present on one row in ten kept a tenth of its tie to the order date, and the copula lost every pair the table has. The model never emits a value for those cells (the NULL pattern masks them), but it learns from all of them.
+**A missing cell takes the value of a similar row** (`_fill`). The engine takes the complete column that this one follows most closely, and picks the nearest row in it. The first version used a random row, and the relational launch showed the cost. A return date present on one row in ten kept a tenth of its tie to the order date. The copula then lost every pair of the table. The NULL pattern masks these cells in the output, but the model learns from all of them.
 
-**The model.** `GaussianCopulaSynthesizerModel` or `CTGANSynthesizerModel`, fitted directly over an in-memory frame connector, on the CPU, inside a lock that seeds numpy's and torch's process-wide generators and restores them. The copula is the construction of [Patki, Wedge & Veeramachaneni, *The Synthetic Data Vault*, DSAA 2016](https://doi.org/10.1109/DSAA.2016.49); CTGAN is [Xu, Skoularidou, Cuesta-Infante & Veeramachaneni, *Modeling Tabular Data using Conditional GAN*, NeurIPS 2019](https://arxiv.org/abs/1907.00503); both as shipped in [`sdgx` 0.2.4](https://github.com/hitsz-ids/synthetic-data-generator) (Apache-2.0).
+**The model.** `GaussianCopulaSynthesizerModel` ([Patki et al. 2016](https://doi.org/10.1109/DSAA.2016.49)) or `CTGANSynthesizerModel` ([Xu et al. 2019](https://arxiv.org/abs/1907.00503)), as shipped in [`sdgx` 0.2.4](https://github.com/hitsz-ids/synthetic-data-generator) (Apache 2.0). It is fitted in memory, on the CPU. A lock seeds the process-wide generators of numpy and torch, and restores them.
 
-**From the model's rows to values** (`SdgxBackend._uniforms`, then `backends.py::EmpiricalBackend.sample_column`). A cell of the model's sample is replaced by its position in the model's own distribution of that column, read from 20,000 draws taken once after the fit. Inside a run of equal draws each row takes its own point, at random: the distributional transform of [Rüschendorf, *On the distributional transform, Sklar's theorem, and the empirical copula process*, J. Statist. Plann. Inference 139 (2009)](https://doi.org/10.1016/j.jspi.2009.05.030), which is what makes the result uniform for a discrete column too. The uniform then goes through the column's profile exactly as the generator's own uniform does under `empirical`. For the NULL pattern, the uniform picks a pattern at the reference rows' own shares, and each column the pattern holds NULL is NULL.
+**From the model's rows to values.** A cell of the sample becomes its position in the model's own distribution of the column, read from 20,000 draws after the fit. In a run of equal draws each row takes its own random point. This is the distributional transform of [Rüschendorf 2009](https://doi.org/10.1016/j.jspi.2009.05.030), and it keeps the result uniform for a discrete column too. The uniform then goes through the column's profile. For the NULL pattern, it picks a pattern at the reference rows' own shares.
 
-Formally, with `F̂ⱼ` the model's marginal of column `j` and `Gⱼ` the profile's: the landed value is `Gⱼ⁻¹(F̂ⱼ(xⱼ))` for the model's draw `x`. The copula of the landed rows is the model's; every marginal is `Gⱼ`, whatever `F̂ⱼ` is.
+Formally, let `F̂ⱼ` be the model's marginal of column `j`, and `Gⱼ` the profile's. The landed value is `Gⱼ⁻¹(F̂ⱼ(xⱼ))` for the model's draw `x`. So the copula of the landed rows is the model's, and every marginal is `Gⱼ`, whatever `F̂ⱼ` is.
 
 ## 3. The key, value by value
 
-`generation.b2_backend` (a file key, [ADR 0043](../adr/0043-generator-config.md); `config/generator.local.sdgx.example.yaml` turns it on locally). The first figure has one bar per value and scenario; the second, one bar per value.
+The key as it was measured. For today's values see [ADR 0049](../adr/0049-b2-sdgx-joint-model.md).
 
-| | `empirical` (default) | `sdgx_copula` | `sdgx_ctgan` |
+| | `empirical` (then the default) | `sdgx_copula` | `sdgx_ctgan` |
 |---|---|---|---|
-| Where a row's uniforms come from | the seeded generator, one column at a time | the Gaussian copula's sample | the GAN's sample |
+| Source of a row's uniforms | the seeded generator, one column at a time | the copula's sample | the GAN's sample |
 | Marginals, NULL rates, ranges, `similarity` | the profiles' | the profiles' | the profiles' |
-| Dependence between columns | none | rank dependence; NULL patterns exact | rank dependence and some association; NULL patterns exact |
-| A rule between columns (an order, a total) | broken at chance | broken at close to chance | broken at chance |
+| Dependence between columns | none | rank dependence, exact NULL patterns | rank dependence and some association, exact NULL patterns |
+| A rule between columns | broken at chance | broken close to chance | broken at chance |
 | Fit, per worker process and table | none | a few seconds | over a minute for 10,000 rows, on the CPU |
-| The same rows from the same seed | yes, bit for bit | on one machine | no |
+| Same rows from the same seed | yes, bit for bit | on one machine | no |
 | Needs the `library` extra | no | yes | yes |
-| When the fit cannot run | n/a | generated as `empirical`; `b2_backend_fallback` says why | the same |
+| When the fit cannot run | n/a | drawn as `empirical`, and `b2_backend_fallback` says why | the same |
 
-**What does not move, and why it matters for reading a score.** `table.detection_auc` is the same under every backend, and it is close to 1. With independent columns one could not tell how much of that was the missing dependence and how much the marginals. Now one can: on these tables it is the marginals. `b2_library` interpolates a number through 11 deciles ([ADR 0022](../adr/0022-stats-driven-generation.md)), so a spike at zero, a run of round fares, and everything inside the top decile of a long-tailed amount are flattened, and a classifier needs one such column. That is the next thing to change in this engine, and it is not this change.
+**What `table.detection_auc` told us.** It is close to 1 under every backend. With independent columns, nobody could tell how much came from the missing dependence and how much from the marginals. Now it is clear: on these tables it is the marginals. A number was interpolated through 11 deciles, which flattens a spike at zero, a run of round fares and the top of a long tail. A classifier needs one such column. The revision of ADR 0049 changed that (its R3).
 
 ## 4. Limits
 
-- **No rules.** A pickup lands after its drop-off on four rows in ten. Pairing ranks narrows that from chance only slightly: two instants minutes apart, out of two months, need more than a correlation. `b1_rag`'s row-coherent sampler ([ADR 0048](https://github.com/albertols/synthetic-llm-dataflow-bigquery/pull/37)) computes such columns instead of drawing them, and keeps more rank dependence on the same four scenarios (its design document's table); nothing of it is in `b2_library`.
-- **Partition skew is the profile's.** On `trips_hot_days` the largest day gets about the share it gets under `empirical`, well short of the source's: the temporal marginal is 11 quantiles.
-- **A wide table is not measured.** The frame one-hot encodes nothing itself, but CTGAN does: its network grows with the categories, and its fit with the columns. The copula's fit is one beta distribution per column and one correlation matrix.
-- **Tiny sources fall back.** Under 50 reference rows nothing is fitted (`reason=nothing_to_couple`); `trips_tiny` is generated as `empirical`.
-- **Free-text columns are outside it.** Their values and their NULLs come from the free-text hook, so a free-text column that is NULL with others is not kept NULL with them.
-- **Sampling from the model is serialised within a process** (`sdgx` draws from process-wide generators, so each call holds the lock that seeds them). Not measured on a multi-threaded worker.
-- **One fit per worker process**, each from the same seed. For the copula that is the same model on the same machine; whether two workers' BLAS agree to the last bit is not established, and for CTGAN they do not.
-- **The dependency.** `sdgx` 0.2.4 is the last release (2024-12-03) and is held beside numpy 2 by an override. It emits deprecation warnings on Python 3.14 (`sre_parse`) and Pydantic 2.11 (`model_fields` on an instance). If it breaks, the engine falls back and says so.
+- **No rules.** A pickup lands after its drop-off on four rows in ten. Two instants minutes apart, in a range of two months, need more than a correlation. The `copula` of the revision computes such columns.
+- **Partition skew was the profile's.** The largest day of `trips_hot_days` got about its share under `empirical`, well under the source's.
+- **A wide table was not measured.** CTGAN encodes each category as an input, so its network grows with the categories and its fit with the columns.
+- **Small sources fall back.** Under 50 reference rows no `sdgx` model is fitted (`reason=nothing_to_couple`). `trips_tiny` is drawn as `empirical`.
+- **Free text is outside the model.** Its NULLs come from the free-text hook, so they do not follow the NULLs of other columns.
+- **Draws are serialised within a process**, by the lock above. Not measured on a worker with several threads.
+- **One fit per worker process**, from one seed. The copula gives the same model on the same machine. Nobody has checked that two workers' BLAS agree to the last bit. For CTGAN two fits differ.
+- **The dependency.** `sdgx` 0.2.4 is the last release (2024-12-03), and an override holds it beside numpy 2. It logs deprecation warnings on Python 3.14 and Pydantic 2.11.
 
 ## 5. Acceptance
 
-Met locally on 2026-12-03:
+Met on the local stack on 2026-12-03:
 
-1. With `b2_backend: empirical` the frozen golden rows and the ABC contract tests pass unchanged (`uv run python scripts/ci/run_gates.py`).
-2. `test_b2_sdgx_backend.py`: both models fit and sample on Python 3.14 / numpy 2 / pandas 3, on the CPU, leave no file in the working directory, and leave the process generators where they were; on a stand-in model, a dependence in the frame reaches the rows, every marginal is the empirical backend's, and each fallback is logged.
-3. On the four scenarios `sdgx_copula` loses fewer rank-dependent pairs than `empirical`, invents none, keeps the count of failing `column.*` cells within one of `empirical`'s, and passes `row.null_pattern_tvd` and the copying tests (the table above).
+1. Under `empirical`, the golden rows and the ABC contract tests pass unchanged.
+2. `test_b2_sdgx_backend.py`: both models fit and sample on the CPU, leave no file, and leave the process generators as they were. On a stand-in model, a dependence in the frame reaches the rows, and each fallback is logged.
+3. On the four scenarios, `sdgx_copula` loses fewer rank-dependent pairs than `empirical` and invents none. The failing `column.*` cells stay within one, and `row.null_pattern_tvd` and the copying tests pass.
 
-Open, on Dataflow ([ADR 0049](../adr/0049-b2-sdgx-joint-model.md) § Acceptance): the image built from this lock; `b2_backend_fitted` on every b2 table of a job; the fit inside a worker's start-up budget on the deployment's widest table; `pair.spearman_delta` on landed tables.
+What is open on Dataflow is in [ADR 0049](../adr/0049-b2-sdgx-joint-model.md#acceptance).
 
-## 6. Figure and evidence provenance
+## 6. Provenance
 
-Regenerate: `uv run --no-sync python3 scripts/doc/make_b2_library_figures.py` (figures; prints the palette's OKLab separation) and `… --table` (the table of §1). Palette: orange = the defect, green and purple = the two models, blue = the source or a target.
+`uv run --no-sync python3 scripts/doc/make_b2_library_figures.py` draws the figures. With `--table` it prints the table of §1.
 
-| item | file | from |
-|---|---|---|
-| lost pairs per scenario and backend; fit seconds | `assets/b2-sdgx-backends.png` | `SDGX`, `FIT_SECONDS` in `scripts/doc/make_b2_library_figures.py`; `empirical` from `make_local_loop_figures.MEASURED` |
-| what moves on `trips` | `assets/b2-sdgx-moves.png` | the same blocks |
-| the table of §1 | pasted from `--table` | `SDGX`, `MOVED`, `FAILING_CELLS`, `FIT_SECONDS`, `MILLION`, `RELATIONAL` |
-| the runs | `runs/local_loop/_sweeps/<SWEEP>/` and `runs/local_loop/<RUN>/` (local, not committed) | named in the `SDGX`, `MILLION` and `RELATIONAL` blocks; `loop.py history --version feat-b2-sdgx-fit` |
-| the mechanism | inline mermaid above | — |
-
-Sources, retrieved 2026-12-03: Patki et al. 2016 (DOI above); Xu et al. 2019 (arXiv above); Rüschendorf 2009 (DOI above, metadata confirmed through Crossref); `sdgx` 0.2.4 as installed from PyPI.
+| Item | From |
+|---|---|
+| `assets/b2-sdgx-backends.png`, `assets/b2-sdgx-moves.png` | `SDGX` and `FIT_SECONDS` in the script; `empirical` from `make_local_loop_figures.MEASURED` |
+| the table of §1 | also `MOVED`, `FAILING_CELLS`, `MILLION` and `RELATIONAL` |
+| the runs | `runs/local_loop/` (local, not committed). `loop.py history --version feat-b2-sdgx-fit` lists them |

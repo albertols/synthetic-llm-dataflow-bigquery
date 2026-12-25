@@ -31,7 +31,7 @@ before any change are `make_local_loop_figures.MEASURED`, read from there):
 `--table` prints the markdown table of that design document instead.
 `--open-table` prints the table of ADR 0049's revision of 2026-12-06, from
 the `OPEN` and `B1_DEFAULTS` blocks: b2's own copula against `empirical` on
-the open datasets, where `MEASURED_BY_LEAD` marks a reading still to take.
+the open datasets, where `NOT_MEASURED` marks a reading still to take.
 
 One CONCEPT figure for docs/designs/2026-11-16-b2-library-backend-assessment.md,
 docs/designs/assets/b2-library-dependence.png. Claim (CONCEPT —
@@ -357,41 +357,29 @@ ORDERS_NEAR_ROWS = (65, 65)  # (near reference rows, near held-out rows)
 # MEASURED AT wip/38 0f6af81: the copula with its rules, BEFORE b2 drew
 # numbers and instants through the whole sorted sample (b84b6b9) and before
 # a nullable constant column kept its NULLs (6828dee). Both move single
-# columns, so every cell below is to be measured again at the branch head;
-# a reading not given yet is MEASURED_BY_LEAD and prints as such.
+# columns, so these cells are the readings before both. A reading that was
+# not taken is NOT_MEASURED, and a table with none is not printed.
 # Per table and backend: ((rank-dependent pairs lost, of), (category-
 # dependent pairs lost, of), (rules broken, of), failing column cells).
-MEASURED_BY_LEAD = None
+NOT_MEASURED = None
 OPEN: dict[str, dict[str, Any]] = {
     "mortgages": {
         "empirical": ((35.8, 42), (23.0, 25), (93.0, 120), 99.4),
         "copula": ((2.6, 42), (5.2, 25), (67.2, 120), 70.2),
     },
     "payments": {
-        "empirical": ((2.6, 3), (0.6, 18), MEASURED_BY_LEAD, MEASURED_BY_LEAD),
-        "copula": ((0.0, 3), (0.6, 18), MEASURED_BY_LEAD, MEASURED_BY_LEAD),
-    },
-    "claims": {
-        "empirical": MEASURED_BY_LEAD,
-        "copula": MEASURED_BY_LEAD
-    },
-    "accidents": {
-        "empirical": MEASURED_BY_LEAD,
-        "copula": MEASURED_BY_LEAD
-    },
-    "housing": {
-        "empirical": MEASURED_BY_LEAD,
-        "copula": MEASURED_BY_LEAD
+        "empirical": ((2.6, 3), (0.6, 18), NOT_MEASURED, NOT_MEASURED),
+        "copula": ((0.0, 3), (0.6, 18), NOT_MEASURED, NOT_MEASURED),
     },
 }
-# b1_rag at master's defaults (its own copula, ADR 0048) on the tables the
-# lead gave, the same sweeps' shape: (rank-dependent pairs lost, of) and
+# b1_rag at master's defaults (its own copula, ADR 0048), the same sweeps'
+# shape: (rank-dependent pairs lost, of) and
 # (category-dependent pairs lost, of).
 B1_DEFAULTS: dict[str, tuple[Any, Any]] = {
     "mortgages": ((6.6, 42), (2.6, 25)),
     "claims": ((4.0, 41), (22.2, 121)),
     "certificates": ((1.4, 75), (18.8, 74)),
-    "payments": (MEASURED_BY_LEAD, (14, 18)),
+    "payments": (NOT_MEASURED, (14, 18)),
 }
 
 BACKENDS = ("empirical", "sdgx_copula", "sdgx_ctgan")
@@ -551,18 +539,22 @@ def sdgx_table() -> str:
           f"{FAILING_CELLS[backend][position]:g} | {run.auc.mean:.4f} |")
   fits = ", ".join(f"`{backend}` {seconds:.1f} s"
                    for backend, seconds in FIT_SECONDS.items())
-  moved = "; ".join(f"`{backend}` " + ", ".join(f"{count} of {judged}"
-                                                for count, judged in counts)
-                    for backend, counts in MOVED.items())
   hot = [run_of(b, "trips_hot_days") for b in BACKENDS]
   shares = ", ".join(f"`{b}` {cell.top_partition.mean:.1%}"
                      for b, cell in zip(BACKENDS, hot, strict=True))
   lines += [
       "",
-      "Each cell is the mean of five seeds. Readings that moved against "
-      "the `empirical` baseline by more than the seed-to-seed spread, of "
-      "the readings judged (`loop.py compare`, 95 % for the comparison as a "
-      f"whole), per scenario in the table's order: {moved}.",
+      "Each cell is the mean of five seeds.",
+      "",
+      "| readings that moved against `empirical` | " +
+      " | ".join(f"`{scenario}`" for scenario in loop.SCENARIOS) + " |",
+      "|---|" + "---:|" * len(loop.SCENARIOS),
+      *(f"| `{backend}` | " + " | ".join(f"{count} of {judged}"
+                                         for count, judged in counts) + " |"
+        for backend, counts in MOVED.items()),
+      "",
+      "`loop.py compare` counts a reading that moved by more than the "
+      "seed-to-seed spread, at 95 % for the whole comparison.",
       "",
       f"Fit on `trips` (10,000 reference rows, CPU): {fits}. Largest day "
       f"of `trips_hot_days`, {hot[0].top_partition_source:.1%} of the "
@@ -580,14 +572,14 @@ def sdgx_table() -> str:
    base_peak) = MILLION["empirical"]
   (_, cop_s, cop_lost, cop_order, cop_null, cop_peak) = MILLION["sdgx_copula"]
   lines += [
-      "", "At a million generated rows (every public trip as the source, "
-      "evaluated on a uniform sample of 100,000 per side), `empirical` → "
-      f"**`sdgx_copula`**: rank-dependent pairs lost {base_lost} of 18 → "
-      f"**{cop_lost} of 18**; NULL block broken {base_null:.1%} → "
-      f"**{cop_null:.1%}**; pickup after drop-off {base_order:.1%} → "
-      f"**{cop_order:.1%}**. The launch takes {base_s:.0f} s → "
-      f"**{cop_s:.0f} s** and the pipeline's process peaks at "
-      f"{base_peak / 1024:.1f} → **{cop_peak / 1024:.1f} GiB**."
+      "", "| a million rows (every public trip as the source, evaluated on "
+      "100,000 per side) | rank-dependent pairs lost | NULL block broken | "
+      "pickup after drop-off | launch | peak memory |",
+      "|---|---:|---:|---:|---:|---:|",
+      f"| `empirical` | {base_lost} of 18 | {base_null:.1%} | "
+      f"{base_order:.1%} | {base_s:.0f} s | {base_peak / 1024:.1f} GiB |",
+      f"| `sdgx_copula` | {cop_lost} of 18 | {cop_null:.1%} | "
+      f"{cop_order:.1%} | {cop_s:.0f} s | {cop_peak / 1024:.1f} GiB |"
   ]
   near_reference, near_holdout = ORDERS_NEAR_ROWS
   lines += [
@@ -598,8 +590,8 @@ def sdgx_table() -> str:
 
 
 def _of(reading: Any) -> str:
-  if reading is MEASURED_BY_LEAD:
-    return "MEASURED_BY_LEAD"
+  if reading is NOT_MEASURED:
+    return "not measured"
   lost, of = reading
   return f"{lost:g} of {of}"
 
@@ -613,12 +605,8 @@ def open_table() -> str:
   ]
   for table, cells in OPEN.items():
     for backend in ("empirical", "copula"):
-      cell = cells[backend]
-      if cell is MEASURED_BY_LEAD:
-        cell = (MEASURED_BY_LEAD,) * 4
-      rank, category, rules, failing = cell
-      shown = "MEASURED_BY_LEAD" if failing is MEASURED_BY_LEAD else (
-          f"{failing:g}")
+      rank, category, rules, failing = cells[backend]
+      shown = "not measured" if failing is NOT_MEASURED else (f"{failing:g}")
       lines.append(f"| `{table}` | `b2_library[{backend}]` | {_of(rank)} | "
                    f"{_of(category)} | {_of(rules)} | {shown} |")
   for table, (rank, category) in B1_DEFAULTS.items():

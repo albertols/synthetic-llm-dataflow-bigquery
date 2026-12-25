@@ -56,6 +56,9 @@ grep -o 'name=[a-z_]*' worker_logs.jsonl | sort | uniq -c | sort -rn
 | `source_stats_exact_failed` W | The full-table query failed. The run uses the sample's statistics. |
 | `temporal_range_clamped` | The lower end of a date column was moved to ten years ago. |
 | `row_structure_plan` | How the columns of a row are drawn. `fitted=False`: the table has fewer than two columns to couple ([ADR 0048](adr/0048-row-coherent-sampling.md)). |
+| `b2_backend_fitted` | What links the columns of a `b2_library` row: `backend`, `columns`, `relations`, `seconds` ([ADR 0049](adr/0049-b2-sdgx-joint-model.md)). |
+| `b2_backend_fallback` W | The backend could not be fitted, so each column is drawn alone. `reason=nothing_to_couple`: too few reference rows. `reason=sdgx_…`: the library is missing, or its fit failed. |
+| `b2_backend_renamed` W | The launch asked for `sdgx_copula`, a deprecated name of `copula`. |
 | `categorical_value_floor` | Categories shared by fewer than `min_count` source rows were dropped. `source=sample`: only the sample was available. |
 | `numeric_value_floor` | Repeated non-integer amounts were moved one step away from themselves. |
 | `value_floor_skipped` W | The floor would have emptied the column, so it kept every value. |
