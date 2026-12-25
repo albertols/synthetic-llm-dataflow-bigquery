@@ -421,12 +421,13 @@ def _machine(launches: tuple[Launch, ...]) -> str:
 
 def _judged(result: Judged) -> str:
   off, on = result.off, result.on
-  return (f"no sampler {off.mean:.2f} ± {off.sd:.2f} rows per second "
-          f"(n = {off.n}), a reading every {AB_PERIOD} seconds "
-          f"{on.mean:.2f} ± {on.sd:.2f} (n = {on.n}); the difference "
-          f"is {result.delta:+.2f} ({result.share:+.1%}) and must "
-          f"exceed {result.margin:.2f} ({result.margin_share:.1%}) to "
-          f"be more than the spread between launches: **{result.verdict}**")
+  return (f"{off.mean:.2f} ± {off.sd:.2f} rows per second with no sampler "
+          f"(n = {off.n}). With a reading every {AB_PERIOD} seconds: "
+          f"{on.mean:.2f} ± {on.sd:.2f} (n = {on.n}). The difference is "
+          f"{result.delta:+.2f} ({result.share:+.1%}). To be more than the "
+          "spread between launches, it must exceed "
+          f"{result.margin:.2f} ({result.margin_share:.1%}): "
+          f"**{result.verdict}**")
 
 
 def overhead_table() -> str:
@@ -454,15 +455,14 @@ def overhead_table() -> str:
       f"- **The machine to itself** (`off-c`, `on-d`): {_judged(overhead())}.",
       "- **Every launch but those beside the test run**: "
       f"{_judged(overhead((ALONE, SESSION)))}.",
-      f"- In {same} of the {len(sampled)} launches with the sampler on, the "
-      "server's own count of generated tokens is the sum of the answers' "
-      "`usage`, to the token.",
-      "- What those two sweeps landed is the same too: `loop.py compare` "
-      f"finds {LOOP_MOVED} of the evaluator's {LOOP_READINGS} readings moved "
-      "by more than the spread between seeds.",
-      f"- The one wait the sampler adds is {SETTLE_S} s at most at the end "
-      f"of a bundle: {SETTLE_S / bundle:.2%} of these bundles' "
-      f"{bundle:.0f} seconds.",
+      f"- **The counts agree** in {same} of the {len(sampled)} launches with "
+      "the sampler on: the server's generated tokens are the sum of the "
+      "answers' `usage`.",
+      "- **The rows are as good.** Between `off-c` and `on-d`, `loop.py "
+      f"compare` finds that {LOOP_MOVED} of the evaluator's {LOOP_READINGS} "
+      "readings moved by more than the spread between seeds.",
+      f"- **The closing wait** is {SETTLE_S} s at most per bundle: "
+      f"{SETTLE_S / bundle:.2%} of these bundles' {bundle:.0f} seconds.",
   ]
   return "\n".join(lines)
 
@@ -713,13 +713,14 @@ def quantile_table() -> str:
   even, mean = 1000 * _even_mean(), 1000 * TTFT_SUM / total
   lines += [
       "",
-      f"Mean {1000 * TTFT_SUM / total:.0f} ms (the histogram's sum over its "
-      f"count: exact). p50 {1000 * bucket_quantile(0.5):.0f} ms and p95 "
-      f"{1000 * bucket_quantile(0.95):.0f} ms are both read inside the bucket "
-      f"from {1000 * low:.0f} to {1000 * high:.0f} ms, which holds {held:,} "
-      f"of the {total:,} requests ({held / total:.0%}). Spread evenly inside "
-      "their buckets, as the interpolation assumes, these requests would "
-      f"average {even:.0f} ms: {even - mean:.0f} ms more than they did.",
+      f"The mean is {1000 * TTFT_SUM / total:.0f} ms, the histogram's sum "
+      "over its count, and it is exact. "
+      f"p50 is {1000 * bucket_quantile(0.5):.0f} ms and p95 "
+      f"{1000 * bucket_quantile(0.95):.0f} ms, both read inside the bucket "
+      f"from {1000 * low:.0f} to {1000 * high:.0f} ms. It holds {held:,} "
+      f"of the {total:,} requests ({held / total:.0%}). If they were spread "
+      "evenly inside their buckets, their mean would be "
+      f"{even:.0f} ms, {even - mean:.0f} ms more than it was.",
   ]
   return "\n".join(lines)
 

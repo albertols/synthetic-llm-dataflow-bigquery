@@ -339,7 +339,9 @@ Code: [`sdfb_core/record.py`](../packages/sdfb-core/src/sdfb_core/record.py),
 
 ### 7.2 What a job records of its model side
 
-**Claim: a job of an engine that fine-tunes records its adapters, their fits and its model server in two optional tables, and no failure there can stop the job.**
+**Claim: two optional tables record the adapters, their fits and the model server of a job that fine-tunes. No failure there can stop the job.**
+
+![Requests are counted where they are made, a thread of its own reads the server and the GPU, and the end of the bundle joins them into one row](assets/diagrams/telemetry-serving-rows.svg)
 
 | Table | One row per | It holds |
 | :-- | :-- | :-- |

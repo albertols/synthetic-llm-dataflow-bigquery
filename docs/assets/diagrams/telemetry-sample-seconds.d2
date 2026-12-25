@@ -1,0 +1,55 @@
+# Claim: 0 keeps the request counts and reads no server; a number of seconds
+# adds one thread that reads the server and the GPU.
+# Code: sdfb_beam/handlers/serving_meter.py::sampler_for, Sampler
+...@_style
+grid-columns: 1
+grid-gap: 28
+
+zero: "serving.telemetry_sample_seconds: 0" {
+  class: [code; group]
+  direction: right
+  client: "Model client\ncounts its requests" {
+    class: [code; small-icon]
+    width: 250
+    icon: ../icons/send.svg
+  }
+  row: "Row: client and engine columns\nserver and GPU columns are NULL" {
+    class: [gcp; small-icon]
+    width: 370
+    icon: ../icons/BigQuery-512-color.svg
+  }
+  client -> row: {class: flow}
+}
+some: "serving.telemetry_sample_seconds: 15 (default)" {
+  class: [code; group]
+  direction: right
+  client: "Model client\ncounts its requests" {
+    class: [code; small-icon]
+    width: 250
+    icon: ../icons/send.svg
+  }
+  server: "vLLM server\n/metrics" {
+    class: [vllm; small-icon]
+    width: 200
+    icon: ../icons/vLLM-Logo.png
+  }
+  gpu: "NVIDIA GPU\nnvidia-smi" {
+    class: [nvidia; small-icon]
+    width: 200
+    icon: ../icons/gpu-chip.svg
+  }
+  sampler: "Sampler thread" {
+    class: [code; small-icon]
+    width: 210
+    icon: ../icons/clock.svg
+  }
+  row: "Row: every column" {
+    class: [gcp; small-icon]
+    width: 240
+    icon: ../icons/BigQuery-512-color.svg
+  }
+  client -> row: {class: flow}
+  server -> sampler: "every 15 s" {class: wait}
+  gpu -> sampler: "every 15 s" {class: wait}
+  sampler -> row: {class: flow}
+}

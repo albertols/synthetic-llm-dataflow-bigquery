@@ -23,7 +23,7 @@ _`generated/` is in `gui/packages/contracts/`. Never edit it by hand._
 
 The exporters are in `scripts/gui/`.
 
-**Some contracts are written by hand on top of the generated rows:** the API (`src/api.ts`), the profile payloads (`src/payloads.ts`), the sums of the fine-tuning rows (`src/finetuning.ts`, ADR 0056), and the relationship and source statistics helpers. Most reuse the row schemas. `trendPointSchema` and `tableModelAdjustmentSchema` repeat columns, so follow a type change there by hand.
+**Some contracts are written by hand on top of the generated rows:** the API (`src/api.ts`), the profile payloads (`src/payloads.ts`), and the relationship and source statistics helpers. `src/finetuning.ts` adds up the fine-tuning rows (ADR 0056). Most reuse the row schemas. `trendPointSchema` and `tableModelAdjustmentSchema` repeat columns, so follow a type change there by hand.
 
 ### How drift is caught
 
