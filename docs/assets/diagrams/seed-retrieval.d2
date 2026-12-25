@@ -1,0 +1,30 @@
+# Claim: vectors only choose eight strings; the index is never stored, and
+# only strings reach the model.
+# Code: sdfb_core/engines/b1_rag/engine.py::_column_seed_examples,
+#       _build_pool_prompt; sdfb_core/rag/index.py; sdfb_core/rag/retrieval.py
+...@_style
+direction: down
+
+pick: "Per column, in memory" {
+  class: [code; group]
+  direction: right
+  values: "Distinct values\nat most 1,024" {class: data}
+  embed: "Embedder\n384 floats each" {class: code}
+  index: "FAISS matrix\none question,\nthen dropped" {class: code}
+  values -> embed: {class: flow}
+  embed -> index: "vectors" {class: flow}
+}
+eight: "8 strings\nnearest to the centroid" {class: data}
+vllm: "Pool prompt" {
+  class: [vllm; with-icon]
+  width: 220
+  icon: ../icons/vLLM-Logo.png
+}
+chunks: "rag_chunks\ntext, vector, digests" {
+  class: [gcp; with-icon]
+  width: 280
+  icon: ../icons/BigQuery-512-color.svg
+}
+pick.index -> eight: "row numbers to text" {class: flow}
+eight -> vllm: "strings only" {class: flow}
+pick.embed -> chunks: "stored by its own stage" {class: wait}

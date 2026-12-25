@@ -11,7 +11,7 @@
 #  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
-"""BigQuery store for `source_table_stats` rows (2026-08-05 spec, WS-B).
+"""BigQuery store for `source_table_stats` rows (ADR 0022).
 
 One row per (table_fqn, reference_digest, column), computed driver-side by
 ``sdfb_core.stats.profile_source_table`` from the eager reference read the

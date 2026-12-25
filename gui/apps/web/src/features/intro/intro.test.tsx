@@ -42,10 +42,6 @@ function HeroOnly() {
 
 const WAIT = { timeout: 20_000 };
 
-vi.mock("@/components/Mermaid", () => ({
-  Mermaid: ({ ariaLabel }: { ariaLabel: string }) => <div role="img" aria-label={ariaLabel} />,
-}));
-
 const LATEST = "eval-0039";
 
 const FACETS: Facets = {

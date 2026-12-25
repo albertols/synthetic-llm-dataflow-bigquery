@@ -49,7 +49,7 @@ import json
 from pathlib import Path
 
 DEFAULT_PATH = Path("runs/history_mappings_replacement.json")
-_EXAMPLE_ALIASES = 6  # A..F, docs/assets/fk_relationship_example.tf
+_EXAMPLE_ALIASES = 6  # A..F
 
 
 def letter_prefix(index: int) -> str:

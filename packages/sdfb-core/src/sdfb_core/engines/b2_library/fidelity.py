@@ -27,7 +27,7 @@ Pure Python + NumPy only — no Beam, no GCP, no torch, no sdgx. Importing
 this module must succeed with only ``sdfb-core``'s base deps present.
 
 Design: docs/DESIGN.md §2 Engines; §5 Fidelity; §8 Configuration
-(ADR 0013, 0022, 0024, 0025, 0043).
+(ADR 0013, 0022, 0024, 0025, 0026, 0043).
 """
 
 from __future__ import annotations
@@ -150,7 +150,7 @@ class ColumnProfile:
   # Fraction of ALL sampled rows whose value is a trimmed-empty string.
   # Empties leave `text_pool` and re-emit at this rate on the FREE_TEXT
   # route; CATEGORICAL keeps them as categories and leaves this 0.0
-  # (2026-08-05 spec C1 — never double-count the parity).
+  # (never double-count the parity).
   empty_fraction: float = 0.0
   # CONSTANT
   constant_value: object | None = None
@@ -174,7 +174,7 @@ class ColumnProfile:
   # escalation attempt in the 2026-07-17 E2E run (novel=0, 872 rows dead).
   identifier_shape: tuple[str, ...] | None = None
   # FREE_TEXT: observed exact-shape mix for the shape-preserving expander
-  # (2026-08-05 spec C2/C3).
+  # (ADR 0026).
   shape_mix: RelaxedShapes | None = None
   # FREE_TEXT: per-column prompt steering from the column's DDL
   # description JSON (spec C5). Empty = no constraint.

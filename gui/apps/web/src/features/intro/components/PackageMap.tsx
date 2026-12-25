@@ -1,17 +1,14 @@
-/** The package map: an import-direction diagram (mermaid, lazy) and one card per package with its ADRs. */
+/** The package map: an import-direction diagram and one card per package with its ADRs. */
 import { Package } from "lucide-react";
 
-import { Mermaid } from "@/components/Mermaid";
-import { Skeleton } from "@/components/ui/skeleton";
 import { repoBlobUrl } from "@/lib/links";
-import { useInViewOnce } from "@/lib/useInViewOnce";
 
-import { PACKAGE_CHART, PACKAGE_CHART_LABEL, PACKAGES } from "../content/packages";
+import { PACKAGE_FIGURE, PACKAGES } from "../content/packages";
+import { assetUrl } from "../content/provenance";
 import { AdrChips } from "./HowItWorks";
 import { ExternalAnchor, IntroSection } from "./primitives";
 
 export function PackageMap() {
-  const [ref, seen] = useInViewOnce<HTMLDivElement>();
   return (
     <IntroSection
       id="packages"
@@ -22,12 +19,15 @@ export function PackageMap() {
     >
       <div className="grid gap-4 lg:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)]">
         <figure className="grid content-start gap-2">
-          <div ref={ref} className="min-h-72">
-            {seen ? (
-              <Mermaid chart={PACKAGE_CHART} narrowDirection="TB" ariaLabel={PACKAGE_CHART_LABEL} />
-            ) : (
-              <Skeleton className="h-72 w-full rounded-lg" />
-            )}
+          {/* A diagram on its white "paper", like the DESIGN.md figures. */}
+          <div className="rounded-lg border border-border bg-white p-3">
+            <img
+              src={assetUrl(PACKAGE_FIGURE.file)}
+              alt={PACKAGE_FIGURE.alt}
+              loading="lazy"
+              decoding="async"
+              className="mx-auto h-auto w-full"
+            />
           </div>
           <figcaption className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-text-3">
             <span className="inline-flex items-center gap-1.5">
@@ -40,7 +40,7 @@ export function PackageMap() {
               <svg aria-hidden="true" width="28" height="6">
                 <line x1="0" y1="3" x2="28" y2="3" stroke="var(--text-2)" strokeWidth="2" strokeDasharray="4 3" />
               </svg>
-              dashed: data written or read, contracts generated
+              dashed: files and tables
             </span>
           </figcaption>
         </figure>

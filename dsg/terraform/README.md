@@ -1,52 +1,19 @@
 # Synthetic data generation
 
-This directory contains the Terraform code to deploy the Google Cloud
-infrastructure and permissions for the synthetic data generation solution
-guide, into an existing project and network. It can also launch the
-generation job.
+**This Terraform code deploys the infrastructure and permissions of the guide
+into an existing project and network.** It can also launch the generation job.
 
-These deployment scripts are part of the
+It is part of the
 [Dataflow synthetic data generation solution guide](../../use_cases/Synthetic_Data_Generation.md).
 
 ## Tables: what comes from `thelook_ecommerce`
 
-The demo generates three related tables of the fictitious
-`bigquery-public-data.thelook_ecommerce` dataset. Nothing in your project is
-a view or a partition of the public dataset: Terraform runs one BigQuery
-script at apply time that copies what the job reads and creates empty
-tables for what the job writes.
+**Terraform copies what the job reads and creates empty tables for what it
+writes.** One BigQuery script does both at apply time. The demo generates three
+related tables of the fictitious `bigquery-public-data.thelook_ecommerce`
+dataset, and nothing in your project is a view of the public data.
 
-```mermaid
-flowchart LR
-  subgraph pub ["bigquery-public-data.thelook_ecommerce (read only)"]
-    pu[users]
-    po[orders]
-    pi[order_items]
-    pp[products]
-    px[distribution_centers · events<br/>inventory_items]
-  end
-  subgraph src ["synthetic_source (reference sample)"]
-    su[users]
-    so[orders]
-    si[order_items]
-  end
-  subgraph land ["synthetic_data (landing)"]
-    lu[users]
-    lo[orders]
-    li[order_items]
-    lp[products]
-  end
-  pu -->|copy, user_geom set to NULL| su
-  po -->|rows whose user exists| so
-  pi -->|rows whose order and product exist| si
-  pu -.->|CREATE TABLE LIKE<br/>schema only, 0 rows| lu
-  po -.->|CREATE TABLE LIKE| lo
-  pi -.->|CREATE TABLE LIKE| li
-  pp -->|full copy| lp
-  src ==>|Dataflow job reads a bounded sample| job[[generation job]]
-  job ==>|generated rows| lu & lo & li
-  lp -.->|product_id keys| job
-```
+![Terraform copies the public thelook tables into source snapshots and a products table; one generation job reads them and writes users, orders and order_items](../../pipelines/synthetic-llm-dataflow-bigquery/docs/assets/diagrams/thelook-tables.svg)
 
 | Public table | `synthetic_source` | `synthetic_data` | In the relationship model |
 | :-- | :-- | :-- | :-- |
@@ -56,45 +23,28 @@ flowchart LR
 | `products` | — | Full copy, never generated | External parent of `order_items.product_id` |
 | `distribution_centers`, `events`, `inventory_items` | — | — | Not used |
 
-The source snapshots and the landing tables keep the public names, column
-order and types, so the landing schema is exactly the public one. The job
-writes with `create_if_not_exists=false` into these tables and never
-creates a table. GEOGRAPHY values are nulled in the snapshot because the
-generator does not synthesize WKT; a column that is all NULL in the
-reference sample is generated as NULL. `inventory_item_id` has no declared
-relationship, so it is generated as a plain column.
+- The landing schema is exactly the public one: same names, column order and
+  types.
+- The job runs with `create_if_not_exists=false`, so it never creates a table.
+- The snapshot nulls GEOGRAPHY values, because the generator does not write WKT.
+  A column that is all NULL in the sample is generated as NULL.
+- `inventory_item_id` has no declared relationship, so it is a plain column.
 
 The foreign keys come from
 [`config/relationships/gcp_public_fk_example.yaml`](../../pipelines/synthetic-llm-dataflow-bigquery/config/relationships/gcp_public_fk_example.yaml),
 never from table descriptions:
 
-```mermaid
-erDiagram
-  users ||--o{ orders : "user_id"
-  orders ||--o{ order_items : "order_id, user_id (drives)"
-  users ||--o{ order_items : "user_id (implied)"
-  products ||--o{ order_items : "product_id (external)"
-  users {
-    INT64 id PK "identity"
-  }
-  orders {
-    INT64 order_id PK "identity"
-    INT64 user_id FK
-  }
-  order_items {
-    INT64 id PK "identity"
-    INT64 order_id FK
-    INT64 user_id FK
-    INT64 product_id FK
-  }
-  products {
-    INT64 id PK "already landed"
-  }
-```
+| Child | Columns | Parent | Role |
+| :-- | :-- | :-- | :-- |
+| `orders` | `user_id` | `users.id` | Drives the launch: orders are generated from landed users |
+| `order_items` | `order_id`, `user_id` | `orders` | Drives the launch: each item copies the user of its order |
+| `order_items` | `user_id` | `users.id` | Implied by the row above |
+| `order_items` | `product_id` | `synthetic_data.products.id` | External: keys come from the copied table |
 
-Targeting `order_items` launches the whole component in one job: `users`
-first, then `orders` from the user keys that landed, then `order_items` from
-the order keys that landed, with `product_id` drawn from `synthetic_data.products`.
+The primary keys (`users.id`, `orders.order_id`, `order_items.id`) are also
+identity columns, so each row gets a fresh key.
+
+A launch of `order_items` generates all three tables in one job, parents first.
 
 ### Pipeline tables
 
@@ -117,13 +67,11 @@ without a Terraform change.
 
 ### Evaluation tables
 
-`scripts/06_run_evaluation.sh` launches the evaluator, which scores a
-finished run against its sources and writes to `synthetic_data_quality`.
-Terraform creates its four tables from the schema files the evaluator
-ships,
+`scripts/06_run_evaluation.sh` scores a finished run against its sources and
+writes to `synthetic_data_quality`. Terraform creates the evaluator's four
+tables from its own schema files,
 [`packages/sdfb-evaluation/src/sdfb_evaluation/schemas/<table>.schema.json`](../../pipelines/synthetic-llm-dataflow-bigquery/packages/sdfb-evaluation/src/sdfb_evaluation/schemas/),
-partitioned and clustered as `sdfb-eval schemas` creates them, and its two
-views from `views.sql` in the same directory:
+and its two views from `views.sql` in the same directory:
 
 | Table or view | Partitioned on | Clustered by | Holds |
 | :-- | :-- | :-- | :-- |
@@ -145,7 +93,7 @@ select from it.
 | File | Read by | What it sets for this deployment |
 | :-- | :-- | :-- |
 | [`config/relationships/gcp_public_fk_example.yaml`](../../pipelines/synthetic-llm-dataflow-bigquery/config/relationships/gcp_public_fk_example.yaml) | Launcher, `relationships_uri` | Primary keys, identity columns and foreign keys of `users`, `orders`, `order_items`. Point `relationships_uri` at a `gs://` copy to change them without rebuilding the image. |
-| [`config/thresholds.yml`](../../pipelines/synthetic-llm-dataflow-bigquery/config/thresholds.yml) | The job, `thresholds_uri` default, `env=dev` | Severity per rule. PK duplicates and FK orphans are BLOCKERs with a threshold of 0; the job fails when more than 20% of rows fail a BLOCKER rule on `dev` (5% `uat`, 1% `prd`). |
+| [`config/thresholds.yml`](../../pipelines/synthetic-llm-dataflow-bigquery/config/thresholds.yml) | The job, `thresholds_uri` default, `env=dev` | Severity per rule. The job fails when more than 20% of rows fail a BLOCKER rule on `dev` (5% on `uat`, 1% on `prd`). A foreign-key orphan goes to the dead-letter table, but this ratio does not count it. |
 | [`config/generator.yaml`](../../pipelines/synthetic-llm-dataflow-bigquery/config/generator.yaml) | Nobody at runtime: a copy of `packages/sdfb-core/src/sdfb_core/config/generator.yaml`, the file the launcher loads | Every generator default, with what raising or lowering it does. Change a value through a `config_uri` file that sets only that key ([`config/generator.personal.example.yaml`](../../pipelines/synthetic-llm-dataflow-bigquery/config/generator.personal.example.yaml) is one), not by editing this copy, which nothing reads. |
 | [`config/models.yml`](../../pipelines/synthetic-llm-dataflow-bigquery/config/models.yml) | Nobody at runtime: a registry | GCS layout, Hugging Face repository, license and GPU memory of each model. Terraform's `model` variable picks the matching `gcs_uri` as `model_uri`. |
 | [`docker/flex_template_metadata.json`](../../pipelines/synthetic-llm-dataflow-bigquery/docker/flex_template_metadata.json) | `03_build_flex_template.sh` | The Flex Template parameter contract. |
@@ -154,22 +102,16 @@ select from it.
 
 ## Open-weight models: Hugging Face to Cloud Storage
 
-Terraform does not download model weights. A multi-gigabyte download inside
-`terraform apply` would run on the operator's machine, repeat on every
-replacement, and leave nothing useful in the state. Terraform creates what
-the download needs, and `scripts/02_stage_models.sh` runs it once as a Cloud
-Build job in your project:
+**Cloud Build downloads the weights once, and the workers read them from your
+bucket only.** Terraform does not download them, because `terraform apply` would
+pull several gigabytes through the operator's machine at every replacement.
 
-```mermaid
-flowchart LR
-  tf[terraform apply] -->|bucket · synthetic-llm-build-sa<br/>MODEL, MODEL_SOURCE, MODEL_URI| vars[scripts/00_set_variables.sh]
-  vars --> s2[02_stage_models.sh]
-  s2 --> cb[Cloud Build job<br/>runs as synthetic-llm-build-sa]
-  hf[(Hugging Face Hub<br/>model_source = huggingface)] -->|once| cb
-  ms[(ModelScope mirror<br/>model_source = modelscope)] -.->|once| cb
-  cb -->|check files · copy| gcs[(gs://BUCKET/synthetic/models/)]
-  gcs -->|worker setup copies to local disk| w[Dataflow GPU worker<br/>vLLM · HF_HUB_OFFLINE=1]
-```
+1. `terraform apply` creates the bucket and `synthetic-llm-build-sa`, and writes
+   `MODEL`, `MODEL_SOURCE` and `MODEL_URI` to `scripts/00_set_variables.sh`.
+2. `02_stage_models.sh` starts a Cloud Build job as that service account.
+3. The build downloads the files once from Hugging Face (or the ModelScope
+   mirror), checks them and copies them to `gs://BUCKET/synthetic/models/`.
+4. Each Dataflow worker copies them from the bucket to its local disk.
 
 | `model` | Repository (same id on both hubs) | GCS prefix under `synthetic/models/` | License |
 | :-- | :-- | :-- | :-- |
@@ -178,10 +120,9 @@ flowchart LR
 | embedder, always staged | `BAAI/bge-small-en-v1.5` | `embedders/bge-small-en-v1.5/v1/` | MIT |
 
 All three repositories are public and ungated, so the build needs no token.
-It copies only the configuration, tokenizer and `safetensors` files, and
-fails if a checkpoint is incomplete or has no chat template. Workers read the
-weights from the bucket only: the image sets `HF_HUB_OFFLINE=1` and
-`TRANSFORMERS_OFFLINE=1`.
+It copies only the configuration, tokenizer and `safetensors` files. It fails if
+a checkpoint is incomplete or has no chat template. The image sets
+`HF_HUB_OFFLINE=1` and `TRANSFORMERS_OFFLINE=1`.
 
 Alternatives:
 
@@ -191,30 +132,15 @@ Alternatives:
 * **A gated repository.** Store a Hugging Face token in Secret Manager, grant
   `synthetic-llm-build-sa` access, and add it to
   `cloudbuild_stage_models.yaml` as `availableSecrets` (`HF_TOKEN`).
-* **Weights inside the image.** Not used here: the image would grow by the
-  model size, every worker would pull it at startup, and a model change would
-  need an image rebuild.
+
+The image does not carry the weights, because each worker would pull them at
+startup and a new model would need a new image.
 
 ## GPU, machine type and vLLM dtype
 
-Each worker has one GPU. The `gpu` variable picks the machine family and the
-accelerator, and it limits which models can run. Both launches pass it as the
-`gpu` parameter, and the launcher derives the dtype vLLM serves the model with
-from it (`config/generator.yaml`; a `vllm_dtype` set in a `config_uri` file
-wins). A `config_uri` file's `serving.gpu` and `serving.sdk_containers` must
-match the Terraform `gpu` and the launch's experiments (one SDK process per
-worker, `single`): the file wins over the launch's flags in the generation
-record and in the dtype derivation, but not over the machine Terraform set.
-
-```mermaid
-flowchart LR
-  gpu{gpu} -->|l4| l4["NVIDIA L4<br/>compute capability 8.9 · 24 GB"]
-  gpu -->|t4| t4["NVIDIA T4<br/>compute capability 7.5 · 16 GB"]
-  l4 --> g2["G2 machines<br/>g2-standard-8"] --> bf16["vllm_dtype = bfloat16<br/>bf16 checkpoint as shipped"]
-  t4 --> n1["N1 machines<br/>n1-standard-8"] --> fp16["vllm_dtype = float16<br/>explicit downcast"]
-  bf16 --> ok1["gemma4-e4b-it ✓<br/>qwen3-4b ✓"]
-  fp16 --> ok2["qwen3-4b ✓<br/>gemma4-e4b-it ✗"]
-```
+**The `gpu` variable picks the machine family, the accelerator and the models
+that can run.** Each worker has one GPU. Both launches pass `gpu`, and the
+launcher derives the vLLM dtype from it.
 
 | `gpu` | GPU | Machine family (default) | `worker_accelerator` | Models | `vllm_dtype` (derived) |
 | :-- | :-- | :-- | :-- | :-- | :-- |
@@ -225,22 +151,22 @@ Why the dtype depends on the GPU:
 
 * Both checkpoints ship in bf16, which needs compute capability 8.0 or
   higher. An L4 runs them as they are.
-* A T4 cannot run bf16. Qwen is numerically safe in fp16, so the explicit
-  `float16` downcast is what makes it run there.
-* Gemma is not fp16-safe: its activations overflow and it silently emits
-  empty output. The worker refuses `float16` for a Gemma checkpoint, so there
-  is no Gemma-on-T4 configuration. Terraform stops at plan time if you ask for
-  one.
-* `vllm_max_model_len=8192` caps the KV cache. Without it, vLLM sizes it for
-  Qwen's native 262K context (about 36 GiB), which fits neither GPU.
+* A T4 cannot run bf16. Qwen is safe in fp16, so it runs there in `float16`.
+* **Gemma does not run on a T4.** Its activations overflow in fp16 and it writes
+  empty output without an error. The worker refuses `float16` for Gemma, and
+  Terraform stops at plan time.
+* `vllm_max_model_len=8192` caps the KV cache. Without it, vLLM sizes the cache
+  for Qwen's native 262K context (about 36 GiB), which fits neither GPU.
 
-`machine_type` can be any size of the family (`g2-standard-4` to `-16` all
-carry one L4), and Terraform rejects a machine type from the other family.
-The T4 driver pin `:5xx` follows Dataflow's guidance for vLLM. Check that
-`region` offers the GPU and that you have quota for it. Terraform writes
-`GPU`, `MACHINE_TYPE`, `ACCELERATOR` and `LAUNCHER_MACHINE_TYPE`
-(`e2-standard-8`, the Flex launcher VM) to `scripts/00_set_variables.sh`,
-and both launches use them.
+Machine and driver:
+
+* `machine_type` can be any size of the family (`g2-standard-4` to `-16` all
+  carry one L4). Terraform rejects one from the other family.
+* The T4 driver pin `:5xx` follows Dataflow's guidance for vLLM.
+* Check that `region` offers the GPU and that you have quota for it.
+* A `config_uri` file wins over the launch's flags, but not over the machine that
+  Terraform set. Keep its `serving.gpu` equal to the Terraform `gpu`, and its
+  `serving.sdk_containers` at `single`.
 
 ## Bill of resources created by this script
 
@@ -248,7 +174,7 @@ and both launches use them.
 | :-- | :-: | :-- |
 | Project services | — | Artifact Registry, BigQuery (+ Storage API), Cloud Build, Compute, Dataflow, IAM, Logging, Monitoring, Storage. Never disabled on destroy. |
 | Docker registry | `synthetic-llm-containers` | Artifact Registry repo for the single launcher + GPU worker image. The build service account can write, the Dataflow service account can read. Keeps the 3 latest versions. |
-| Service account | `synthetic-llm-dataflow-sa` | Flex Template launcher and Dataflow workers of the generation and the evaluation jobs: Dataflow worker/developer, BigQuery data editor, job user and read session user, Storage object admin, metrics and log writer. See [Evaluation permissions](#evaluation-permissions). |
+| Service account | `synthetic-llm-dataflow-sa` | Launcher and workers of the generation and the evaluation jobs. Roles: Dataflow worker and developer; BigQuery data editor, job user and read session user; Storage object admin; metrics and log writer. See [Evaluation permissions](#evaluation-permissions). |
 | Service account | `synthetic-llm-build-sa` | Cloud Build identity for `01_build_and_push_container.sh` and `02_stage_models.sh`: log writer, Storage object admin, Artifact Registry writer. |
 | BigQuery datasets | `synthetic_source`, `synthetic_data` | Source snapshots and landing tables, see [Tables](#tables-what-comes-from-thelook_ecommerce). |
 | BigQuery datasets | `synthetic_data_quality`, `synthetic_rag` | One per directory in `config/bq_schema/`. |
@@ -279,6 +205,7 @@ across locations.
 | `gpu` | `string` | Optional. `l4` (default, G2, dtype `bfloat16`) or `t4` (N1, dtype `float16`, `qwen3-4b` only); the launcher derives the dtype from `gpu`. See [GPU, machine type and vLLM dtype](#gpu-machine-type-and-vllm-dtype). |
 | `machine_type` | `string` | Optional. A machine type of the GPU's family. Default `g2-standard-8` for `l4`, `n1-standard-8` for `t4`. |
 | `num_rows` | `number` | Optional. Rows for the root table `users`. Default `1000`. |
+| `config_uri` | `string` | Optional. `gs://` path to a generator config file. Default empty. |
 | `launch_job` | `bool` | Optional. Default `false`. `true` launches the generation job from Terraform. |
 | `destroy_all_resources` | `bool` | Optional. Default `true`: `terraform destroy` also removes table contents and the bucket. Use `false` for anything you want to keep. |
 
@@ -299,15 +226,6 @@ across locations.
    and `./scripts/03_build_flex_template.sh`.
 4. Launch the job, either way:
 
-   ```mermaid
-   flowchart LR
-     a[terraform apply] --> b[01 image] --> c[02 models] --> d[03 template]
-     d --> e1[04_run_dataflow.sh<br/>gcloud]
-     d --> e2[terraform apply<br/>-var launch_job=true]
-     e1 & e2 --> f[05_verify_run.sh RUN_ID]
-     e1 & e2 --> g[06_run_evaluation.sh RUN_ID<br/>same template, CPU]
-   ```
-
    * **gcloud:** `./scripts/04_run_dataflow.sh [NUM_ROWS]` prints the `RUN_ID`.
    * **Terraform:** `terraform apply -var launch_job=true`. The run id is the
      job name without the `sdfb-` prefix (`thelook-tf-…`). Both launches pass
@@ -316,31 +234,30 @@ across locations.
      without `launch_job` once the job is done.
 5. `./scripts/05_verify_run.sh RUN_ID` checks row counts, primary-key
    duplicates, foreign-key orphans and the `validation_runs` verdicts.
-6. `./scripts/06_run_evaluation.sh RUN_ID` scores the run once its job is
-   done: a CPU-only job from the same template (`sdfb_job=evaluation`) that
-   writes the [evaluation tables](#evaluation-tables). It finds the
-   generation job by its name, `sdfb-RUN_ID` (pass the job id as a second
-   argument otherwise). `EVALUATION_MACHINE_TYPE` (default `e2-standard-8`)
-   and `EVALUATION_MAX_WORKERS` (default 2) size its workers; the launcher VM
-   is an `e2-standard-8`.
+6. When the job is done, `./scripts/06_run_evaluation.sh RUN_ID` scores the run
+   and writes the [evaluation tables](#evaluation-tables). It runs on CPU workers.
+   * It finds the generation job by its name, `sdfb-RUN_ID`. Otherwise pass the
+     job id as a second argument.
+   * `EVALUATION_MACHINE_TYPE` (default `e2-standard-8`) and
+     `EVALUATION_MAX_WORKERS` (default 2) size its workers.
 
 The account that runs the scripts needs permission to act as both service
 accounts (`roles/iam.serviceAccountUser`) and quota for the chosen GPU in `region`.
 
 ### Evaluation permissions
 
-The evaluation runs as `synthetic-llm-dataflow-sa`, like the generation, and
-needs no role of its own. `roles/dataflow.developer` includes every
-permission of `roles/dataflow.viewer`, which the evaluator uses to read the
-generation job's start and end; BigQuery data editor reads the sources and
-the landing tables, writes the evaluation tables and creates table
-snapshots; read session user opens Storage Read API sessions (without it the
-evaluator pages through the rows, more slowly). Not granted:
-`bigquery.tables.deleteSnapshot`, which only `roles/bigquery.dataOwner` and
-above carry and which the evaluator needs to pin each source as of the
-generation job with an expiring snapshot. The evaluation then reads the
-sources as they are, with a warning on its row. Here that is the same data:
-the sources are snapshots Terraform made, which no job writes.
+The evaluation runs as `synthetic-llm-dataflow-sa` and needs no role of its own:
+
+| Role it already has | What the evaluator does with it |
+| :-- | :-- |
+| `roles/dataflow.developer` | Reads the generation job's start and end |
+| `roles/bigquery.dataEditor` | Reads the sources and landing tables, writes the evaluation tables |
+| `roles/bigquery.readSessionUser` | Opens Storage Read API sessions. Without it the evaluator pages the rows, more slowly |
+
+**Expect one warning about an unpinned source.** An expiring source snapshot
+needs `bigquery.tables.deleteSnapshot`, which `roles/bigquery.dataEditor` does
+not have. The evaluator then reads the sources as they are now. Here that is the
+same data, because no job writes these snapshots.
 
 ## Scripts generation
 

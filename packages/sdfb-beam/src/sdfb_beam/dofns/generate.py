@@ -288,7 +288,7 @@ class GenerateRecordsDoFn(beam.DoFn):
     self._yielded = Metrics.counter("generation", "yielded")
     self._failed = Metrics.counter("generation", "failed")
     self._batch_seconds = Metrics.distribution("generation", "batch_msec")
-    # NULL policy (ruling B, design 2026-09-11 §4 / ADR 0037): keys
+    # NULL policy (ADR 0037, ruling B): keys
     # dropped pre-generate for lacking a candidate on a non-nullable
     # conditional edge. See `_filter_unmatched_keys`.
     self._keys_unmatched = Metrics.counter("fanout", "keys_unmatched")
@@ -579,7 +579,7 @@ class GenerateRecordsDoFn(beam.DoFn):
                              batch_id: int,
                              n: int,
                              attempt_fields: dict | None = None):
-    """NULL policy (ruling B, design 2026-09-11 §4 / ADR 0037): a key
+    """NULL policy (ADR 0037, ruling B): a key
         with no candidate on a NON-nullable `ctx.fanout["conditional"]`
         edge never reaches the engine — a nullable edge's NULL-fill is
         the engine's own concern (`sdfb_core.engines.base.generate_for_

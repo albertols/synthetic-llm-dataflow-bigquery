@@ -1,46 +1,34 @@
 ---
 name: reference-data
-description: Recipe for the live BQ SELECT reference read + the canonical digest that captures which reference rows a job saw, for provenance. Load when working on `sdfb_beam/io/bq_read.py` or anything that consumes reference rows.
+description: Recipe for the live BQ SELECT reference read + the canonical digest that captures which reference rows a job saw, for provenance. Load when working on `sdfb_beam/io/bq_sources.py`, `sdfb_beam/io/digest.py` or anything that consumes reference rows.
 ---
 
 # Skill — reference data + provenance digest
 
-Reference rows are pulled live every job (no caching). The digest captures *what was pulled* so a run can be re-traced even if the underlying table has changed.
+**Every job reads its reference rows live, without a cache.** The digest records *which rows* it read, so you can trace a run after the table has changed.
 
 ## Read
 
-```python
-ref_rows = (
-    p
-    | "ReadReference" >> beam.io.ReadFromBigQuery(
-        query=(
-            f"SELECT * FROM `{args.table}` AS ref "
-            f"ORDER BY FARM_FINGERPRINT(TO_JSON_STRING(ref)) "
-            f"LIMIT {args.reference_rows}"
-        ),
-        use_standard_sql=True,
-    )
-)
+The launcher reads the rows with the BigQuery client (`load_reference_rows` in `sdfb_beam/io/bq_sources.py`), not with `beam.io.ReadFromBigQuery`:
+
+```sql
+SELECT * FROM `<table>` AS ref
+ORDER BY FARM_FINGERPRINT(TO_JSON_STRING(ref))
+LIMIT <reference_rows_limit>
 ```
 
-Default N = 10_000 (override via `--reference_rows`). The `FARM_FINGERPRINT`
-ordering is mandatory: a bare `LIMIT` returns a storage-contiguous slice
-(2026-07-15 run: 51 % of the sample from one load batch → column
-misclassification + skewed fidelity), while fingerprint ordering spreads the
-sample across the table *deterministically* — same table contents ⇒ same
-sample ⇒ stable `reference_digest`. PII columns are NOT masked in M1
-(DEV-only assumption); revisit before any PRD use.
-
-REF: https://beam.apache.org/releases/pydoc/current/apache_beam.io.gcp.bigquery.html
+- The default is 10,000 rows (`sampling.reference_rows_limit`, `--reference_rows_limit`).
+- **The `FARM_FINGERPRINT` order is mandatory.** A bare `LIMIT` returns one contiguous slice of storage. In the run of 2026-07-15, 51 % of the sample came from one load batch, and columns were classified wrongly.
+- The order is deterministic: the same table contents give the same sample and the same `reference_digest`.
+- **PII columns are NOT masked.** This was a DEV-only assumption. Decide on it before any PRD use.
 
 ## Canonical digest
 
 ```python
-def compute_canonical_digest(rows: Iterable[dict]) -> str:
+def compute_reference_digest(rows: Iterable[dict]) -> str:
     """SHA-256 of canonical-encoded reference rows.
 
-    Sorting + hashing makes this associative-by-construction, so it works
-    as the extract step of a CombineFn.
+    Sorting first makes the digest independent of the read order.
     """
     sorted_rows = sorted(
         rows,
@@ -52,24 +40,15 @@ def compute_canonical_digest(rows: Iterable[dict]) -> str:
     return h.hexdigest()
 ```
 
-Use `beam.CombineGlobally(compute_canonical_digest)` or wrap as a `CombineFn` if memory becomes a concern at higher N.
+The digest lands in `validation_runs.reference_digest`, next to `reference_table`. The evaluator uses it to check that it draws the same sample.
 
-## Provenance fields written to `validation_runs`
+## Trade-off of the live read
 
-| Column | Type | Source |
-|---|---|---|
-| `reference_digest` | STRING | the SHA-256 above |
-| `reference_row_count` | INT64 | `len(rows)` |
-| `reference_query_id` | STRING | Beam's BQ read job id |
-| `reference_pulled_at` | TIMESTAMP | wall-clock at read start |
-| `reference_table` | STRING | the source table FQN |
+Two jobs see different reference rows when the table changed between them.
 
-## Live-SELECT trade-off (worth flagging)
-
-Non-deterministic across runs — two consecutive jobs may see different reference rows. Implications:
-- **SDMetrics fidelity (M2)** must compare digest before comparing scores — different reference ⇒ scores incomparable.
-- **Debug repro** uses the digest as the lookup key. If a row generated yesterday looked different, check the digest first.
-- **CI determinism** uses a fixture instead of live SELECT (the `FakeModelClient` reads a frozen reference parquet for deterministic tests).
+- **Compare digests before you compare scores.** With different reference rows, two fidelity scores are not comparable.
+- **To reproduce a run**, check its digest first.
+- **Tests use fixtures**, not a live read.
 
 ## Current implementation
 
@@ -82,5 +61,4 @@ ADR: [`docs/adr/0005-live-select-reference-data.md`](../../docs/adr/0005-live-se
 
 ## References
 
-- BigQueryIO Read: https://beam.apache.org/releases/pydoc/current/apache_beam.io.gcp.bigquery.html
-- BQ JSON schema file: https://docs.cloud.google.com/bigquery/docs/schemas#creating_a_JSON_schema_file
+- `FARM_FINGERPRINT`: https://docs.cloud.google.com/bigquery/docs/reference/standard-sql/hash_functions#farm_fingerprint

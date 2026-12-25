@@ -132,11 +132,11 @@ export const STAGES: readonly Stage[] = [
     kind: "store",
     icon: Database,
     phase: "read",
-    summary: "The real table: its DDL and a bounded sample are all the job reads.",
+    summary: "The real table: the job copies a bounded sample and measures the rest with aggregates.",
     quote: {
-      text: "the real BigQuery table being imitated; only its DDL and a bounded sample (≤10k rows) are ever read.",
-      source: "README.md",
-      anchor: "glossary",
+      text: "The real BigQuery table to imitate. The job copies a bounded sample of it, and measures the whole table with aggregate queries.",
+      source: "docs/GLOSSARY.md",
+      anchor: "data-and-generation",
     },
     concept: "intro:source-table",
     chips: ({ facets }) =>
@@ -170,9 +170,9 @@ export const STAGES: readonly Stage[] = [
     phase: "read",
     summary: "A per-column profile measured once, driver-side, and persisted.",
     quote: {
-      text: "the persisted per-column profile (entropy, deciles, null/empty fractions, temporal mixes) measured once driver-side; workers never query it.",
-      source: "README.md",
-      anchor: "statistical-concepts",
+      text: "The stored profile of each source column: entropy, deciles, NULL share, dates.",
+      source: "docs/GLOSSARY.md",
+      anchor: "statistics",
     },
     concept: "intro:source-table-stats",
     chips: () =>
@@ -190,9 +190,9 @@ export const STAGES: readonly Stage[] = [
     phase: "generate",
     summary: "Rows become text chunks and unit vectors; an exact index retrieves exemplars.",
     quote: {
-      text: "FAISS `IndexFlatIP` (exact inner product over L2-normalized vectors = cosine; deterministic, single-threaded search) holds ≤1,024 vectors per worker (`--rag_row_docs_limit`, default 1,024).",
-      source: "README.md",
-      anchor: "generation-engines",
+      text: "Finds typical rows in an exact vector index and puts them in the prompt.",
+      source: "docs/DESIGN.md",
+      anchor: "2-engines-and-the-llm-as-a-distribution-estimator",
     },
     concept: "intro:rag",
     chips: () =>
@@ -211,7 +211,7 @@ export const STAGES: readonly Stage[] = [
     phase: "generate",
     summary: "vLLM builds bounded value pools once; NumPy samples every row.",
     quote: {
-      text: "the LLM is asked what values a column can take, once, and rows are then sampled without it.",
+      text: "the engine asks the LLM once which values a column can take, and then samples rows without it.",
       source: "docs/DESIGN.md",
       anchor: "2-engines-and-the-llm-as-a-distribution-estimator",
     },
@@ -227,7 +227,7 @@ export const STAGES: readonly Stage[] = [
     phase: "guard",
     summary: "Four gates; every reject goes to the DLQ with its reason.",
     quote: {
-      text: "no row is dropped silently; every rejection is queryable with its reason, and the audit row lands even when the run fails.",
+      text: "no row is dropped silently. Every rejection has a reason you can query, and the summary row lands even when the run fails.",
       source: "docs/DESIGN.md",
       anchor: "7-validation-and-the-dead-letter-queue",
     },

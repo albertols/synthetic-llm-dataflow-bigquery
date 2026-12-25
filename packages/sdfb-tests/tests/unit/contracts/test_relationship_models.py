@@ -280,7 +280,7 @@ class TestWaves:
 
 
 class TestEdgeRoles:
-  """Design 2026-09-10 (ADR 0036): one DRIVING edge per child — the
+  """ADR 0036: one DRIVING edge per child — the
     parent whose keys the child is generated from; every other enforced
     in-model edge must be IMPLIED (its columns are carried by the driving
     parent from that other parent), else the launch stops. Today the

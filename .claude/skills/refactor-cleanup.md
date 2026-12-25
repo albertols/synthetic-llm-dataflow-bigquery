@@ -5,7 +5,7 @@ description: Recipe to follow whenever deleting or renaming any file, symbol, or
 
 # Skill — refactor cleanup
 
-Whenever you delete a file, rename a symbol, retire an image tag, or move content between docs: assume the rest of the repo still references the old name. Confirm; don't guess.
+You delete a file, rename a symbol, retire an image tag or move content between docs. Assume that the rest of the repo still uses the old name. Confirm; don't guess.
 
 ## Workflow
 
@@ -19,28 +19,17 @@ Whenever you delete a file, rename a symbol, retire an image tag, or move conten
        --exclude-dir=adr --exclude-dir=releases
    ```
 
-2. **Update every match** in the same commit as the deletion / rename. Don't leave "I'll fix it later" — drift compounds.
+2. **Update every match** in the same commit as the deletion or rename. Do not leave it for later.
 
 3. **Register the removed name in `.github/drift-check.txt`** so CI catches future regressions. Format: one literal string per line; comments start with `#`. Group new entries under a dated comment block (e.g. `# 2026-05-19 — <reason>`).
 
-4. **Maintenance**: entries that have been clean for ≥ 1 month can be removed from `.github/drift-check.txt`. The goal is to catch fresh drift, not maintain a memorial.
+4. **Maintenance**: entries that have been clean for ≥ 1 month can be removed from `.github/drift-check.txt`. The list is there to catch fresh drift.
 
-5. **Historical references in ADRs and release reports are OK** — `docs/adr/` and `docs/releases/` are excluded from the CI grep by design, because past decisions and release reports legitimately mention what was removed and why. A quote in a record is never reworded to satisfy the grep.
+5. **Historical references in ADRs and release reports are OK** — The CI grep excludes `docs/adr/` and `docs/releases/` by design, because they say what was removed and why. Never reword a quote in a record to satisfy the grep.
 
-## Why this skill exists
-
-After the M1 §10 rewrite (single image, CI-driven builds) on 2026-05-19, several docs still referenced the retired GPU Dockerfile + local build scripts. The user flagged it. This recipe + the CI drift check is the durable fix.
-
-## Mechanisms — context-token cost recap
-
-| Mechanism | Token cost | When it fires | Defense level |
-|---|---|---|---|
-| `.github/workflows/ci.yml` drift step | 0 (CI-side) | every push / PR | hard gate |
-| `.github/drift-check.txt` patterns | 0 unless read | static config | the list of forbidden strings |
-| This skill | ~0 until loaded | when I deliberately load it | reminder for me |
-| CLAUDE.md anti-pattern line | ~1 line | always loaded | sets expectations |
+6. **Look for quoted text too.** GUI tests compare quotes and `path:line` citations word for word: `git grep -n "<file name>" -- gui scripts packages`. Then run `uv run python scripts/doc/check_docs.py`, which finds broken links and anchors.
 
 ## See also
 
 - [ADR 0007 (DRY)](../../docs/adr/0007-dry-documentation-policy.md) — link-don't-duplicate.
-- The drift-check workflow step in `.github/workflows/ci.yml`.
+- The drift-check step in `.github/workflows/ci.yml` is a hard gate on every push and PR.

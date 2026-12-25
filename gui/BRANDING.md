@@ -1,131 +1,73 @@
-# Synthetic Platform — branding
+# Synthetic Platform: branding
 
-**Claim: a dark, near-black console with Beam-orange and GCP-blue accents,
-every colour a measured token, and no one else's marks in the product
-identity. A deployment may bring its own brand as a pack that changes the
-surfaces, ink and accents, never the product's name, mark or chart palette.**
+**Claim: the GUI has its own brand, dark with Beam orange and GCP blue. A deployment can add another one as a pack.** A pack changes surfaces, text and accents. It never changes the product's name, its mark or the chart colours.
 
 ## Name and mark
 
-- The product is **Synthetic Platform**. Never "Apache Beam …", never a name
-  that implies an Apache, Google or Orange product.
-- The mark (`apps/web/src/app/ProductMark.tsx`, `apps/web/public/favicon.svg`)
-  is original artwork: a solid circle (the real sample) overlapped by a dashed
-  twin (its synthetic copy).
-- **Apache Beam™** is a trademark of The Apache Software Foundation. The name
-  and the firefly mascot refer to Apache Beam only, unmodified, with the TM
-  attribution (shown in the footer). The mascot is available at
-  `/assets/beam-firefly-mascot.png` for pages that identify Beam; it never
-  stands for this product.
-- The **Apache Beam logo** appears, unaltered, only as a link to
-  <https://beam.apache.org/> (the ASF's terms for its logos): in the top bar's
-  "Built with" links and on the Beam stages of the INTRO pipeline strip.
-- Google Cloud product icons appear only inside diagrams, per Google's icon
-  library: the repo's draw.io figures and the INTRO pipeline strip (BigQuery
-  stages; the Data Analytics icon, Dataflow's, on the launcher stage). The top
-  bar names **Dataflow** in text. The vLLM logo marks the GPU stage. Files,
-  sources and terms: `ATTRIBUTION.md`.
-- The CONFIG "amp" is an **original neutral dark console with text-labelled
-  knobs** and Beam-orange accents. It does not reproduce Orange Amps' trade
-  dress: no pictogram-only legends, no orange tolex, no crest, wordmark or
-  slogan.
+- **The product is Synthetic Platform.** Never use a name that suggests an Apache, Google or Orange product.
+- **The mark is original:** a solid circle for the real sample, and a dashed twin for its synthetic copy (`apps/web/src/app/ProductMark.tsx`, `apps/web/public/favicon.svg`).
+- **The CONFIG amp is original too:** a neutral dark console with text labels on its knobs. It does not copy the trade dress of Orange Amps: no legends with only pictograms, no orange tolex, no crest, wordmark or slogan.
+
+### Third-party marks only identify
+
+Each mark names its own owner and nothing else. Show it unaltered: no new colours, no crop, no distortion. Keep it apart from the product's mark and name. [Attribution](ATTRIBUTION.md) has the files, the sources and the terms.
+
+| Mark                              | Where it may appear                                                                                     |
+| :-------------------------------- | :------------------------------------------------------------------------------------------------------ |
+| Apache Beam™ name, firefly mascot | only to identify Apache Beam, with the ™ notice in the footer; the mascot never stands for this product |
+| Apache Beam logo                  | only as a link to <https://beam.apache.org/>: the top bar and the INTRO pipeline strip                  |
+| Google Cloud icons                | only in diagrams: the repository's figures and the INTRO strip                                          |
+| Dataflow                          | as text in the top bar                                                                                  |
+| vLLM logo                         | the GPU stage of the INTRO strip                                                                        |
+| the logo of a pack                | beside the product name, after a divider                                                                |
 
 ## Brands and modes
 
-The appearance is two independent choices, stored per browser: a **brand**
-(the build's packs) and a **mode** (dark, light, or the system's). `<html>`
-carries both, `data-brand` and `data-theme`; `tokens.css` holds the committed
-brand, `beam-dataflow`, and each other pack overrides a set of its tokens per
-mode. The top bar's palette button (the "More" menu below 1180 px) lists both
-as labelled radio groups.
+The palette button of the top bar has two independent choices, stored in the browser. Below 1360 px it is under "More".
 
-```mermaid
-flowchart LR
-  classDef cpu   fill:#1baf7a,color:#fff,stroke:#127a55
-  classDef store fill:#2a78d6,color:#fff,stroke:#1d5599
-  classDef data  fill:#6b7280,color:#fff,stroke:#4b5563
+| Choice    | Values                                      | On `<html>`  |
+| :-------- | :------------------------------------------ | :----------- |
+| **brand** | `beam-dataflow`, and each pack of the build | `data-brand` |
+| **mode**  | dark, light, or the system's                | `data-theme` |
 
-  C[("📄 src/brands/beam-dataflow<br/>committed")]:::store
-  L[("📄 src/brands/local/ID<br/>git-ignored")]:::store
-  P["⚙️ brandPacks plugin<br/>checks · picks the default"]:::cpu
-  H[("📄 index.html<br/>brand list · pack tokens")]:::store
-  S["⚪ localStorage<br/>brand · theme"]:::data
-  I["⚙️ theme-init.js<br/>before the first paint"]:::cpu
-  R["⚪ html<br/>data-brand · data-theme"]:::data
-
-  C --> P
-  L --> P
-  P -->|"build"| H
-  H --> I
-  S --> I
-  I --> R
-```
-
-_The build finds the packs, checks them and writes the brand list and the
-packs' tokens into `index.html`; `public/theme-init.js` reads that list and the
-stored choices and stamps `<html>` before any paint, so no reader sees the
-default flash. With no local pack, the build carries `beam-dataflow` alone and
-writes no token overrides._
+- `tokens.css` holds the tokens of `beam-dataflow`. A pack overrides some of them, for each mode.
+- The build checks the packs and writes their list and tokens into `index.html`.
+- `public/theme-init.js` sets both attributes before the first paint, so the default brand never flashes.
 
 ### The default brand
 
-```mermaid
-flowchart TD
-  classDef cpu   fill:#1baf7a,color:#fff,stroke:#127a55
-  classDef data  fill:#6b7280,color:#fff,stroke:#4b5563
+The first row that applies gives the default:
 
-  A{"VITE_DEFAULT_BRAND<br/>set at build time?"}:::data
-  B["⚙️ that pack<br/>unknown id fails the build"]:::cpu
-  C{"packs saying<br/>default: true"}:::data
-  D["⚙️ that pack"]:::cpu
-  E["⚙️ the build fails"]:::cpu
-  F["⚙️ beam-dataflow"]:::cpu
+| Order | At build time                  | Default                                  |
+| ----: | :----------------------------- | :--------------------------------------- |
+|     1 | `VITE_DEFAULT_BRAND` is set    | that pack; an unknown id fails the build |
+|     2 | one pack has `"default": true` | that pack; two or more fail the build    |
+|     3 | neither                        | `beam-dataflow`                          |
 
-  A -->|"yes"| B
-  A -->|"no"| C
-  C -->|"one"| D
-  C -->|"two or more"| E
-  C -->|"none"| F
-```
-
-_One panel per way the default is set. A reader's stored brand still wins over
-the default; a stored brand the build no longer carries (its pack removed)
-falls back to the default, in `theme-init.js` and in the app alike
-(`src/lib/theme.test.ts` runs both)._
+The brand that a reader chose wins over the default. If the build no longer has that brand, the reader sees the default.
 
 ### Brand packs
 
-A pack is a folder named after its id, holding `brand.json` and its logo
-files. The committed packs live in `apps/web/src/brands/<id>/`; a
-deployment's own pack goes in **`apps/web/src/brands/local/<id>/`**, which git
-ignores, so a deployment's brand never reaches the repository.
+A pack is a folder with `brand.json` and its logo files. **Put your own in `apps/web/src/brands/local/<id>/`:** git ignores it, so your brand never reaches the repository. The committed packs are in `apps/web/src/brands/<id>/`.
 
-| Key          | Required | What                                                                                                                                      |
-| :----------- | :------- | :---------------------------------------------------------------------------------------------------------------------------------------- |
-| `id`         | yes      | lower-case letters, digits, hyphens; the folder's name; the value of `data-brand`                                                         |
-| `name`       | yes      | what the menu lists and the top bar prints beside the logo (at most 40 characters)                                                        |
-| `default`    | no       | `true`: the build's default brand (see above)                                                                                             |
-| `themeColor` | yes      | `{ "dark": "#rrggbb", "light": "#rrggbb" }`, the browser's `theme-color` per mode                                                         |
-| `logo`       | no       | `{ "light": file, "dark": file, "plate"?: "#rrggbb", "wordmark"?: true }`: SVG, PNG or WebP in the folder, ≤ 64 KiB, inlined by the build |
-| `tokens`     | no       | `{ "dark": { "--token": colour }, "light": { … } }`: the page's tokens this brand overrides                                               |
-| `nav`        | no       | the same shape, re-scoped inside the top bar (`[data-app-header]`)                                                                        |
+| Key          | Required | What                                                                                                        |
+| :----------- | :------- | :---------------------------------------------------------------------------------------------------------- |
+| `id`         | yes      | the name of the folder: lower-case letters, digits and hyphens, 40 characters at most                       |
+| `name`       | yes      | the text in the menu and beside the logo, 40 characters at most                                             |
+| `default`    | no       | `true` makes it the default brand of the build                                                              |
+| `themeColor` | yes      | `{ "dark": "#rrggbb", "light": "#rrggbb" }`, the browser's `theme-color`                                    |
+| `logo`       | no       | `{ "light": file, "dark": file, "plate"?: "#rrggbb", "wordmark"?: true }`: SVG, PNG or WebP, 64 KiB at most |
+| `tokens`     | no       | `{ "dark": { "--token": colour }, "light": { … } }`: the page tokens it overrides                           |
+| `nav`        | no       | the same shape, for the top bar only                                                                        |
 
-Colours are `#rrggbb` or `rgb(r g b / a)`. A pack may override the surfaces,
-ink, accent, link, focus ring, the text colours that must keep their contrast
-on its surfaces (CPU, GPU, Beam and status text), the chart frame (surface,
-grid, axis, diverging midpoint) and `--nav-bg`, which paints the top bar (it
-is transparent in `beam-dataflow`, so the bar shows the page through its
-blur). The lists are `PAGE_TOKENS` and `NAV_TOKENS` in
-`apps/web/src/brands/types.ts`; anything else is refused. The chart slots, the
-sequential and diverging ramps and the status hues are shared by every brand:
-they are validated once, below. Beam's stages keep Beam orange (`--beam`) in
-every brand. A logo is shown beside the product name, after a divider, never
-inside the product's link or name; `plate` puts a backing colour behind a mark
-drawn for a light background, and `wordmark: true` drops the name text for a
-logo that spells it. A pack's `$comment` key is ignored.
+- **Colours** are `#rrggbb` or `rgb(r g b / a)`.
+- **What a pack may override:** surfaces, text, accent, links, the focus ring, the frame of a chart and `--nav-bg`, the top bar. The lists are `PAGE_TOKENS` and `NAV_TOKENS` in `apps/web/src/brands/types.ts`. The build refuses anything else.
+- **What every brand shares:** the chart slots, the colour ramps, the status hues, and Beam orange (`--beam`) for the Beam stages.
+- **`plate`** puts a colour behind a logo that was drawn for a light background. **`wordmark: true`** hides the name when the logo spells it.
+- **An SVG logo** with a script, an event handler or an external reference is refused.
+- **`$comment`** is ignored.
 
-A fictitious example, the test fixture
-`apps/web/src/test/fixtures/brands/acme/brand.json` (trimmed):
+An invented example, shortened from `apps/web/src/test/fixtures/brands/acme/brand.json`:
 
 ```json
 {
@@ -142,59 +84,33 @@ A fictitious example, the test fixture
 }
 ```
 
-To add a deployment's brand:
+To add your own brand:
 
-1. Create `apps/web/src/brands/local/<id>/` with `brand.json` and the logo
-   files, and a note of where the logos came from and on what terms.
-2. Run `npm test`. `src/brands/brandPacks.test.ts` and
-   `src/brands/brandContrast.test.ts` read every pack on the machine; a pack
-   that is malformed, or a colour that misses a ratio below, fails there with
-   the token and the ratio.
-3. Make it the default with `"default": true`, or at build time:
-   `VITE_DEFAULT_BRAND=<id> npm run build` (the environment or an
-   `apps/web/.env` file; it wins over the pack's own `default`).
-4. Build and serve as usual (`npm run build && npm start`, or the
-   `Dockerfile`, whose build context then carries the pack).
+1. Create `apps/web/src/brands/local/<id>/` with `brand.json`, the logo files, and a note on their source and terms.
+2. Run `npm test`. A wrong pack fails there, and so does a colour below a ratio in the next table. The message names the token and the ratio.
+3. Make it the default: set `"default": true`, or build with `VITE_DEFAULT_BRAND=<id> npm run build`. An `apps/web/.env` file works too.
+4. Build and start as usual: `npm run build && npm start`, or the `Dockerfile`.
 
 ### Contrast for every pack
 
-`src/brands/brandContrast.test.ts` computes, for every pack present (the
-committed one, the test fixture and any local pack) in both modes, the
-`tokens.css` values with the pack's overrides on top, and holds them to WCAG
-2.2 AA where the tables below hold `beam-dataflow`:
+`src/brands/brandContrast.test.ts` computes these ratios for each pack on the machine, in both modes (WCAG 2.2 AA):
 
-| Check                                                                                                                            | Minimum |
-| :------------------------------------------------------------------------------------------------------------------------------- | ------: |
-| `--text-1/2/3` on the page, `--surface-1/2/3`                                                                                    | 4.5 : 1 |
-| accent text, links, CPU / GPU / Beam text, status text on the page, `--surface-1/2`                                              | 4.5 : 1 |
-| accent text on `--accent-soft`, links on `--info-soft`, status, CPU, GPU and Beam text on its own 14 % tint, over the same three | 4.5 : 1 |
-| `--accent-fg` on `--accent` (button labels)                                                                                      | 4.5 : 1 |
-| the top bar's ink on the bar, and on its `--surface-3`; its link on `--info-soft`                                                | 4.5 : 1 |
-| `--control-border` on the page and `--surface-1/2`; `--focus-ring` there, on `--surface-3` and on the bar                        |   3 : 1 |
+| Check                                                                                                     | Minimum |
+| :-------------------------------------------------------------------------------------------------------- | ------: |
+| `--text-1/2/3` on the page and `--surface-1/2/3`                                                          | 4.5 : 1 |
+| accent, link, CPU, GPU, Beam and status text on the page and `--surface-1/2`                              | 4.5 : 1 |
+| the same text on its own tint, over the same three: `--accent-soft`, `--info-soft`, or 14 % of its colour | 4.5 : 1 |
+| `--accent-fg` on `--accent`, the label of a button                                                        | 4.5 : 1 |
+| the text of the top bar on the bar and on its `--surface-3`; its link on `--info-soft`                    | 4.5 : 1 |
+| `--status-serious-text` on the bar's `--surface-3`                                                        | 4.5 : 1 |
+| `--control-border` on the page and `--surface-1/2`                                                        |   3 : 1 |
+| `--focus-ring` there, on `--surface-3` and on the bar                                                     |   3 : 1 |
 
-The ratios are computed, not typed into a table: a local pack needs no row in
-this public file. The chart slots stay as validated below; on a pack's chart
-surface a slot may fall under 3 : 1 as some do in light mode, and the "View
-data" table is the relief channel there too. `e2e/brand.spec.ts` then runs
-axe on INTRO and EVALUATION in every brand and mode the build carries (and the
-other specs run it in the build's default brand), which also sees layered
-backgrounds this table cannot list, such as a pill inside a selected row.
-
-### Third-party marks only identify
-
-The Apache Beam logo, the Dataflow name, the Google Cloud icons, the vLLM logo
-and a pack's logo each identify their own owner and nothing else: shown
-unaltered (no recolouring, cropping or distortion), apart from the product's
-mark and name, and only where their owners' terms allow (`ATTRIBUTION.md`
-quotes them).
+A chart slot can be below 3 : 1 on the chart surface of a pack, as in light mode here. The "View data" table then has the values. `e2e/brand.spec.ts` also runs axe on INTRO and EVALUATION, in each brand and mode of the build.
 
 ## Palette (tokens: `apps/web/src/styles/tokens.css`)
 
-These are the committed brand's tokens, `beam-dataflow`, the default for any
-Apache Beam or Dataflow user.
-
-Brand hues: Beam orange `#eb6834`, GCP blue `#2a78d6`, aqua `#1baf7a`
-(CPU, healthy), purple `#7a3fd1` (GPU), slate `#6b7280`.
+These are the tokens of `beam-dataflow`. Its hues are Beam orange `#eb6834`, GCP blue `#2a78d6`, aqua `#1baf7a` (CPU, healthy), purple `#7a3fd1` (GPU) and slate `#6b7280`.
 
 ### Dark (default)
 
@@ -226,20 +142,13 @@ Brand hues: Beam orange `#eb6834`, GCP blue `#2a78d6`, aqua `#1baf7a`
 | `--control-border`                           | `#7d8492`                                     |                               3.7 |
 | status text good / warn / serious / critical | `#0d6e4b` / `#8a5a00` / `#a3401a` / `#b42b2b` |             6.1 / 5.8 / 6.2 / 6.2 |
 
-Status and tone text also clears **4.6 : 1 (AA) on its own 10–14 % tint** (status
-pills, callouts, badges) over surface-1, surface-2 and the page background, in
-both themes — the tinted pill background, not the plain surface, is what the
-text sits on.
+Status text also has 4.6 : 1 or more on its own 10–14 % tint, in both modes. The tint is what the text of a pill or a callout sits on.
 
-Contrast ratios are WCAG 2.x relative-luminance ratios, computed with the
-dataviz skill's `contrast()` (2026-09-28). This table is their one home:
-`apps/web/src/styles/branding.contrast.test.ts` recomputes each ratio from
-`tokens.css` and fails when a colour change leaves a number stale.
+The ratios are WCAG 2.x relative-luminance ratios, computed on 2026-09-28. These two tables are their only home. `apps/web/src/styles/branding.contrast.test.ts` computes each one again and fails when a colour change makes a number wrong.
 
 ### Chart palette
 
-Categorical slots in **fixed order** — the dataviz skill's validated default
-order with the brand's purple in slot 7:
+The categorical slots have a **fixed order**:
 
 |      Slot | Dark      | Light     |
 | --------: | :-------- | :-------- |
@@ -252,26 +161,19 @@ order with the brand's purple in slot 7:
 |  7 purple | `#7a3fd1` | `#7a3fd1` |
 |     8 red | `#e66767` | `#e34948` |
 
-`validate_palette.js` results (adjacent pairs, Machado 2009 CVD simulation):
+`validate_palette.js`, from the dataviz skill, checked them (adjacent pairs, Machado 2009 simulation of colour blindness):
 
-- **dark on `#12151b`: all checks pass** — lightness band, chroma, worst
-  adjacent CVD ΔE 9.3 (aqua ↔ orange), normal-vision ΔE ≥ 19.3, every slot
-  ≥ 3 : 1. Beam orange `#eb6834` itself sits just above the dark band
-  (L 0.671 > 0.67), so charts use its dark step `#d95926`; UI accents keep
-  `#eb6834`.
-- **light on `#fcfcfb`: pass with the contrast WARN** — aqua, yellow and
-  magenta are below 3 : 1, so the relief channel is mandatory: every chart has
-  the "View data" table (ChartFrame) and direct labels where used.
-- `--pairs all` (scatter, small multiples): the first **three** slots pass
-  (worst CVD ΔE 9.3, normal-vision 22.4); past three, fold to "Other" or facet.
+| Check                                                | Result                                                                                                    |
+| :--------------------------------------------------- | :-------------------------------------------------------------------------------------------------------- |
+| dark on `#12151b`                                    | all checks pass: worst adjacent CVD ΔE 9.3 (aqua and orange), normal-vision ΔE ≥ 19.3, every slot ≥ 3 : 1 |
+| light on `#fcfcfb`                                   | pass, with a contrast warning: aqua, yellow and magenta are below 3 : 1                                   |
+| `--pairs all`, for scatter plots and small multiples | the first **three** slots pass (worst CVD ΔE 9.3, normal-vision 22.4)                                     |
 
-Status colours are reserved and always paired with an icon and a label. The
-brand's "healthy" aqua is both status-good and categorical slot 3, so a chart
-never shows both roles at once (UX.md, Charts).
+- **In light mode the "View data" table is mandatory,** because three slots are below 3 : 1.
+- **Past three slots** in a scatter plot, use "Other" or small multiples.
+- **Charts use `#d95926` in dark mode.** Beam orange is just above the lightness band there (L 0.671 against 0.67). The rest of the page keeps `#eb6834`.
+- **Aqua is both "good" and slot 3,** so one chart never uses both ([UX, Charts](docs/UX.md#charts--chartframe)).
 
 ## Type
 
-Self-hosted OFL fonts: **Inter Variable** (UI) and **JetBrains Mono
-Variable** (code, ids, tab labels), from `@fontsource-variable/*`.
-Proportional figures for standalone numbers; `tabular-nums` in tables and
-axes.
+The fonts are **Inter Variable** (text) and **JetBrains Mono Variable** (code, ids, tab labels). Both are open fonts, served by the GUI itself. Use proportional figures for a number on its own, and `tabular-nums` in tables and axes.

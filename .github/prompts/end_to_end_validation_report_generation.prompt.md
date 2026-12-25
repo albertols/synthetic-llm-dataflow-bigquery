@@ -1,34 +1,26 @@
 ---
 mode: agent
 description: >
-  Generate a Claude-Code-ready end-to-end integration validation report for a
-  synthetic-dataflow-bigquery deployment in ANY GCP environment / table.
-  Cross-validates the generation-engine output samples against the live source
-  + landing BigQuery tables AND against the packages/ engine codebase,
-  quantifies duplication / repetition / singularity / sparsity / memorization /
-  schema defects, chains a free-text pattern crosscheck + source-vs-synthetic
-  statistics diff, traces each finding to concrete engine code, and mines
-  Dataflow job metrics + worker logs for execution milestones (startup,
-  model / vLLM ignition, embedder load, generation stall, BigQuery load). ADC
-  access to the target GCP project is a PREREQUISITE and is verified first.
-  Inputs: engine CSVs (under runs/<job_id>/, auto-fetched from
-  BigQuery via ADC when a file is missing), project, source/landing/quality
-  FQNs, Dataflow job_ids, region, PK + identity columns. Output:
-  output/end_to_end_validation_report_YYYY_MM_DD_HH_MM.md +
-  the runs/<job_id>/{real,oss}/ bundle (real/ is the canonical,
-  duplicate-free artifact set; the parent folder keeps only the sample CSVs).
-  Optionally chains /llm_prompt_constraint_recommender at the end to turn the
-  free-text evidence into per-column llm_prompt_constraint recommendations.
+  Generate an end-to-end validation report for one synthetic-dataflow-bigquery
+  deployment, in any GCP environment and for any table. Cross-checks the engine
+  samples with the live source and landing BigQuery tables, the Dataflow job and
+  the engine code in packages/. Measures duplication, repetition, singularity,
+  sparsity, memorization and schema defects, chains the free-text crosscheck and
+  the source-vs-synthetic statistics diff, and traces each finding to code. ADC
+  access to the GCP project is a PREREQUISITE and is verified first. Output:
+  output/end_to_end_validation_report_YYYY_MM_DD_HH_MM.md + the
+  runs/<job_id>/{real,oss}/ bundle. Optionally chains
+  /llm_prompt_constraint_recommender at the end.
 ---
 
 # /end_to_end_validation_report_generation — E2E Engine Validation Report
 
 ## Goal
 
-Produce a **complete, concise, Claude-Code-ready**
-`output/end_to_end_validation_report_YYYY_MM_DD_HH_MM.md` assessing the state of
-the generation engines after a GCP Dataflow deployment. Integrate **three**
-evidence sources:
+Produce a complete, concise
+`output/end_to_end_validation_report_YYYY_MM_DD_HH_MM.md` that assesses the
+generation engines after a Dataflow deployment. Integrate **three** evidence
+sources:
 
 1. **Generated data** — the engine CSV samples (offline, table-agnostic).
 2. **Live GCP** — the source + landing BigQuery tables, the
@@ -36,9 +28,8 @@ evidence sources:
 3. **The engine codebase** — `packages/` — so every defect is traced to the
    exact file/symbol that causes it and comes with a concrete fix.
 
-This is a **repeated action** run after every deployment. Be deterministic,
-show real numbers, never hand-wave, and keep everything **generic**: no table
-column names, dataset names, or project ids are hard-coded — they arrive as
+Run it after every deployment. Be deterministic, show real numbers, and keep
+everything **generic**: column names, dataset names and project ids arrive as
 inputs.
 
 ---
@@ -90,24 +81,19 @@ runs/<JOB_ID>/
     gcp_metrics.json            offline_metrics.json
     stats_diff_metrics.json     freetext_crosscheck_metrics.json
     stats_diff.md               freetext_crosscheck_report.md
-    report.md                   mapping.json   # decode key, real/ only
+    report.md
     _full_report.md             # one-file recap: ToC + every .md + ```json annexes
-  oss/                          # same artifacts, de-identified, shareable
-    gcp_metrics.json            offline_metrics.json
-    stats_diff_metrics.json     freetext_crosscheck_metrics.json
-    stats_diff.md               freetext_crosscheck_report.md
-    report.md                   _full_report.md
+    [mapping.json]              # decode key, only without --history-mappings (Step 6)
+  oss/                          # the same artifacts, de-identified, shareable
+    (the same files, never mapping.json)
 ```
 
-No metrics JSON or crosscheck/stats markdown may survive at the parent level
-once Step 6 has run — `real/` is the single source of truth (the historic
-parent-level `e2e_validation_metrics.json`, `e2e_gcp_metrics.json`,
-`stats_diff.json` and `freetext_crosscheck_metrics.json` were always
-byte-identical to their `real/` twins; that duplication is retired). Only the
-report itself stays under `output/`. (Bundles land in the gitignored local
-`runs/` dir; a release-cited bundle is promoted to
-`docs/releases/<version>/evidence/<JOB_ID>/` — the layout is identical, and it
-stays out of the public repo: `scripts/dsg/precheck.py` rejects `**/evidence/**`.)
+Nothing but the sample CSVs may survive at the parent level once Step 6 has
+run: `real/` is the single source of truth. Only the report itself stays under
+`output/`. Bundles live in the gitignored local `runs/` dir. A release-cited
+bundle is promoted to `docs/releases/<version>/evidence/<JOB_ID>/` with the same
+layout, and it stays out of the public repo: `scripts/dsg/precheck.py` rejects
+`**/evidence/**`.
 
 ### Local stack variant (no GCP: emulators and `scripts/local/loop.py`)
 
@@ -188,15 +174,16 @@ Read these and summarise what each engine is *designed* to do (ground
    `profile.py` — `_mix_seed` (None→fixed default), free-text pool bound,
    column-kind thresholds.
 4. `packages/sdfb-core/src/sdfb_core/engines/b2_library/engine.py` +
-   `backends.py` + `freetext.py` — empirical sampling, similarity→temperature,
-   the `_blend_pools` reference-copy mass, and the LLM-failure fallback to
-   observed exemplars (the memorization path).
+   `backends.py` + `freetext.py` — empirical sampling (the sdgx backend does not
+   run today: `b2_backend_fallback`), similarity→temperature, the `_blend_pools`
+   reference-copy mass, and the LLM-failure fallback to observed exemplars (the
+   memorization path, only without `strict_freetext`).
 5. `config/thresholds.yml` — BLOCKER/CRITICAL rules; whether a PK is registered.
 6. `composer/synthetic_beam_bigquery.py` (+ `public_cloud/deploy/gcp/tiers.yaml` for personal-GCP runs)
    — the **actual default params** (`num_rows`, `batch_size`, `similarity`,
-   `seed`, `client_type`, `gpu`) the runs used. Note the **`gpu` default**:
-   a T4 cannot run Gemma 4, so an LLM run on T4 silently falls back to copying
-   reference exemplars.
+   `seed`, `client_type`, `gpu`) the runs used. A T4 cannot run Gemma 4: the
+   launcher moves such a launch to another GPU and logs `serving_adjusted`
+   (ADR 0055), so read the GPU from the job, not from the request.
 7. `packages/sdfb-core/src/sdfb_core/observability.py` — the `SDFB_MILESTONE
    name=<x> k=v` log-mining contract every worker milestone conforms to.
 8. `docs/RUN_PLAYBOOK.md` — the operational run recipe (GPU verdict, run
@@ -282,7 +269,7 @@ It uses ADC to compute, generically (schema introspected from
   `validation.pydantic_valid`); job-message **phase markers** (launcher →
   workers-ready → cleanup) + dominant fused stage; and **worker-log engine
   milestones**: setup packages, **embedder warm-pull + load time**, **model
-  weights loading**, **vLLM ignition**, **sdgx/CTGAN fit**, FAISS load, and the
+  weights loading**, **vLLM ignition**, **sdgx/CTGAN fit** (absent while `b2_backend_fallback` fires), FAISS load, and the
   **generation-stall max seconds** (read it as the longest
   `DoFn.setup()` / bundle-processor-creation stall, NOT a batch stall:
   the probe mines Beam's "Bundle processor … has been creating for at
@@ -306,9 +293,8 @@ For every run under test, extract and report:
 
 1. **The `error=` field of every `freetext_llm_fallback` milestone** — the
    exception class name is logged (`error=RuntimeError`, `error=TimeoutError`,
-   …). Never report a fallback without its error type; the 2026-07-10 cycle
-   burned three runs because the truncated milestone hid
-   `error=RuntimeError` (= client setup never ran).
+   …). Never report a fallback without its error type:
+   `error=RuntimeError` means that client setup never ran.
 2. **Presence/absence of the client lifecycle milestones**, in order:
    `model_client_setup_start` → `model_pull_start` → `model_pull_done` →
    `vllm_spawn` → `vllm_ready` → `model_client_setup_done`. Absence of
@@ -352,9 +338,6 @@ python scripts/e2e/source_synthetic_stats_diff.py \
 ```
 
 `FREETEXT_COLS` defaults to the free-text subset discovered in Steps 2–3.
-
-These parent-level outputs (like the Step 2/3 metrics JSONs) are **working
-files**: Step 6 folds them into `real/` + `oss/` and prunes them.
 
 ---
 
@@ -440,8 +423,8 @@ For every anomaly: **evidence → root cause (file:symbol) → fix**. Check for:
   metrics), check the `sdfb.batch_start` seeds in the worker logs for repeats
   across batches rather than assuming a constant-seed regression.
 - **Memorization / privacy leak**: `copy_ratio≈1.0` on non-numeric columns,
-  especially identity/PK. Cross-check the **GPU** — a T4 run means Gemma 4 never
-  loaded and free text is 100 % reference-copied via the exemplar fallback.
+  especially identity/PK. Cross-check the **GPU** and `vllm_ready`: without a
+  served model, free text can only come from a fallback.
 - **Silent LLM fallback**: check the `sdfb.freetext_llm_fallback` milestone
   count — any occurrence means the LLM contributed nothing for that column on
   that batch (copied an observed exemplar instead); a nonzero count on a run
@@ -472,8 +455,7 @@ For every anomaly: **evidence → root cause (file:symbol) → fix**. Check for:
 - **Build + propagation forensics (ADR 0027)** — BEFORE attributing any
   cross-run delta: compare the two runs' `build_info commit=` milestones
   (a behavior change between builds is deterministic, not
-  "non-determinism" or "sampling variance" — the 2026-08-21 cycle
-  mis-filed both). DDL is LIVE-FIRST and steering metadata is
+  "non-determinism" or "sampling variance"). DDL is LIVE-FIRST and steering metadata is
   TARGET-ONLY (ADR 0027 D2): `ddl_live_extracted` +
   `target_metadata_overlaid constraint_columns=N` means the LANDING
   table's constraint/contract edits reached this launch;
@@ -489,7 +471,7 @@ For every anomaly: **evidence → root cause (file:symbol) → fix**. Check for:
   `llm_route_unused` + `freetext_pool_skipped_expandable` on every
   column means vLLM was never needed — by design, with the GPU idle: a
   cost note (recommend a CPU-only rerun), never a lifecycle failure.
-  `freetext_pool_binary_fallback` is the by-design COL_048-class route.
+  `freetext_pool_binary_fallback` is the by-design route of a binary column.
 
 > **Pull fidelity/privacy from Step 3.6 when present.** This step
 > hand-computes fidelity from the offline CSV (Step 2) and live BQ (Step 3).
@@ -535,18 +517,16 @@ code ref; keep it tight; no dashboards / Vertex / external LLM suggestions
 ## Step 5.5 — FK-model diagram (recycled, never redrawn)
 
 Every launcher/worker log carries the run's relationship model in ONE
-`SDFB_MILESTONE name=relationship_model … sha=<sha>` entry (ADR 0032):
-a glanceable card (model name, the `config/relationships/` FILE it
-came from, tables with `pk(...)`/`identity(...)`, generation waves, and
-every edge as `-->` enforced / `..>` documented / `[DISABLED — detached]`).
-No log carries mermaid any more (2026-09-10): launcher and worker entries
-are the pipe/arrow card only. The diagram source comes from
-`scripts/relationships/card.py --table <T> --mermaid` (same registry, same
-sha), never from a log. The worker adds one single-line
-`relational_e2e` (landing table, PK, identity, edge + clause counts) and
-one single-line `relational_fk_edge` per edge (parent-landing FQN,
-`key_tuples=`, `active=`). The report MUST show the model visually, and
-MUST NOT spend tokens re-deriving it:
+`SDFB_MILESTONE name=relationship_model … sha=<sha>` entry (ADR 0032): a card
+with the model name, the `config/relationships/` FILE it came from, the tables
+with `pk(...)`/`identity(...)`, the generation waves, and every edge as `-->`
+enforced / `..>` documented / `[DISABLED — detached]`. No log carries mermaid:
+the diagram source comes from `scripts/relationships/card.py --table <T>
+--mermaid` (same registry, same sha). The worker adds one single-line
+`relational_e2e` (landing table, PK, identity, edge + clause counts) and one
+single-line `relational_fk_edge` per edge (parent-landing FQN, `key_tuples=`,
+`active=`). The report MUST show the model visually, and MUST NOT spend tokens
+re-deriving it:
 
 1. Grep the launcher log (or `runs/fk_models/`) for `relationship_model`
    and note its `sha=<sha>`.
@@ -564,8 +544,8 @@ MUST NOT spend tokens re-deriving it:
    an fk_model block inside report.md is redacted with the report).
 5. `fk_generation_mode` states whether the run was `relational` or
    `isolated` — say which in §0, and if `isolated` with declared edges,
-   flag referential integrity as UNVERIFIED (the 2026-08-21 lesson: "0
-   orphans" from an inactive FK is not a pass).
+   flag referential integrity as UNVERIFIED ("0 orphans" from an inactive
+   FK is not a pass).
 6. **Enforcement is a CONFIG fact, never an inference** (ADR 0032).
    The `relationship_model` card carries `enforced=` / `documented=` /
    `enabled=` and the model FILE; `fk_key_pool_bound` (worker) carries
@@ -574,14 +554,15 @@ MUST NOT spend tokens re-deriving it:
    "deciding" anything — `enforced: false` and `enabled: false` are
    written by whoever edited `config/relationships/<model>.yaml`, and
    composite `ref_cols` need NOT be the parent's full PK (the pool is
-   `DISTINCT` over exactly those columns). The 2026-08-23 report got
-   this backwards; the fix is a one-line edit in the model file, which
-   the card names.
-7. Referential integrity has a rule now: `fk.orphan` (BLOCKER,
-   threshold 0) — rows that LANDED referencing a parent tuple that does
-   not exist; the draw is joint by construction, so any non-zero count
-   is a generator regression. Quote its `validation_runs.dlq_by_rule`
-   count. A run with 0 enforced edges has NO orphan measurement — say
+   `DISTINCT` over exactly those columns). The fix is a one-line edit in
+   the model file, which the card names.
+7. Referential integrity has a rule: `fk.orphan` (threshold 0) — rows
+   that referenced a parent tuple that does not exist. They were diverted
+   to the DLQ and did not land. The draw is joint by construction, so any
+   non-zero count is a generator regression: report it as a blocker
+   yourself, because the in-DAG gate does not count it
+   (`validation/summary.py::BLOCKER_RULE_IDS`) and such a run can still say
+   `PASSED`. Quote its `validation_runs.dlq_by_rule` count. A run with 0 enforced edges has NO orphan measurement — say
    "not verified", never "passed". A second rule sits next to it:
    `fk.unmatched` (ADR 0037 ruling B) — rows NEVER GENERATED because a
    driving key's shared value had no candidate in a `conditional`
@@ -594,7 +575,7 @@ MUST NOT spend tokens re-deriving it:
 8. **Driven fan-out (ADR 0036).** A table generated from its parent's
    landed keys (not a random FK-pool draw) reads through three
    milestones instead of `fk_key_pool_bound`: `fk_edge_role
-   edge=(cols)->ref role=driving|implied|external` names which edge the
+   edge=(cols)->ref role=driving|implied|independent|conditional|external` names which edge the
    child generates FROM (report the driving edge; an implied edge is
    satisfied by construction, not measured); `fk_fanout_measured edge=
    parents= children= mean= p50= p95= max= zero_share= source=` is the
@@ -606,12 +587,9 @@ MUST NOT spend tokens re-deriving it:
    PK-completing cells are drawn without replacement, so its PK is
    unique BY CONSTRUCTION: `pk.duplicate > 0` (or non-zero
    `validation_runs.dlq_by_rule`) on a driven child is a **generator
-   regression**, never a tolerance — report it exactly the way `fk.orphan`
-   (a landed row with no parent; never expected) is reported for a
-   side-input edge, and keep both distinct from `fk.unmatched` (a row
-   never generated because the conditional parent had no candidate;
-   expected when the source lacks that branch) — not folded into ordinary
-   `pk.duplicate` commentary about random draws. A driven child usually
+   regression**, never a tolerance — report it the way `fk.orphan` is
+   reported for a side-input edge, distinct from `fk.unmatched` and from
+   ordinary `pk.duplicate` commentary about random draws. A driven child usually
    runs `--driven_uniqueness_mode=streaming`, which MEASURES both
    `row.duplicate` and `pk.duplicate` on digest branches without
    diverting anything to the DLQ — so on such a table the rule counts are
@@ -658,48 +636,36 @@ python scripts/e2e/e2e_bundle_export.py \
 ```
 
 The `--metrics` labels name the `real/`+`oss/` files (`gcp=` →
-`gcp_metrics.json`, `offline=` → `offline_metrics.json`, `stats_diff=` →
-`stats_diff_metrics.json` …) — keep all four labels exactly as above (the `evaluation` label of Step 3.6 is a fifth, optional one) or the
-release pipeline's artifact discovery will not find them. The two `evaluation` lines are optional: add them only when Step 3.6 produced both
-files for a single-table evaluation (the exporter copies and redacts extra labels, and refuses an export that names a table it cannot alias). `--doc` moves the
-markdown reports: verbatim into `real/<label>.md`, redacted into
-`oss/<label>.md` (`stats_diff=` → `stats_diff.md`,
-`freetext_crosscheck_report=` → `freetext_crosscheck_report.md`,
-`evaluation_report=` → `evaluation_report.md`; `evaluation=` → `evaluation_metrics.json`).
+`gcp_metrics.json`, `stats_diff=` → `stats_diff_metrics.json` …). Keep the four
+labels exactly as above, or the release pipeline does not find the artifacts.
+`--doc` moves the markdown reports the same way (`stats_diff=` →
+`stats_diff.md`). Add the two `evaluation` lines only when Step 3.6 produced both
+files for a single-table evaluation: the exporter refuses an export that names a
+table it cannot alias.
 
 `--csv` **registers** each sample CSV's header + values in the redaction
-mapping (so the report/doc redaction stays complete) but the CSV is **not**
-copied into `real/` or `oss/` — the parent-level CSV is the single copy, and
-`--prune-inputs` never touches it (nor the report under `output/`).
+mapping, so that the redaction is complete, but the CSV is **not** copied into
+`real/` or `oss/`. `--prune-inputs` never touches it, nor the report under
+`output/`. The bundle folder name defaults to the first Dataflow job id in the
+gcp metrics (`--job-id` overrides).
 
-The bundle folder name defaults to the first Dataflow job id in the gcp
-metrics (`--job-id` overrides), so everything for one deployment sits under
-`runs/<JOB_ID>/` next to the sample CSVs.
-
-- `real/` — verbatim `*_metrics.json` + `stats_diff.md` +
-  `freetext_crosscheck_report.md` + `report.md` for internal use. With
-  `--history-mappings` (the default workflow, ADR 0029) NO per-job
-  `mapping.json` is written: the persistent
-  `runs/history_mappings_replacement.json` registry is the
-  single decode key — a real table keeps its letter prefix (`A_TABLE`,
-  `B_TABLE`, … `AA_TABLE` past Z, first-arrival order) and every column
-  its `<PREFIX>_COL_NNN` alias (DDL order) across ALL runs. The registry
-  is LOCAL-ONLY (never committed, never bundled), exactly like `real/`.
-  Legacy bundles that predate the registry keep their `mapping.json`.
+- `real/` — verbatim, for internal use. With `--history-mappings` (the default
+  workflow, ADR 0029) NO per-job `mapping.json` is written: the persistent
+  `runs/history_mappings_replacement.json` registry is the single decode key. A
+  real table keeps its letter prefix (`A_TABLE`, `B_TABLE`, … `AA_TABLE` past Z,
+  first-arrival order) and every column its `<PREFIX>_COL_NNN` alias (DDL order)
+  across ALL runs. The registry is LOCAL-ONLY (never committed, never bundled),
+  exactly like `real/`.
 - `oss/` — the same artifacts with IDENTIFIERS (project/dataset/table/bucket/
-  caller email/reference digests/file paths), COLUMN NAMES
-  (registry aliases `<PREFIX>_COL_NNN` when `--history-mappings` is used —
-  stable across runs; legacy `COL_NNN`/`PK_COL`/`ID_COL` otherwise), and
-  DATA VALUES (`VAL_NNNN`)
-  deterministically redacted. A generic email regex catches any caller PII even
-  when the metrics captured it as `unknown`. **Dataflow job ids and job names
-  are kept as-is** (never redacted) — they name the bundle folder and keep the
-  oss/ artifacts correlatable with the job.
-
-Metadata (project / dataset / table / column names + identifiers) is **always**
-hidden. Data-value redaction is toggleable: pass `--no-redact-values` to keep
-the real dev data-sample values in `oss/` (e.g. when the source is non-sensitive
-dev data) — metadata stays hidden either way. Default is to redact values.
+  caller email/reference digests/file paths) and COLUMN NAMES (registry aliases;
+  `COL_NNN`/`PK_COL`/`ID_COL` without the registry) **always** redacted. A
+  generic email regex catches any caller PII even when the metrics captured it
+  as `unknown`. **Dataflow job ids and job names are kept as-is**: they name the
+  bundle folder and keep the oss/ artifacts correlatable with the job.
+- DATA VALUES — the tool redacts them (`VAL_NNNN`) by default. The command above
+  passes `--no-redact-values`, which keeps the real sample values in `oss/`: that
+  is right only for non-sensitive dev data. **Remove the flag when the source
+  values are sensitive, or when you do not know.**
 
 The tool runs a **leak scan** over `oss/` and exits non-zero if any real token
 survived — the export is only shareable when it prints `leak scan: clean ✅`.
@@ -718,14 +684,8 @@ python scripts/e2e/build_full_report.py \
 ```
 
 When the recap must travel light (agent context, chat paste), regenerate
-with `--annexes list` instead of hand-trimming: the ToC then names each
-metrics file with its size and no anchors are promised that the file does
-not carry (the 2026-08-11 R1 recaps were trimmed by hand and shipped a ToC
-pointing at four missing annexes).
-
-The recap is discovery-based (future `.md`/`.json` artifacts join
-automatically) and idempotent — Step 8's recommender re-runs it after
-landing its recommendations so they fold in.
+with `--annexes list` instead of trimming by hand. The recap is
+discovery-based and idempotent, so Step 8's recommender re-runs it.
 
 ---
 
@@ -739,17 +699,13 @@ landing its recommendations so they fold in.
 4. The bundle export printed `leak scan: clean ✅` and `oss/` is free of the
    real project / dataset / table / column names (Dataflow job ids and job
    names are the deliberate exception — they stay verbatim).
-5. `runs/<JOB_ID>/` matches the finished-folder tree exactly:
-   the sample CSVs at the parent level, `real/` with the four metrics JSONs (plus `evaluation_metrics.json` and `evaluation_report.md` when Step 3.6 ran) +
-   `stats_diff.md` + `freetext_crosscheck_report.md` + `report.md` +
-   `mapping.json` + `_full_report.md`, and `oss/` with the same set minus
-   `mapping.json`. Each `_full_report.md` opens with a ToC that lists every
-   sibling `.md` and `.json` (and never `mapping.json`).
-6. **No parent-level duplicates survive**: `e2e_validation_metrics.json`,
-   `e2e_gcp_metrics.json`, `stats_diff.json`/`.md`,
-   `freetext_crosscheck_metrics.json`/`_report.md` are gone from the parent
-   (pruned by Step 6) and no `*_sample.csv` exists inside `real/` or `oss/`.
-7. When Step 3.6 ran: `real/evaluation_metrics.json` and `real/evaluation_report.md` exist, `oss/` carries the redacted pair, the parent-level copies were pruned, and every evaluation number quoted in the report matches `real/evaluation_metrics.json`.
+5. `runs/<JOB_ID>/` matches the finished-folder tree of *Inputs* exactly (plus
+   the evaluation pair when Step 3.6 ran): the sample CSVs are the only files
+   at the parent level, and no `*_sample.csv` exists inside `real/` or `oss/`.
+6. Each `_full_report.md` opens with a ToC that lists every sibling `.md` and
+   `.json` (and never `mapping.json`).
+7. When Step 3.6 ran: every evaluation number quoted in the report matches
+   `real/evaluation_metrics.json`, and `oss/` carries the redacted pair.
 8. Print a one-line summary: report path + the single most important finding.
 
 ---
@@ -766,39 +722,22 @@ stuck on the wrong route — offer the user to chain
   SCHEMA=<SCHEMA> SOURCE_FQN=<SOURCE_FQN>
 ```
 
-It reads this deployment's `runs/<JOB_ID>/real/` evidence
-(crosscheck, stats diff, offline + GCP metrics, reports) and writes
-evidence-backed `{"llm_prompt_constraint": …}` objects into the schema
-file's column descriptions (DDL_CONTRACT_GUIDE §4 / ADR 0024), so the next
-run's pool prompts + guided decoding close the observed gaps. It lands
-`real/prompt_constraint_recommendations.md` plus a de-identified
-`oss/prompt_constraint_recommendations.md` twin (standard `mapping.json`
-replacements via `scripts/e2e/redact_doc.py`, leak-scanned) — the twin is
-the shareable, agnostic version of the recommendations — and then re-runs
-`build_full_report.py` on both bundles so each `_full_report.md` recap folds
-the recommendations in. Skip the step when Step 3.5 shows no free-text
-finding worth steering.
+It reads `runs/<JOB_ID>/real/`, writes evidence-backed
+`{"llm_prompt_constraint": …}` objects into the schema file's column
+descriptions (DDL_CONTRACT_GUIDE §4 / ADR 0024), and lands
+`prompt_constraint_recommendations.md` in the bundle. Skip the step when Step 3.5
+shows no free-text finding worth steering.
 
 ---
 
 ## Consistency rules (always enforce)
 
-- **ADC access is a prerequisite** (Step 0). If missing, stop with the exact
-  `gcloud auth application-default …` commands — never fabricate live results.
+- **ADC access is a prerequisite** (Step 0). Never fabricate live results.
 - **Numbers come from the analyzer/probe JSON**, never from eyeballing a CSV.
 - **Every defect traces to `packages/` code** (file + symbol).
-- **Generic always**: table columns, datasets, project ids arrive as inputs;
-  the scripts introspect the schema — nothing is hard-coded.
+- **Generic always**: nothing is hard-coded; the scripts introspect the schema.
 - **De-identify before sharing**: never hand the OSS team `output/` or `real/`;
   share only the `oss/` bundle after the leak scan passes (Step 6).
 - **Expected-vs-reality** framing throughout.
-- Report filename is always `end_to_end_validation_report_YYYY_MM_DD_HH_MM.md`
-  under `output/`.
-- **Per-deployment artifacts live under `runs/<JOB_ID>/`** — the
-  sample CSVs at the parent level plus the `real/` + `oss/` bundles holding
-  everything else (four metrics JSONs, crosscheck + stats-diff markdown,
-  report, mapping). Parent-level metrics/markdown files are working copies
-  that Step 6 prunes; **never leave a duplicate behind, never copy a CSV into
-  a bundle**.
-- **Dataflow job ids and job names are never redacted** — they stay verbatim
-  in the `oss/` bundle.
+- **Never leave a duplicate behind, never copy a CSV into a bundle** (Step 6).
+- **Dataflow job ids and job names are never redacted**.

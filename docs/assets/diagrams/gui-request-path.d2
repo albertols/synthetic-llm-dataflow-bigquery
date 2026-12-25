@@ -1,0 +1,37 @@
+# Claim: both modes pass the same guards; only bigquery mode reads BigQuery,
+# and it prices each query first.
+# Code: gui/apps/server/src/app.ts::buildApp;
+#       gui/apps/server/src/providers/bigquery.ts::BigQueryProvider.run
+...@_style
+grid-columns: 2
+grid-gap: 28
+
+mock: "DATA_SOURCE=mock (default)" {
+  class: group
+  direction: down
+  a: "Request guards\nHost, site, body, parameters" {class: code}
+  b: "Seeded mock data\nin memory" {
+    class: [data; with-icon]
+    width: 270
+    icon: ../icons/file.svg
+  }
+  a -> b: "same routes" {class: flow}
+}
+live: "DATA_SOURCE=bigquery" {
+  class: group
+  direction: down
+  a: "Request guards\nHost, site, body, parameters" {class: code}
+  b: "Cache in memory" {class: code}
+  c: "Dry run\n422 above the bytes cap" {class: code}
+  d: "Named SELECT\nBigQuery" {
+    class: [gcp; with-icon]
+    width: 250
+    icon: ../icons/BigQuery-512-color.svg
+  }
+  e: "Check rows by contract\n502 on a mismatch" {class: code}
+  a -> b: "query name" {class: flow}
+  b -> c: "not in cache" {class: flow}
+  c -> d: "under the cap" {class: flow}
+  d -> e: "rows" {class: flow}
+  b -> e: "in cache" {class: flow}
+}

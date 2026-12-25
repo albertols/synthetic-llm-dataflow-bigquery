@@ -3,15 +3,11 @@
 [README](../README.md) · **CLI** · [Dataflow](DATAFLOW.md) ·
 [Composer](COMPOSER.md) · [Results](RESULTS.md) · [GUI](../GUI.md)
 
-One command plans, runs, reports on and compares evaluations. The entry point
-is `sdfb_evaluation.cli.main:main` (`[project.scripts]` in `pyproject.toml`).
-Every flag below is quoted from `sdfb-eval <command> --help`.
+**One command plans, runs, reports on and compares evaluations.** Its entry point is `sdfb_evaluation.cli.main:main`.
 
 ## Install
 
-From the repository root. The package has its own environment
-(`packages/sdfb-evaluation/.venv`) and lock; `--frozen` installs exactly what
-the lock says.
+Run this from the repository root. The package has its own environment and lock.
 
 ```bash
 uv sync --project packages/sdfb-evaluation --frozen
@@ -19,14 +15,11 @@ uv run --project packages/sdfb-evaluation sdfb-eval --help
 uv run --project packages/sdfb-evaluation pytest packages/sdfb-evaluation/tests -q -m "not gcp"
 ```
 
-If the root project's environment is active in your shell, `uv` warns that
-`VIRTUAL_ENV` does not match and ignores it; `env -u VIRTUAL_ENV uv …`
-silences the warning. Never pass `--active` here: it would install this
-package's dependencies into the root environment. Commands that reach
-BigQuery or Dataflow read Application Default Credentials.
+- Never pass `--active` to `uv` here. It would install this package's dependencies into the root environment.
+- `uv` warns about `VIRTUAL_ENV` when the root environment is active, and ignores it. `env -u VIRTUAL_ENV uv …` silences the warning.
+- Commands that reach BigQuery or Dataflow read Application Default Credentials.
 
-Below, `sdfb-eval` stands for `uv run --project packages/sdfb-evaluation
-sdfb-eval`.
+Below, `sdfb-eval` stands for `uv run --project packages/sdfb-evaluation sdfb-eval`.
 
 ## The commands
 
@@ -43,44 +36,66 @@ sdfb-eval`.
 
 ## A target: exactly one
 
-`plan` and `run` take the same target flags. Name exactly one of these, or
-`--relationships_uri` alone; `--project` is always required.
+`plan` and `run` take the same target flags. Name exactly one target. `--project` is always required.
 
 | Target | Flags |
 | :-- | :-- |
 | a generation Dataflow job | `--job_id J --region R` (alias `--generation_job_id`) |
 | a launch by its base run id | `--run_id B`, looked up in `validation_runs` of `--output_dataset` |
-| a whole-model launch (ADR 0045) | `--run_id B --generation_job_ids J1,J2`: the batch jobs `B-bNN` that landed. Only the rows those jobs wrote are evaluated (a row that carries no job id is kept, with a warning); the registry row records every id in `generation_job_ids`, the first as `generation_job_id`. `--generation_job_ids` goes with `--run_id` alone. Without it, `--run_id B` evaluates every batch's rows |
+| a whole-model launch (ADR 0045) | `--run_id B --generation_job_ids J1,J2`: only the rows that those batch jobs wrote. A row without a job id is kept, with a warning. The registry records each id. Without the ids, `--run_id B` evaluates the rows of every batch |
 | tables named by hand | `--tables A,B --landing_dataset L --reference_dataset D`, parents first |
-| what a launch of one table generated | `--seed_table T --landing_dataset L --reference_dataset D`; with `--relationships_uri`, T's enabled component, parents first |
-| the same, with the job that ran it | `--seed_table T --job_id J --region R` and the two datasets: the job id is the launch's identity, only the Dataflow job is read (its window, never its log). With `--validation_runs_table`, the job's generation record (ADR 0044) names the tables, their datasets, the relationship model and `--reference_rows_limit`, replacing the seed-derived ones; each difference is a warning |
+| what a launch of one table generated | `--seed_table T --landing_dataset L --reference_dataset D`. With `--relationships_uri`, T's enabled component, parents first |
+| the same, with the job that ran it | the line above plus `--job_id J --region R`. The job id is only the launch's identity: the evaluator reads the Dataflow job for its window, never its log |
 | every enabled table of a model | `--relationships_uri M --landing_dataset L --reference_dataset D` |
 
-- `--relationships_uri` (a file or directory, local or `gs://`) may accompany
-  any target; it supplies the model when the launch's own records name none.
-  On the seed path a generation record that states relationships off
-  overrides it when the record names the tables (the row above): the launch
-  is evaluated without a model, as it was generated.
-- A hand-named target (`--tables`, `--seed_table`, a model alone) carries no
-  write disposition: pass `--scope manual` to read each landing table whole,
-  otherwise its tables cannot be scoped.
-- The reference-based privacy metrics need the generation's reference sample
-  rebuilt and verified. For a hand-named target pass `--reference_rows_limit`
-  (the generation's value) and `--validation_runs_table` (the generator's
-  table), with `--job_id` next to `--seed_table` so the job's window is known.
-  Without them those metrics are `not_evaluated`, with the reason on the row.
-  When the rows carry the generation record, its `reference_rows_limit` is
-  the one used.
+- **`--relationships_uri` may accompany any target.** It is a file or directory, local or `gs://`, and supplies the model when the launch's records name none.
+- **Pass `--scope manual` with a hand-named target** (`--tables`, `--seed_table` or a model alone). Such a target has no write disposition, so the evaluator cannot find the job's rows.
+- **Pass `--reference_rows_limit` and `--validation_runs_table` with a hand-named target,** and `--job_id` next to `--seed_table`. The evaluator needs them to rebuild and verify the reference sample. Without them the reference-based privacy metrics are `not_evaluated`.
+- **The generation record wins** (ADR 0044). With `--seed_table`, `--job_id` and `--validation_runs_table`, the record names the tables, datasets, relationship model and `reference_rows_limit`. Each difference from the flags is a warning. A record that says relationships were off is evaluated without a model.
+
+With `--job_id` alone, the evaluator asks four sources and reports each fallback as a warning:
+
+| Source | Answers | Missing when |
+| :-- | :-- | :-- |
+| job labels in [`INFORMATION_SCHEMA.JOBS`](https://docs.cloud.google.com/bigquery/docs/information-schema-jobs) | which tables the job wrote, when, and how many rows | no `roles/bigquery.resourceViewer` |
+| the launcher's `launch_config` log entry | each launch argument, the table order, the run ids | the log expired, or no `roles/logging.viewer` |
+| the Dataflow job's display parameters | the launch arguments | the job is past Dataflow's retention |
+| `validation_runs` | run ids, reference digests, valid row counts | the table cannot be read |
+
+Manual flags only fill gaps. A flag that disagrees with a found value is ignored with a warning.
+
+## The scope: which rows did the job write?
+
+Landing rows carry no run id. The evaluator recovers a job's rows from the write disposition and the job's own commit window.
+
+| `--scope` | When `auto` picks it | What it reads |
+| :-- | :-- | :-- |
+| `table` | the job overwrote the table and nobody wrote after it | the table as it is |
+| `as_of` | the job overwrote the table, then someone else wrote | a snapshot clone at the window's end |
+| `appends` | the job appended by load jobs or DML | [`APPENDS`](https://docs.cloud.google.com/bigquery/docs/change-history) over the window |
+| `as_of_diff` | the job appended by copy jobs, which `APPENDS` does not list | the table at the window's end minus a snapshot of its start |
+| `manual` | never: you choose it | the table as it is, with no window |
+
+The scope then gets a status:
+
+| `scope_status` | When | What is read |
+| :-- | :-- | :-- |
+| `ok` | the row count agrees with the job's: equal below 1,000 rows, within 0.5 % above | the scope |
+| `count_mismatch` | it does not agree | the scope, and the run is `PARTIAL` |
+| `contaminated` | another writer may have committed inside the window | nothing, unless `--allow_contaminated` |
+| `expired` | the window is older than the table's time travel less one hour | nothing |
+| `empty` | the job wrote nothing | nothing |
+| `unknown` | the window cannot be placed | nothing. An overwrite launch without labelled writes is the exception: it reads the whole table, with a warning |
+
+A streaming insert is invisible to the JOBS view, so the row count is the only guard there.
+
+**The source is pinned to the generation job's create time** while time travel allows. When BigQuery refuses the pin (HTTP 400, 403 or 404), the evaluator reads the source as it is now and warns. Any other error fails the run, because a retry could succeed (R89).
 
 ## `plan`
 
-Builds the plan and stops: tables and roles, scope, row counts, the reference
-panel, the method per column, the BigQuery dry-run bytes against
-`--max_bytes_billed` and the predicted shuffle against `--max_shuffle_gb`.
-It issues the planning queries, never runs the prepare statements and never
-writes a registry row. The one thing it may create is the zero-byte, 24-hour
-start snapshot of a table whose scope is `as_of_diff`, because that scope is
-read through it.
+`plan` prints tables, roles, scope, row counts, the panel and the method per column. It also prints the dry-run bytes against `--max_bytes_billed` and the predicted shuffle against `--max_shuffle_gb`. It writes no registry row.
+
+It runs the planning queries, which BigQuery bills. It may create one thing: the zero-byte start snapshot of an `as_of_diff` table, which expires after 24 hours.
 
 | Flag | Help |
 | :-- | :-- |
@@ -88,15 +103,11 @@ read through it.
 | `--no_planning_snapshots` | do not create `as_of_diff` start snapshots; those tables are reported UNPLANNED |
 | `--format {text,json}` | output |
 
-It also takes every target flag and every flag of the "mode, scope, sampling,
-limits, budgets" group below.
+It also takes each target flag and the mode, scope, sampling, limit and budget flags below.
 
 ## `run`
 
-One evaluation: plan, `RUNNING` row, prepare statements, the pipeline, the
-outputs, the terminal row. Every attempt mints its own `evaluation_id`
-(`eval-<UTC yyyymmddThhmmssZ>-<8 hex>`), printed first; `--evaluation_id` is
-refused.
+`run` plans, writes the `RUNNING` row, runs the prepare statements and the pipeline, and writes the terminal row. It first prints the `evaluation_id` it mints (`eval-<UTC yyyymmddThhmmssZ>-<8 hex>`). It refuses `--evaluation_id`.
 
 | Group | Flags, with their defaults |
 | :-- | :-- |
@@ -107,54 +118,22 @@ refused.
 | output | `--output_dataset` (synthetic_data_quality), `--temp_dataset` (the output dataset), `--sink {bq,bq_client,local_json}`, `--output_local DIR` |
 | control | `--thresholds_uri`, `--fail_on {none,warn,fail}` (none), `--trigger {cli,composer,chained,agent}` (cli), `--label_key_uri` |
 
-- **An empty value means "not given"** for every flag of this command line
-  (`--mode=`, `--output_dataset ""`), so the default applies: a flex template
-  and Composer pass every parameter, the unset ones empty. A boolean flag
-  takes an optional value (`--allow_contaminated=false`).
-- **Beam's own arguments** follow the evaluator's (`--temp_location`,
-  `--num_workers`, `--experiments`, …). A malformed one is a usage error
-  before anything starts. The experiment `enable_data_sampling` is refused: it
-  would sample pipeline elements, the label key among them, into Dataflow's
-  monitoring UI.
-- **Runners.** `--runner DirectRunner` means "run it here" and is what the
-  registry records; the pipeline runs on Beam's in-process `FnApiRunner`,
-  because Beam hands a `DirectRunner` batch pipeline to Prism, which can start
-  a step before its side input is complete. `--runner PrismRunner` is refused.
-  `--runner DataflowRunner` is in [DATAFLOW.md](DATAFLOW.md).
-- **Sampled mode** reads a salted sample of each side larger than
-  `--sample_rows`. A row computed from a sampled side carries `method =
-  sample` and its `sample_rate`; a metric that needs every row of a side is
-  `not_evaluated` with "sampled mode cannot measure …". Run `--mode exact` for
-  those.
+- **An empty value means "not given"** (`--mode=`), because a Flex Template and Composer pass each parameter. A boolean flag takes an optional value (`--allow_contaminated=false`).
+- **Beam's own arguments** follow the evaluator's (`--temp_location`, `--num_workers`, …). A malformed one is a usage error. `enable_data_sampling` is refused, because it would show the label key in Dataflow's monitoring UI.
+- **`--runner DirectRunner` runs on Beam's in-process `FnApiRunner`.** `--runner PrismRunner` is refused ([ADR 0041](../../../docs/adr/0041-evaluation-standalone-package.md)). For `DataflowRunner`, see [DATAFLOW.md](DATAFLOW.md).
+- **Sampled mode** reads a salted sample of each side above `--sample_rows`. [What it cannot measure](RESULTS.md#what-sampled-mode-cannot-measure) is `not_evaluated`.
 
-*Claim: the sink decides where rows go, and the runner decides the default
-sink.*
+The sink decides where the rows go:
 
-```mermaid
-flowchart TB
-  classDef beam  fill:#eb6834,color:#fff,stroke:#b44f26
-  classDef store fill:#2a78d6,color:#fff,stroke:#1d5599
-  subgraph S1["--sink bq_client · DirectRunner default"]
-    A1["🔀 pipeline"]:::beam --> A2["📄 local NDJSON"]:::store --> A3[("🗄️ BigQuery<br/>client load jobs")]:::store
-  end
-  subgraph S2["--sink bq · Dataflow default"]
-    B1["🔀 pipeline"]:::beam --> B2[("🗄️ BigQuery<br/>FILE_LOADS")]:::store
-  end
-  subgraph S3["--sink local_json"]
-    C1["🔀 pipeline"]:::beam --> C2["📄 DIR/evaluation_id<br/>nothing in BigQuery"]:::store
-  end
-```
+| `--sink` | Default on | Path of the rows |
+| :-- | :-- | :-- |
+| `bq` | Dataflow | the pipeline writes BigQuery with file loads. The only sink that Dataflow accepts |
+| `bq_client` | DirectRunner | local NDJSON, then load jobs of the client |
+| `local_json` | none | files under `DIR/<evaluation_id>`, nothing in BigQuery. Needs `--output_local DIR` |
 
-`--output_local DIR` keeps the files under `DIR/<evaluation_id>`
-(`local_json` requires it; `bq_client` otherwise uses a temporary directory).
-`bq_client` and `local_json` write where the pipeline runs, so on Dataflow
-only `--sink bq` is accepted.
+`--output_local DIR` also keeps the files of `bq_client`, which uses a temporary directory otherwise.
 
-**The label key.** Row flags and profile labels are keyed hashes. Without
-`--label_key_uri` the key is random and lives for one run; with it (a Secret
-Manager version `projects/P/secrets/S/versions/V`, a `gs://` object or an
-absolute path) labels are stable across runs. A worker reads the key; the
-registry records only `operator` or `ephemeral`.
+**The label key.** Row flags and profile labels are keyed hashes. Without `--label_key_uri` the key is random and lives for one run. With it, labels stay the same across runs. The URI is a Secret Manager version (`projects/P/secrets/S/versions/V`), a `gs://` object or an absolute path. The registry records only `operator` or `ephemeral`.
 
 ### Exit codes of `run`
 
@@ -162,8 +141,8 @@ registry records only `operator` or `ephemeral`.
 | :-- | :-- |
 | 0 | the evaluation finished and no gate tripped |
 | 1 | the `--fail_on` gate tripped, and nothing else |
-| 2 | a usage error: nothing was started (no registry row, no DDL); a bad thresholds file and `--runner PrismRunner` are usage errors too |
-| 3 | the evaluation failed: its terminal row reads `FAILED`, or the command raised (its `FAILED` row is written first when the outcome is its to record). `--fail_on none` does not mask it |
+| 2 | a usage error: nothing started. A bad thresholds file and `--runner PrismRunner` are usage errors |
+| 3 | the evaluation failed: its terminal row reads `FAILED`, or the command raised. `--fail_on none` does not mask it |
 
 | Run status | `--fail_on none` | `--fail_on warn` or `fail` |
 | :-- | :-- | :-- |
@@ -172,9 +151,7 @@ registry records only `operator` or `ephemeral`.
 | `SKIPPED` | 0 | 0: an empty scope is a planned outcome |
 | `FAILED` | 3 | 3 |
 
-The flex-template entry never applies `--fail_on` (it submits the job and
-returns). The other commands exit 0 when done and 2 on a usage error; any
-other error propagates with its traceback.
+The Flex Template entry never applies `--fail_on`, because it submits the job and returns. The other commands exit 0 when done and 2 on a usage error.
 
 ## `report`, `compare`, `catalogue`, `schemas`
 
@@ -185,19 +162,11 @@ other error propagates with its traceback.
 | `catalogue` | `--format {json,md}` (json), `--out PATH` |
 | `schemas` | `--project` (required), `--dataset` (synthetic_data_quality), `--apply` |
 
-`schemas` without `--apply` prints the four `bq mk` commands and the two
-`CREATE OR REPLACE VIEW` statements; with it, it creates the tables that are
-missing (an existing table is never altered) and replaces the views, in a
-dataset that must exist. What `report` and `compare` show:
-[RESULTS.md](RESULTS.md).
+`schemas` prints four `bq mk` commands and two `CREATE OR REPLACE VIEW` statements. With `--apply` it creates the missing tables and replaces the views, in a dataset that must exist. It never alters an existing table. [RESULTS.md](RESULTS.md#report-and-compare) says what `report` and `compare` show.
 
 ## Try it offline
 
-`plan` and `run` take a hidden flag, `--fixture_dir DIR`, that evaluates rows
-held in JSON files with no call to GCP: `DIR/fixture.json` names the tables
-(schema, keys, edges, panel size) and `DIR/<table>.source.json` and
-`DIR/<table>.synthetic.json` hold the rows. The format is the docstring of
-`src/sdfb_evaluation/cli/fixture.py`. It is its own target.
+`--fixture_dir DIR` is a hidden flag of `plan` and `run`. It evaluates rows from JSON files with no call to GCP, and it is its own target. `DIR/fixture.json` names the tables, and `DIR/<table>.source.json` and `DIR/<table>.synthetic.json` hold the rows. The docstring of `src/sdfb_evaluation/cli/fixture.py` has the format.
 
 ```bash
 sdfb-eval plan --fixture_dir DIR
@@ -206,6 +175,4 @@ sdfb-eval report  --local OUT/<EVALUATION_ID>
 sdfb-eval compare --local OUT --evaluation_ids <ID_A>,<ID_B>
 ```
 
-On a two-table fixture of invented rows these four commands ran on a laptop
-for this page (2026-10-15) and wrote the four tables' rows as NDJSON under
-`OUT/<evaluation_id>/`, one directory per table.
+`run` writes the four tables' rows as NDJSON under `OUT/<evaluation_id>/`, one directory per table.

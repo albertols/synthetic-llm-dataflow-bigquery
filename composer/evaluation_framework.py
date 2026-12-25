@@ -79,7 +79,7 @@ substitutes for the generation DAG; run the same substitution on this file):
   {{PROJECT_VERSION}}         the version the template is named after
                               (`sdfb-<version>-template.json`); a Release build
                               takes GENERATOR_VERSION_BASE from
-                              sdfb_core/version.py (ADR 0044, RUN_PLAYBOOK §0a)
+                              sdfb_core/version.py (ADR 0044, docs/DEPLOY_WORKFLOWS.md)
   {{ENV}}                     dev | uat | prd
   {{GCS_DATAFLOW_STAGING}}    <env>-…-dataflow-staging bucket name
   {{GCS_DATAFLOW_TEMPLATES}}  <env>-…-dataflow-templates bucket name

@@ -1,137 +1,58 @@
-# ADR 0031 — Referential integrity by construction: joint FK key draws
+# ADR 0031 — A foreign key is drawn as one whole tuple of its parent
 
-**Status:** ACCEPTED (2026-08-23) — DirectRunner-proven (TDD, 1290+ tests); the R7-FK Dataflow pair is the acceptance gate
-**Design:** [`docs/designs/2026-08-23-referential-integrity-joint-fk-draws.md`](../designs/2026-08-23-referential-integrity-joint-fk-draws.md)
-**Depends on:** [ADR 0030](0030-single-job-relational-generation.md) (in-DAG parent-key handoff) · [ADR 0029](0029-fk-model-scenarios-and-history-mappings.md) (informational edges) · [ADR 0021](0021-relational-contract-in-descriptions.md) (the contract) · [ADR 0025](0025-marginal-fidelity-by-construction.md)
-**Supersedes:** the per-column FK pool semantics of ADR 0021 D-pools and ADR 0030 D2 (both recorded composite independence as a v1 limitation)
+**Status:** ACCEPTED (2026-08-23). On Dataflow: 0 orphans in 10M child rows ([ADR 0033](0033-pool-ladder-integrity-at-scale.md)).
+**Supersedes:** the per-column FK pools of [ADR 0021](0021-relational-contract-in-descriptions.md) and [ADR 0030](0030-single-job-relational-generation.md) D2.
+**Amended by:** [ADR 0032](0032-relationships-as-config.md) (D5) · [ADR 0035](0035-pk-capacity-fk-bound-members.md) (D6) · [ADR 0036](0036-parent-driven-fanout-generation.md) and [ADR 0037](0037-multi-parent-children.md) (which edges use a pool).
+**More:** [full text](https://github.com/albertols/synthetic-llm-dataflow-bigquery/blob/v0.14.0/docs/adr/0031-joint-fk-key-draws.md) · [design doc](https://github.com/albertols/synthetic-llm-dataflow-bigquery/blob/v0.14.0/docs/designs/2026-08-23-referential-integrity-joint-fk-draws.md), both at v0.14.0
 
 ## Context
 
-The first two-table single-job run
-(`2026-08-23_05_12_06-966936752936039329`) landed 1M rows per table with
-0 DLQ, unique PKs on both tables, every numeric decile-KS inside the
-ADR 0025 gate — and **817,627 of 1,000,000 child rows (81.8%)
-referencing a `(COL_005,COL_006,COL_008)` tuple that does not exist in
-the parent**, while reporting `status=PASSED`.
+A composite foreign key (FK) is valid only as a whole tuple. The first pools drew each column on its own, which builds combinations that the parent never held.
 
-Two causes, independent of each other:
+The first two-table job (2026-08-23, 1M rows per table) looked clean: an empty DLQ, unique primary keys and good column shares. Yet 817,627 of its 1,000,000 child rows had no parent, and it read `PASSED`. No rule measured referential integrity, so neither of two causes was visible:
 
-1. The declared edge carried `"informational": true`. Per ADR 0029 that
-   means display-only, so nothing was ever going to be enforced — yet
-   the closure still grouped both tables into one 49-minute job on the
-   strength of that edge, and the only signal was a WARNING emitted
-   after the graph was built.
-2. Even enforced, it would have been worse. FK pools were **per-column**
-   and drawn independently, so a composite edge assembles combinations
-   the parent never held. From the run's own cardinalities the hit rate
-   is at most `1,000,000 / (1 × 1,664 × 22,345) = 2.69%` — i.e. ≥97.3%
-   orphans, against the 81.8% the unenforced marginal draw produced.
+1. **The edge was documented only.** It still grouped both tables into one job of 49 minutes, and nothing enforced it. The only sign was a WARNING after the graph was built.
+2. **Enforcement would have been worse.** The parent has 1,000,000 keys, and its three columns hold 1, 1,664 and 22,345 values. A draw per column finds a real key in at most 2.69% of the rows.
 
-No rule anywhere scored referential integrity, so neither cause was
-visible to the gate.
+![Without enforcement, 81.8% of child rows had no parent. Per-column pools orphan at least 97.3%, joint tuples none.](../designs/assets/fk-orphan-rate.png)
+
+*Draws per column are worse than no enforcement. An orphan is a child row whose FK tuple no parent row holds. The hatched bar is derived, not measured (`make_fk_integrity_figures.py::fig_orphan_rate`).*
 
 ## Decision
 
-**D1 — the tuple is the unit of the draw.** FK pools carry whole parent
-key TUPLES end to end: `GenerationContext.fk_key_pools` =
-`[{"cols": [...], "keys": [(v, …), …]}, …]`, produced either by the
-in-DAG side input (same-job parent, ADR 0030) or the driver-side BQ read
-(`io/fk_pools.load_fk_key_pools`, already-landed parent). Both engines
-draw one tuple per row per edge and transpose it onto its columns
-(`sdfb_core/engines/fk_keys.py`, shared by B.1 and B.2). Per-column
-views survive only as plan/preflight metadata. Orphans become
-structurally impossible, at every edge width.
+**D1. The tuple is the unit of the draw.** A pool holds whole parent key tuples. They come from a side input (parent in the same job) or from BigQuery (landed parent). Both engines draw one tuple per row and edge, with the same code: [`fk_keys.py::FkKeyPool`](../../packages/sdfb-core/src/sdfb_core/engines/fk_keys.py).
 
-**D2 — the draw is weighted to the child's own marginals, by fitting.**
-Uniform-over-keys would buy integrity by destroying the child's column
-distributions; the naive product of the child's per-column shares,
-restricted and renormalized, distorts them (a value held in many parent
-tuples collects mass from all of them). Weights come from **iterative
-proportional fitting** ([Deming & Stephan 1940](https://doi.org/10.1214/aoms/1177731829))
-over the parent's key tuples until each column's induced marginal
-matches the child's observed marginal — the I-projection of the child's
-distribution onto the parent's key set. Per-column targets carry a
-**Good–Turing floor** ([Good 1953](https://doi.org/10.1093/biomet/40.3-4.237))
-so parent values the child sample never showed stay reachable.
-Concept-figure measurement: total variation to target 0.477 (uniform) →
-0.013 (fitted).
+**D2. The draw keeps the child's column shares.** [Iterative proportional fitting](https://doi.org/10.1214/aoms/1177731829) weights the tuples until each column matches the shares in the child sample. A [Good–Turing floor](https://doi.org/10.1093/biomet/40.3-4.237) keeps a parent value reachable when the child sample lacks it. Without shared values, the draw is uniform.
 
-**D3 — NULL FK tuples are preserved, not filled.** A NULL reference
-means "no parent" (SQL MATCH SIMPLE), so the child's observed
-null-tuple rate is reproduced, all-or-nothing per tuple, and such rows
-are exempt from the orphan rule. NULL-bearing PARENT keys are dropped
-from the pool on both paths (SQL equality never matches NULL, so they
-are not referenceable). v1 forced `null_fraction=0.0` on FK columns —
-that was a marginal defect as well as a semantic one.
+![Fitted weights bring each FK column close to the child's own shares](../designs/assets/fk-marginal-fit.png)
 
-**D4 — `fk.orphan` is a BLOCKER rule, checked in-DAG.**
-`EnforceFkIntegrityDoFn` sits between Generate and ValidateRecord for
-any table with enforced edges, holds the same key set the child sampled
-from, and diverts non-members to the DLQ (`rule_id: fk.orphan`,
-`config/thresholds.yml`, threshold 0, dimension `consistency`). It can
-only fire on a generator regression — which is exactly its job: it makes
-"0 orphans" a MEASURED per-run fact in `validation_runs` instead of a
-claim about the code. Tables with no enforced edge keep their DAG shape.
+*A concept case, not a run: the distance to the target falls from 0.477 (uniform) to 0.013 (fitted) (`make_fk_integrity_figures.py`).*
 
-**D5 — the launch says what it will enforce, before the GPU spends.**
-`fk_enforcement_summary` (`sdfb_core/contracts/fk_enforcement.py`,
-logged by the launcher) states enforced vs informational counts per
-table and, for each informational edge whose columns exist on BOTH
-sides, prints `ENFORCEABLE` plus the exact contract edit. It logs at
-WARNING when a launch enforces nothing it could have enforced. The
-enforceability test is derived, never guessed: a parent whose schema
-this launch did not resolve is reported as unknown, and a genuine
-DDL-absent join key (the ADR 0029 use case) is reported as correctly
-display-only. Landing-dataset discovery now captures column sets from
-the same `get_table` call it already made for descriptions.
+**D3. A NULL reference stays NULL.** A NULL FK means "no parent" (SQL `MATCH SIMPLE`). The draw repeats the child's NULL rate and sets the whole tuple to NULL. A row with a partial NULL counts as NULL too, because that is the usual case. The first pools allowed no NULL, which invented relationships and changed the NULL rate. A pool leaves out parent keys that contain a NULL, because SQL equality never matches one.
 
-**D6 — the 100k key cap is announced** (sized per edge since [ADR 0035](0035-pk-capacity-fk-bound-members.md))**.** `fk_key_pool_capped` (WARNING)
-fires when a parent's distinct key count reaches the side-input sample
-cap, naming the consequence: the child references a uniform sample of
-parents, so its FK distinct count cannot exceed the cap. No silent
-truncation.
+**D4. The rule `fk.orphan` measures the result.** [`EnforceFkIntegrityDoFn`](../../packages/sdfb-beam/src/sdfb_beam/dofns/fk_integrity.py) compares each row with the same pool and sends an orphan to the DLQ. An orphan means a generator defect. That is the purpose of the rule: "0 orphans" becomes a measured fact of each run, not a claim about the code. A table without an enforced edge keeps its DAG.
 
-## Alternatives considered
+> **`fk.orphan` does not count as a blocker today.** [`thresholds.yml`](../../config/thresholds.yml) declares it a BLOCKER, but `BLOCKER_RULE_IDS` in [`summary.py`](../../packages/sdfb-core/src/sdfb_core/validation/summary.py) lacks it. Read its count in `validation_runs.dlq_by_rule`.
 
-- **Post-hoc repair join.** Generate freely, then join the child against
-  the parent and rewrite non-matching keys. Costs a full shuffle of the
-  child (hundreds of millions of rows), and "repair" is just the joint
-  draw done later and more expensively.
-- **Rejection sampling against the key set.** Draw per column, resample
-  on miss. At 2.7% acceptance this is ~37 draws per row, and it still
-  distorts the marginals in an uncontrolled direction.
-- **Uniform joint draw** (no fitting). Simplest correct-on-integrity
-  option; rejected because it regresses the ADR 0025 marginals the
-  previous three waves earned — measured TV 0.477 vs 0.013 on the
-  concept case.
-- **Raising the side-input cap.** A 5M-tuple broadcast is hundreds of MB
-  per worker. The scaling answer is a co-partitioned shuffle join, kept
-  as the recorded escape hatch (design §6) until a run needs it.
-- **Refusing to group tables that share only informational edges.**
-  Would have saved this run's parent generation, but reverses ADR 0029's
-  deliberate choice that "launching any member means the whole model".
-  D5 makes the trade-off visible instead of reversing it.
+**D5. The launch says what it will enforce, before it uses a GPU.** The `relationship_model` card marks each edge as enforced or documented. It is a WARNING when a table has documented edges only. The first form also printed the edit that would enforce such an edge. ADR 0032 replaced it with the card.
+
+**D6. A cut pool is never silent.** A child cannot reference more distinct parents than its pool holds. The first limit was 100,000 keys, and a larger parent was cut without a message. The launch now says so with `fk_key_pool_capped` (parent in the job) or `fk_pool_loaded capped=` (landed parent).
 
 ## Consequences
 
-- Composite FK edges are now first-class: `ref_cols` need not be the
-  parent's full PK — any projection works, because the pool takes
-  `DISTINCT` over exactly those columns. The 2026-08-23 edge (3 of the
-  parent's 5 PK columns) is enforceable as declared, once the
-  `informational` flag is removed.
-- **Operator action required for the next run**: the real (non-example) contract on
-  the child table must drop `"informational": true` from its FK entry.
-  Until it does, the run behaves exactly as before — and now says so at
-  launch, loudly.
-- FK columns bypass the per-column samplers entirely (they were being
-  sampled and then overwritten); they also no longer reach the free-text
-  ladder, which is a small GPU saving on identifier-shaped FK columns.
-- Cost measured on a 100k-key, 3-column pool: 4.7 s fit once per engine
-  setup, 1.1 s of draw per 1M rows. Invisible beside a ~400 s pool build.
-- A run whose FK pool is empty still raises loudly (ADR 0030 D2
-  behaviour, now per edge).
-- The DLQ gains a fifth failure class; `validation_runs.dlq_by_rule` may
-  now carry `fk.orphan`, and the blocker ratio counts it.
-- Deferred (unchanged by this ADR): Tier S constraint routing, B.2
-  draw-path constraint routing, per-child cancellation under shared
-  fate, and the co-partitioned join for parents beyond the 100k cap.
+- An edge may reference any parent columns, not only the primary key.
+- A pool and its check now cover `independent` and `external` edges only. Other roles copy or join the key (ADR 0037).
+- FK columns skip the per-column samplers and the LLM. Before, they were sampled and then overwritten.
+- An empty pool stops the run.
+- **Cost on a laptop:** 4.7 s to fit 100k keys of 3 columns, once per engine, and 1.1 s to draw 1M rows. A pool build takes about 400 s.
+- The edge of the first run needed one change in its model before anything was enforced. The next runs had it, and landed 0 orphans at 1M and 10M rows (ADR 0033).
+
+## Alternatives
+
+- **Repair join after generation:** it shuffles the whole child, then makes the same draw later and at a higher cost.
+- **Redraw a column until the tuple exists:** about 37 draws per row, and it distorts the shares.
+- **Uniform draw of tuples:** the simplest correct draw, but it loses the column shares of [ADR 0025](0025-marginal-fidelity-by-construction.md) (0.477 against 0.013 above).
+- **Product of the column shares:** a value in many parent tuples collects too much weight. In a worked case, a 70% share landed at 84%.
+- **A larger pool:** 5M tuples are hundreds of MB per worker. ADR 0035 later raised the limit per edge, up to a ceiling.
+- **A co-partitioned join (§6 of the design doc):** no cap, one shuffle of the child. It is not built for pools. ADR 0036 found another way for the edge that drives a child.
+- **Do not group tables that share documented edges only:** it would have saved the parent of the first run. It also reverses ADR 0029, where a launch of one member means the whole model. D5 shows the cost instead.

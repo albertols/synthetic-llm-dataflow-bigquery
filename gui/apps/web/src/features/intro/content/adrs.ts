@@ -203,7 +203,7 @@ export const ADRS: readonly AdrRef[] = [
   {
     number: "0039",
     section: 4,
-    title: "Row projection before the graph (proposed)",
+    title: "Row projection before the graph",
     file: "0039-row-projection-before-the-graph.md",
   },
   {
@@ -290,9 +290,14 @@ export const ADRS: readonly AdrRef[] = [
   {
     number: "0056",
     section: 7,
-    title:
-      "A job records its adapters and their fits in BigQuery, beside `validation_runs`: a row per table, built from the adapter store and loaded best effort",
+    title: "A job records its adapters, their fits and its model server",
     file: "0056-model-side-telemetry.md",
+  },
+  {
+    number: "0057",
+    section: 10,
+    title: "Diagrams are draw.io or D2 with official icons, and documents are short plain English",
+    file: "0057-diagrams-and-plain-english.md",
   },
 ];
 

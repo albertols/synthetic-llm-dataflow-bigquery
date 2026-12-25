@@ -11,7 +11,7 @@
 #  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
-"""SOURCE fan-out statistics for a driven child (design 2026-09-10, ADR 0036).
+"""SOURCE fan-out statistics for a driven child (ADR 0036).
 
 Per driving edge, measured driver-side on the SOURCE child table: the
 histogram of children per parent tuple (zero bucket from the source

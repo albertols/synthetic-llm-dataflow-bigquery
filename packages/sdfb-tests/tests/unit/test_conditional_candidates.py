@@ -11,8 +11,8 @@
 #  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
-"""Conditional FK edges — the co-partitioned candidate path (ADR 0037,
-design 2026-09-11 §4).
+"""Conditional FK edges — the co-partitioned candidate path
+(ADR 0037).
 
 A conditional edge shares at least one child column with the driving
 edge, so its remaining columns cannot be drawn from a pool: they must

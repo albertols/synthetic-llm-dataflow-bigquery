@@ -379,7 +379,7 @@ const statsConcepts: Concept[] = [
       adr("0022"),
       {
         label: "ADR 0033 D2 — the pool target's distinct count",
-        url: blob("docs/adr/0033-pool-ladder-integrity-at-scale.md", 58),
+        url: blob("docs/adr/0033-pool-ladder-integrity-at-scale.md", 24),
         kind: "adr",
       },
       code("_pool_target (b1 engine)", "packages/sdfb-core/src/sdfb_core/engines/b1_rag/engine.py", 1803),
@@ -558,7 +558,7 @@ const configConcepts: Concept[] = [
     interpretation: {
       tip: "The scenario shows the LLM service time the measured 1M-row run spent on its pool builds.",
     },
-    links: [adr("0020"), doc("WS5 generation throughput", "docs/designs/2026-07-26-ws5-generation-throughput.md", 40)],
+    links: [adr("0020")],
   },
   {
     id: "config:three-lines",

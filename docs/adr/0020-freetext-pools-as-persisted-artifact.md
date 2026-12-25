@@ -1,94 +1,68 @@
 # ADR 0020 — Free-text pools are a persisted artifact, not per-worker work
 
-**Status:** Accepted (2026-07-26) · **Amends:** [0018](0018-parallel-batched-freetext-pools.md)
-**Design:** [WS5 — generation throughput & RAG seeding](../designs/2026-07-26-ws5-generation-throughput.md)
-**Evidence:** `runs/2026-07-26_06_54_25-14348390798392809440/` (1M rows, 68 min, 4 L4 workers)
+**Status:** ACCEPTED (2026-07-26). **Amends:** [ADR 0018](0018-parallel-batched-freetext-pools.md).
+**Amended by:** [ADR 0023](0023-source-domain-pool-rejection.md) (a stored pool must prove it is clean).
+**Full text:** [v0.14.0](https://github.com/albertols/synthetic-llm-dataflow-bigquery/blob/v0.14.0/docs/adr/0020-freetext-pools-as-persisted-artifact.md)
 
 ## Context
 
-ADR 0018 made the free-text pool ladder batched, parallel across columns, and
-cached — but the cache (`_POOL_CACHE`) is a module-level dict, so its lifetime
-is **one worker process**. Autoscaling therefore multiplies the whole ladder.
-
-Measured on the 1M-row run:
+The pool cache of ADR 0018 lives in one process, so each new worker rebuilt every pool. Measured on a run of 1M rows on 4 L4 workers (2026-07-26, 68 minutes):
 
 | Signal | Value |
-|---|---|
-| `freetext_pool_built` | 108 (36 rebuilds × 3 columns) |
-| Total LLM service time | 68 805 s ≈ 19.1 GPU-hours |
-| Excluding `COL_047` (known binary-char special case) | 42 698 s over 72 rebuilds ≈ 11.9 GPU-hours |
-| `freetext_pool_cache_hit` | 21 of 129 attempts — **all inside one process**, t+11.8→13.8 min |
-| `dofn_setup_done` | 43 entries, 28 982 s total, max 965 s |
-| Last pool completed | **t+64 min of a 68-minute job** |
+| :-- | :-- |
+| Pools built | 108 (36 rebuilds of 3 columns) |
+| LLM service time | 68,805 s, about 19.1 GPU-hours |
+| The same without one special column (binary characters) | 42,698 s in 72 rebuilds, about 11.9 GPU-hours |
+| Cache hits | 21 of 129 attempts, all inside one process |
+| Engine setups | 43, with 28,982 s in total and 965 s at most |
+| Last pool finished | Minute 64 of 68 |
 
-Workers spent essentially the whole run getting ready to generate. The
-autoscale waves at t+37 and t+55 min got zero cache reuse because they were
-new processes.
+The workers spent almost the whole run getting ready. Dataflow added workers at minutes 37 and 55, and these reused nothing, because they were new processes.
 
-Two further findings from the same run:
+The same run gave two more findings:
 
-- The CUDA OOM (`20 MiB` requested, `10.81 MiB` free, vLLM holding 13.80 of
-  14.56 GiB) is the embedder loading during a `setup()` **retry**, while the
-  vLLM this same process ignited for the first attempt still holds the card.
-- `b1_index_built` totals **2 s** across the job. FAISS at ≤1024 vectors is
-  exact brute force; the entire GPU embedder exists to pick 8 prompt seeds per
-  column.
+- **An out-of-memory error came from a retry.** The embedder loaded again while the vLLM server of the first attempt still held 13.80 of 14.56 GiB.
+- **The index costs nothing.** All FAISS builds took 2 s together. The whole GPU embedder exists to choose 8 examples per column.
 
 ## Decision
 
-**1. Pools become a BigQuery artifact** — `synthetic_rag.freetext_pools`,
-keyed `(reference_digest, model_uri, column, target)` — produced by a
-dedicated DAG branch and read by `Generate.setup()`. This mirrors what
-`rag_chunks` already proved: the driver decides via an existence check whether
-to attach a sink, and a `None` sink leaves the DAG byte-identical.
+1. **Pools are rows in BigQuery**, in `synthetic_rag.freetext_pools`. A branch of the DAG writes them once, and `Generate.setup()` reads them. The launcher skips the branch when the pools exist, as `rag_chunks` already did.
+2. **Pools have their own table.** Their key holds the model that wrote the values. The key of `rag_chunks` holds the embedder, which names a vector space. One read function cannot answer both questions.
+3. **Order: store, process cache, build.** The store works across processes, and the cache still serves a retry inside one. The store is optional. If it is missing, fails or holds an empty pool, the engine builds.
+4. **A stalled column is recorded.** `stagnated` and `attempts` tell the next worker not to try again.
+5. **The build branch never reads its own output.** It would skip itself.
+6. **The fixed-prompt rule of ADR 0018 is weaker.** It made 36 rebuilds cheaper through the prefix cache. With one build per sample there is little left to save. One seed strategy gives the rule up on purpose.
 
-**2. A sibling table, not `chunk_kind='pool_value'`.** Pools key on
-`model_uri` (which LLM produced the values); chunks key on `embedder_id` /
-`embedder_version` (which vector space). One `fetch` signature cannot answer
-both questions without lying about one of them.
+**Generation waits for the pools.** The step `AwaitFreeTextPools` holds the row requests until the branch has written its rows. Without it, a cold run builds each pool twice, at the same time on the same GPU. One run lost about 2,000 s of model time that way (2026-07-29).
 
-**3. Resolution order is store → process cache → build.** The store is
-cross-process and authoritative; `_POOL_CACHE` remains the intra-process tier
-that survives `setup()` retries within one worker. The store is an
-optimisation, never a dependency: no store, no digest, a store that raises, or
-a persisted row with an empty `values` array all fall through to the ladder.
+The key is the reference digest, model, column and target. The model part also carries a hash of the settings that shape a pool ([ADR 0043](0043-generator-config.md)).
 
-**4. Stagnation is recorded, not rediscovered.** `stagnated` and `attempts`
-are columns. A pool that stopped yielding novel values below its target is
-stored *as* stagnated, so a later worker reads the conclusion instead of
-re-running the ladder to re-derive it.
+## Seed strategies
 
-**5. The build branch never reads its own output.** It blanks
-`pool_store`/`freetext_pools_table` on its own context — otherwise it would
-short-circuit itself and silently stop refreshing the artifact.
+`free_text.pool_seed_strategy` chooses the example values in the prompt:
 
-**6. Amendment to ADR 0018.** That ADR required a byte-identical prompt prefix
-across attempts so vLLM prefix caching / LMCache could amortise the rebuilds.
-At once-per-digest there is almost nothing left to amortise, so the constraint
-is materially weaker. `--pool_seed_strategy=kcenter_rotate` deliberately
-trades it away; `centroid` and `kcenter` still honour it, and tests pin that
-distinction per arm.
+| Value | Examples | Prompt between rounds |
+| :-- | :-- | :-- |
+| `centroid` (default) | Closest to the centre: typical values | Same |
+| `kcenter` | Spread over the column's values | Same |
+| `kcenter_rotate` | Spread, and changed at each round | Different: the prefix cache is lost |
 
 ## Consequences
 
-- Up to 19.1 GPU-hours of redundant LLM service time removed from a 1M-row
-  cold run; a warm run (pools already persisted) skips the ladder entirely.
-- **vLLM ignition is already lazy** (WS1 §3b), so a store hit means the server
-  never boots — which also removes one party from the CUDA OOM, structurally
-  rather than by retry-tuning.
-- `WRITE_APPEND` duplicate semantics are value-stable: re-running the build
-  branch for a digest already present is skipped driver-side.
-- Pools invalidate with the reference digest **or** the model URI. A new
-  reference sample or a different LLM is a different pool, by construction.
-- New operational surface: `--build_pool_layer` + `--freetext_pools_table`,
-  and one BigQuery table to provision (never auto-created — the
-  blast-radius rule confines `CREATE_IF_NEEDED` to the landing sink).
+![With stored pools, the next run never starts vLLM; b2_library builds its values in every process](../assets/diagrams/pool-reuse.svg)
 
-## Alternatives rejected
+- A run with stored pools makes no LLM call, so the vLLM server never starts. That also removes one side of the out-of-memory error, without any tuning of retries.
+- Measured on 2026-08-03 on a table with 13 free-text columns. With stored pools, 1M rows took 12.6 minutes. 10M rows took 26.4 minutes on 32 workers.
+- A new sample, model or pool setting gives a new pool.
+- The table must exist before the launch. The pipeline creates only landing tables, to limit what a wrong setting can touch.
+- Not built: a branch that spreads the columns over several workers. One worker builds every pool.
 
-- **Make `_POOL_CACHE` cross-process** (shared memory / worker-local file): a
-  cache is still per-worker-VM, so a 4-worker autoscale still pays 4×, and it
-  survives nothing between runs.
-- **Build pools driver-side before launch:** the driver has no GPU, and the
-  ladder needs the served model.
-- **Overload `rag_chunks` with a `pool_value` chunk kind:** see decision 2.
+## Alternatives
+
+- **A cache shared by the processes of one worker** (shared memory or a local file): four workers would still build four times. Nothing would survive the run.
+- **Pools built in the launcher:** it has no GPU, and the build needs the served model.
+- **A new kind of row in `rag_chunks`:** see decision 2.
+
+## Related
+
+- Figures: [cost and seed strategies](https://github.com/albertols/synthetic-llm-dataflow-bigquery/blob/v0.14.0/docs/designs/2026-07-26-ws5-generation-throughput.md), [run timelines](https://github.com/albertols/synthetic-llm-dataflow-bigquery/blob/v0.14.0/docs/designs/2026-07-27-ws6-pipeline-shape.md).

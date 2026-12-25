@@ -272,7 +272,7 @@
     },
     "freetext_expansion": {
       "purpose": "The shape-preserving expander after pool draws: off (pool draws only), identifiers (code-like columns expand from their shape mix) or all.",
-      "up": "all also mutates digit runs inside texty draws: more distinct values, never an LLM call.",
+      "up": "all fills shapes for prose too: a text with a shape of its own is then repeated from the source. Never an LLM call.",
       "down": "off caps every free-text column's distinct count at the pool size.",
       "tip": "The default, identifiers, is what keeps a 90M-row run from repeating 512 codes."
     },
@@ -499,19 +499,6 @@
           "kind": "doc",
           "label": "vLLM serve arguments",
           "url": "https://docs.vllm.ai/en/stable/cli/serve/"
-        }
-      ]
-    },
-    "telemetry_sample_seconds": {
-      "purpose": "Seconds between two readings of the model server's /metrics and of the GPU while a table of an engine that fine-tunes generates, for the job's serving_telemetry rows.",
-      "up": "Fewer readings. A row's latency histograms hold the same requests; its timeline is coarser.",
-      "down": "A finer timeline of tokens, KV cache and GPU. 0: no reading and no thread; requests and tokens are still counted.",
-      "tip": "Change it in a config file (--config_uri). The readings are taken on a thread of their own by one process per worker, never on a request's path, and only when the serving_telemetry table exists. It is in no cache key and no fit key.",
-      "refs": [
-        {
-          "kind": "doc",
-          "label": "vLLM production metrics",
-          "url": "https://docs.vllm.ai/en/stable/usage/metrics/"
         }
       ]
     },
@@ -746,7 +733,7 @@
     }
   },
   "exported_from": {
-    "commit": "24fddd7e910f1b04d68fee82e5ceb964a81cc507",
+    "commit": "c316e4a83dc04a2bc609a545a54ebc5e25e63afe",
     "dirty": []
   }
 }
