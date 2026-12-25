@@ -15,8 +15,9 @@ type ProseField = "purpose" | "up" | "down";
  * only the source_table_stats rows (A1 final review F4). client_type named a value that no
  * longer exists: the in-process MLX client is retired and vllm_local added (ADR 0047). engine
  * promised an sdgx fit on every b2_library launch: the engine draws from column profiles, and a
- * model is fitted only when b2_backend asks for one (ADR 0049). ADR 0054 adds b5 to that list. Exactly these ids and fields;
- * each reads as master's in the snapshot only while it equals the text here.
+ * model is fitted only when b2_backend asks for one (ADR 0049); ADR 0054 adds b5 to its list.
+ * Exactly these ids and fields; each reads as master's in the snapshot only while it equals the
+ * text here.
  */
 const REWRITTEN_PROSE: Record<string, Partial<Record<ProseField, string>>> = {
   engine: {
