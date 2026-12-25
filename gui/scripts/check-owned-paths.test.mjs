@@ -11,7 +11,7 @@ const map = parseOwnershipMap(readFileSync(resolve(HERE, "../docs/ARCHITECTURE.m
 
 describe("check-owned-paths", () => {
   it("reads the ownership block of ARCHITECTURE.md", () => {
-    expect(Object.keys(map.tabs).sort()).toEqual(["config", "evaluation", "intro", "rag"]);
+    expect(Object.keys(map.tabs).sort()).toEqual(["config", "evaluation", "finetuning", "intro", "rag"]);
     expect(map.foundation).toContain("gui/package.json");
   });
 

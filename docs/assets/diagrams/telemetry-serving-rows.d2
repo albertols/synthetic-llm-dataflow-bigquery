@@ -1,0 +1,53 @@
+# Claim: requests are counted where they are made, the server is read on a
+# thread of its own, and the end of the bundle joins both into one row.
+# Code: sdfb_beam/handlers/serving_meter.py::ServingMeter, Sampler;
+#       sdfb_beam/dofns/generate.py::finish_bundle
+...@_style
+direction: down
+
+engine: "Engine\nrecords drawn, valid, refused" {class: code; width: 290; height: 84}
+client: "Model client\nrequests, seconds, tokens" {
+  class: [code; with-icon]
+  width: 320
+  icon: ../icons/send.svg
+}
+server: "vLLM server\ncounters since its start" {
+  class: [vllm; with-icon]
+  width: 320
+  icon: ../icons/vLLM-Logo.png
+}
+gpu: "NVIDIA GPU\nnvidia-smi" {
+  class: [nvidia; with-icon]
+  width: 230
+  icon: ../icons/gpu-chip.svg
+}
+sampler: "Sampler thread\none process per worker" {
+  class: [code; with-icon]
+  width: 310
+  icon: ../icons/clock.svg
+}
+finish: "finish_bundle\nthe gain since the last row" {
+  class: [beam; with-icon]
+  width: 330
+  icon: ../icons/beam-firefly-mascot.png
+}
+bq: "serving_telemetry\none row per bundle and process" {
+  class: [gcp; with-icon]
+  width: 350
+  icon: ../icons/BigQuery-512-color.svg
+}
+
+engine -> client -> server: {class: flow}
+server -> sampler: "/metrics every 15 s" {class: wait}
+gpu -> sampler: "every 15 s" {class: wait}
+engine -> finish: "tally" {class: flow}
+client -> finish: "counts" {class: flow}
+sampler -> finish: "readings" {class: flow}
+finish -> bq: "best-effort load" {class: flow}
+
+legend: "" {
+  class: legend
+  near: bottom-center
+  a: "solid: on the job's own path" {class: [data; key]; style.stroke: "#475569"}
+  b: "dashed: read off the request path" {class: [data; key]; style.stroke: "#eb6834"; style.stroke-dash: 5}
+}

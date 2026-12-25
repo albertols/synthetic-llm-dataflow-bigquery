@@ -29,9 +29,9 @@ coerced to those encodings on the way in. This module imports nothing from
 sdfb_core but `config.defaults`: everything else may import it.
 
 Design: docs/DESIGN.md §2 Engines; §3 Serving; §4 Relational generation;
-§5 Fidelity; §8 Configuration
+§5 Fidelity; §7 Validation and the dead-letter queue; §8 Configuration
 (ADR 0014, 0023, 0028, 0030, 0031, 0033, 0037, 0038, 0043, 0045, 0047, 0048,
-0050, 0054, 0055).
+0050, 0054, 0055, 0056).
 """
 from __future__ import annotations
 
@@ -549,6 +549,10 @@ class ServingSettings(_Section):
   # own (`server_flags` reads them). A file key: a flag belongs to one model
   # on one GPU, which is what an environment's file describes.
   vllm_server_args: Annotated[str, AfterValidator(_server_args)] = _const()
+  # ADR 0056: seconds between two readings of the model server and the GPU
+  # for the job's `serving_telemetry` rows; 0 reads neither. A file key, in
+  # no cache key and no fit key: it changes what is recorded, never a row.
+  telemetry_sample_seconds: float = _const(ge=0, le=3600)
   autoscaling: Literal["auto", "throughput", "fixed"] = _flag()
   initial_workers: NumericText = _flag()
   # The launch's GPU, worker topology and launcher VM: the Composer DAG

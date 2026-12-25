@@ -24,6 +24,8 @@ that adapter. Decision record:
 | Runtime | `packages/sdfb-nemo/` (standalone, own lock) | NeMo itself: `backend.py` the three overrides, `fit.py` the fit and the manifest, `train.py` the exit statuses |
 | Serving | `handlers/vllm_client.py`, `vllm_local_client.py`, `fake_client.py` | `complete_text`, `--lora-modules` at server start |
 | Image | `docker/nemo/Dockerfile` | the main image plus `/opt/sdfb-nemo/.venv` |
+| Telemetry | `sdfb_core/telemetry.py`, `engines/b5_nemo_safe_synthesizer/telemetry.py`, `sdfb_beam/dofns/telemetry.py`, `handlers/serving_meter.py` | the two optional tables beside `validation_runs` (ADR 0056): a row per fit, a row per generation bundle, the sampler of the model server |
+| GUI | `gui/apps/web/src/features/finetuning/`, `gui/packages/contracts/src/finetuning.ts` | the FINE-TUNING section: gains are summed, peaks are maxima, quantiles are read off summed buckets |
 
 ## Rules that keep it working
 
@@ -47,6 +49,9 @@ that adapter. Decision record:
 - **A failed fit does not raise.** It leaves a failed manifest, which is not
   retried under that key, or nothing, which the next launch retries. The table's
   own batches then fail to the DLQ.
+
+- **Telemetry never raises into a fit or a bundle.** It does not change the
+  manifest, `RUNTIME` or the fit key either (ADR 0056).
 
 ## What the two sides must agree on
 
@@ -101,5 +106,6 @@ uv run python scripts/local/run_local.py --table transactions --source_dataset p
 | `nemo_context_short` | an adapter was fitted inside a longer context than the server starts with: serve a context the card holds, which fits the table again |
 | the server exits at start with adapters | the image's vLLM could not load an adapter: the fallback of ADR 0054 (merge the adapter into the base) is not built |
 | `nemo_sampled short>0`, many `domain:<column>`, `invalid_json` or `unknown_column` | an adapter stopped early by `nemo.fit_seconds_cap` (`fit_stopped_by=seconds`), usually on a wide table. Raise the cap, or hold completions to the record's schema with `nemo.record_guide: schema` (D13; the same adapter, no new fit) |
+| the GUI's FINE-TUNING section shows nothing of a launch | `telemetry_table_skipped` at launch: the table is missing or lacks a column, and the line ends with the `bq` command. Then `telemetry_load_error` or `telemetry_error` on a worker. None of them fails a job (ADR 0056 D3) |
 
 To launch the engine, read [`NEMO_LAUNCH.md`](../../docs/NEMO_LAUNCH.md). Every log line of a fit is in [`LOG_MILESTONES.md`](../../docs/LOG_MILESTONES.md#fine-tuning-b5_nemo_safe_synthesizer).

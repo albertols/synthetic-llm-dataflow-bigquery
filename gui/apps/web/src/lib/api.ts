@@ -27,6 +27,8 @@ import type {
   EvaluationFilter,
   EvaluationSummary,
   Facets,
+  FineTuningEngines,
+  FitsFilter,
   FreetextPool,
   FreetextPoolsQuery,
   Health,
@@ -43,6 +45,7 @@ import type {
   TrendQuery,
   ValidationRun,
 } from "@contracts/api";
+import type { AdapterDetail, AdapterFitSummary, FineTuningJob } from "@contracts/finetuning";
 import type { CatalogueMetric } from "@contracts/generated/catalogue";
 import type { KnobsFile } from "@contracts/knobs";
 import type { GenerationRecord } from "@contracts/record";
@@ -167,6 +170,17 @@ export const api = {
   relationships: (signal?: AbortSignal) => getJson<RelationshipsResponse>("/relationships", undefined, signal),
   knobs: (signal?: AbortSignal) => getJson<KnobsFile>("/knobs", undefined, signal),
   catalogue: (signal?: AbortSignal) => getJson<CatalogueResponse>("/catalogue", undefined, signal),
+  /** ADR 0056: the engines that have fitted an adapter (`adapter_fits`). */
+  fineTuningEngines: (signal?: AbortSignal) => getJson<FineTuningEngines>("/fine-tuning/engines", undefined, signal),
+  /** `adapter_fits` rows without their curves, newest first. */
+  adapterFits: (filter: FitsFilter = {}, signal?: AbortSignal) =>
+    getJson<AdapterFitSummary[]>("/fine-tuning/fits", filter, signal),
+  /** One to twelve adapters in full: lineage, curve, what each wrote. Keys with no row are left out. */
+  adapters: (keys: readonly string[], signal?: AbortSignal) =>
+    getJson<AdapterDetail[]>("/fine-tuning/adapters", { keys }, signal),
+  /** One job (a Dataflow job id, or a launch's base run id): its fits and its serving rows added up. 404 when unknown. */
+  fineTuningJob: (id: string, signal?: AbortSignal) =>
+    getJson<FineTuningJob>(`/fine-tuning/jobs/${encodeURIComponent(id)}`, undefined, signal),
 };
 
 export interface CatalogueResponse {
@@ -196,6 +210,10 @@ export const queryKeys = {
   relationships: ["api", "relationships"] as const,
   knobs: ["api", "knobs"] as const,
   catalogue: ["api", "catalogue"] as const,
+  fineTuningEngines: ["api", "fine-tuning", "engines"] as const,
+  adapterFits: (filter: FitsFilter) => ["api", "fine-tuning", "fits", filter] as const,
+  adapters: (keys: readonly string[]) => ["api", "fine-tuning", "adapters", [...keys]] as const,
+  fineTuningJob: (id: string) => ["api", "fine-tuning", "job", id] as const,
 };
 
 /** Health is cheap and never touches BigQuery; the badge polls it rarely. */
@@ -354,5 +372,43 @@ export function useCatalogue() {
     queryKey: queryKeys.catalogue,
     queryFn: ({ signal }) => api.catalogue(signal),
     staleTime: Infinity,
+  });
+}
+
+/** ADR 0056: the engines that have fitted an adapter. */
+export function useFineTuningEngines() {
+  return useQuery({
+    queryKey: queryKeys.fineTuningEngines,
+    queryFn: ({ signal }) => api.fineTuningEngines(signal),
+    staleTime: 60_000,
+  });
+}
+
+/** An engine's `adapter_fits` rows, without their curves; the inventory filters them in the page. */
+export function useAdapterFits(filter: FitsFilter = {}) {
+  return useQuery({
+    queryKey: queryKeys.adapterFits(filter),
+    queryFn: ({ signal }) => api.adapterFits(filter, signal),
+    placeholderData: keepPreviousData,
+  });
+}
+
+/** Adapters in full, in the order of `keys`; a key with no row is absent from the answer. */
+export function useAdapters(keys: readonly string[]) {
+  return useQuery({
+    queryKey: queryKeys.adapters(keys),
+    queryFn: ({ signal }) => api.adapters(keys, signal),
+    enabled: keys.length > 0,
+    placeholderData: keepPreviousData,
+  });
+}
+
+/** One job's fine-tuning record. Not retried: a 404 is an answer (a job this section does not know). */
+export function useFineTuningJob(id: string | undefined) {
+  return useQuery({
+    queryKey: queryKeys.fineTuningJob(id ?? ""),
+    queryFn: ({ signal }) => api.fineTuningJob(id!, signal),
+    enabled: !!id,
+    retry: false,
   });
 }

@@ -10,7 +10,14 @@
  * Reads go through `evaluation_latest` (views.sql: the last registry event per
  * evaluation_id) unless the events themselves are wanted.
  */
-import { bqTables, type BqField, type BqTableName, type evaluationSortKeys } from "@synthetic-platform/contracts";
+import {
+  bqTables,
+  FIT_HEAVY_COLUMNS,
+  SERVING_HEAVY_COLUMNS,
+  type BqField,
+  type BqTableName,
+  type evaluationSortKeys,
+} from "@synthetic-platform/contracts";
 
 export interface Datasets {
   /** `project.synthetic_data_quality` */
@@ -531,6 +538,93 @@ LEFT JOIN (
   SELECT reference_digest, MIN(table_fqn) AS table_fqn FROM \`${d.rag}.source_table_stats\` GROUP BY reference_digest
 ) AS s USING (reference_digest)
 GROUP BY p.reference_digest, p.model_uri`,
+  },
+  "fits.engines": {
+    name: "fits.engines",
+    description: "adapter_fits per engine: its adapters, its rows and their outcomes (ADR 0056).",
+    types: {},
+    fields: [
+      field("engine", "STRING", "REQUIRED"),
+      field("adapters", "INT64", "REQUIRED"),
+      field("fits", "INT64", "REQUIRED"),
+      field("trained", "INT64", "REQUIRED"),
+      field("reused", "INT64", "REQUIRED"),
+      field("failed", "INT64", "REQUIRED"),
+      field("tables", "INT64", "REQUIRED"),
+      field("latest_at", "TIMESTAMP"),
+    ],
+    sql: (d) => `SELECT engine, COUNT(DISTINCT adapter_key) AS adapters, COUNT(*) AS fits,
+  COUNTIF(outcome = 'trained') AS trained, COUNTIF(outcome = 'reused') AS reused,
+  COUNTIF(outcome = 'failed') AS failed, COUNT(DISTINCT landing_table) AS tables, MAX(created_at) AS latest_at
+FROM \`${d.quality}.adapter_fits\`
+WHERE engine IS NOT NULL
+GROUP BY engine
+ORDER BY adapters DESC, engine`,
+  },
+  "fits.list": {
+    name: "fits.list",
+    description: "adapter_fits rows without their curves, newest first, filtered (the inventory).",
+    types: {
+      engine: ["STRING"],
+      landing_table: ["STRING"],
+      model_uri: ["STRING"],
+      generator_version: ["STRING"],
+      outcome: ["STRING"],
+      stopped_by: ["STRING"],
+      limit: "INT64",
+    },
+    fields: omit("adapter_fits", [...FIT_HEAVY_COLUMNS]),
+    sql: (d) => `SELECT * EXCEPT (${FIT_HEAVY_COLUMNS.join(", ")}) FROM \`${d.quality}.adapter_fits\`
+WHERE (IFNULL(ARRAY_LENGTH(@engine), 0) = 0 OR engine IN UNNEST(@engine))
+  AND (IFNULL(ARRAY_LENGTH(@landing_table), 0) = 0 OR landing_table IN UNNEST(@landing_table))
+  AND (IFNULL(ARRAY_LENGTH(@model_uri), 0) = 0 OR model_uri IN UNNEST(@model_uri))
+  AND (IFNULL(ARRAY_LENGTH(@generator_version), 0) = 0 OR generator_version IN UNNEST(@generator_version))
+  AND (IFNULL(ARRAY_LENGTH(@outcome), 0) = 0 OR outcome IN UNNEST(@outcome))
+  AND (IFNULL(ARRAY_LENGTH(@stopped_by), 0) = 0 OR stopped_by IN UNNEST(@stopped_by))
+ORDER BY created_at DESC, run_id
+LIMIT @limit`,
+  },
+  "fits.forKeys": {
+    name: "fits.forKeys",
+    description: "Every adapter_fits row of some adapters, curves included: an adapter's lineage.",
+    types: { keys: ["STRING"], limit: "INT64" },
+    fields: fields("adapter_fits"),
+    sql: (d) => `SELECT * FROM \`${d.quality}.adapter_fits\`
+WHERE adapter_key IN UNNEST(@keys)
+ORDER BY created_at, run_id
+LIMIT @limit`,
+  },
+  "fits.forJob": {
+    name: "fits.forJob",
+    description:
+      "One job's adapter_fits rows without their curves: by Dataflow job id, or by the launch's base run id " +
+      "or a table's run id where a run has no job id.",
+    types: { id: "STRING", limit: "INT64" },
+    fields: omit("adapter_fits", [...FIT_HEAVY_COLUMNS]),
+    sql: (d) => `SELECT * EXCEPT (${FIT_HEAVY_COLUMNS.join(", ")}) FROM \`${d.quality}.adapter_fits\`
+WHERE job_id = @id OR launch_run_id = @id OR run_id = @id
+ORDER BY created_at, run_id
+LIMIT @limit`,
+  },
+  "serving.forAdapters": {
+    name: "serving.forAdapters",
+    description: "serving_telemetry rows of some adapters, without their JSON columns: what each adapter wrote.",
+    types: { keys: ["STRING"], limit: "INT64" },
+    fields: omit("serving_telemetry", [...SERVING_HEAVY_COLUMNS]),
+    sql: (d) => `SELECT * EXCEPT (${SERVING_HEAVY_COLUMNS.join(", ")}) FROM \`${d.quality}.serving_telemetry\`
+WHERE adapter_key IN UNNEST(@keys)
+ORDER BY created_at, run_id
+LIMIT @limit`,
+  },
+  "serving.forJob": {
+    name: "serving.forJob",
+    description: "One job's serving_telemetry rows in full, oldest first (the job view adds them up).",
+    types: { id: "STRING", limit: "INT64" },
+    fields: fields("serving_telemetry"),
+    sql: (d) => `SELECT * FROM \`${d.quality}.serving_telemetry\`
+WHERE job_id = @id OR launch_run_id = @id OR run_id = @id
+ORDER BY created_at, run_id
+LIMIT @limit`,
   },
 } satisfies Record<string, NamedQuery>;
 

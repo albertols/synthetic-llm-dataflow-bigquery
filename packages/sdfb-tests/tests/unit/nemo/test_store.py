@@ -100,3 +100,23 @@ def test_a_server_is_given_the_fitted_adapters_only(tmp_path, adapters_root,
       (good.name, fit.store.location(good.path))
   ]
   assert not (tmp_path / "unused").exists()
+
+
+def test_a_file_of_an_adapter_is_read_whole_by_its_head_or_by_its_size(
+    tmp_path, adapters_root, rows):
+  fit = _fit(adapters_root, rows)
+  path = fit.plan.spec.store_path()
+  assert fit.store.read_text(path, MANIFEST_NAME) is None
+  assert fit.store.read_head(path, "adapter_model.safetensors", 4) is None
+  assert fit.store.size_of(path, "adapter_model.safetensors") is None
+
+  fit.store.publish(path, str(_fitted_dir(tmp_path, fit, rows)))
+
+  assert fit.store.read_text(path,
+                             MANIFEST_NAME) == fit.store.read_manifest(path)
+  # The head of the weights file, never the file.
+  assert fit.store.read_head(path, "adapter_model.safetensors", 4) == b"weig"
+  assert fit.store.read_head(path, "adapter_model.safetensors",
+                             4096) == b"weights"
+  assert fit.store.size_of(path, "adapter_model.safetensors") == 7
+  assert fit.store.read_text(path, "no_such_file.json") is None

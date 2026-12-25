@@ -3,8 +3,18 @@
  * (seeded, self-consistent, invented thelook-shaped data) with the same
  * shared logic the BigQuery provider uses. Nothing is fetched; nothing is written.
  */
-import { buildGenerationRecord } from "@synthetic-platform/contracts";
+import {
+  buildAdapterDetails,
+  buildGenerationRecord,
+  buildJob,
+  jobRunIds,
+  parseFitSummary,
+  slimFit,
+  summarizeEngines,
+} from "@synthetic-platform/contracts";
 import type {
+  AdapterDetail,
+  AdapterFitSummary,
   ChunkMeta,
   Comparison,
   DlqSummary,
@@ -14,6 +24,9 @@ import type {
   EvaluationFilterParsed,
   EvaluationSummary,
   Facets,
+  FineTuningEngine,
+  FineTuningJob,
+  FitsFilterParsed,
   FreetextPool,
   GenerationRecord,
   Page,
@@ -30,6 +43,7 @@ import type {
 import {
   ADJUSTED_RELATIONSHIP_MODEL,
   FOREST_RELATIONSHIP_MODEL,
+  getFineTuningMock,
   getMockDataset,
   MOCK_RELATIONSHIP_MODEL,
   type MockDataset,
@@ -102,6 +116,51 @@ export class MockProvider implements DataProvider {
 
   private latest() {
     return latestPerEvaluation(this.dataset.registry);
+  }
+
+  fineTuningEngines(): Promise<FineTuningEngine[]> {
+    return Promise.resolve(summarizeEngines(getFineTuningMock().adapterFits));
+  }
+
+  adapterFits(q: FitsFilterParsed): Promise<AdapterFitSummary[]> {
+    const any = (wanted: string[] | undefined, value: string | null) =>
+      !wanted?.length || (value !== null && wanted.includes(value));
+    const rows = getFineTuningMock()
+      .adapterFits.filter(
+        (row) =>
+          any(q.engine, row.engine) &&
+          any(q.landing_table, row.landing_table) &&
+          any(q.model_uri, row.model_uri) &&
+          any(q.generator_version, row.generator_version) &&
+          any(q.outcome, row.outcome) &&
+          any(q.stopped_by, row.stopped_by),
+      )
+      // As `fits.list` orders them: newest first, then by run id.
+      .sort((a, b) => nullsFirst(b.created_at, a.created_at) || nullsFirst(a.run_id, b.run_id))
+      .slice(0, q.limit);
+    return Promise.resolve(rows.map((row) => parseFitSummary(slimFit(row))));
+  }
+
+  adapters(keys: string[]): Promise<AdapterDetail[]> {
+    const mock = getFineTuningMock();
+    return Promise.resolve(buildAdapterDetails(keys, mock.adapterFits, mock.servingTelemetry, mock.validationRuns));
+  }
+
+  fineTuningJob(id: string): Promise<FineTuningJob | null> {
+    const mock = getFineTuningMock();
+    const ofJob = (row: { job_id: string | null; launch_run_id: string | null; run_id: string }) =>
+      row.job_id === id || row.launch_run_id === id || row.run_id === id;
+    const fits = mock.adapterFits.filter(ofJob).map(slimFit);
+    const serving = mock.servingTelemetry.filter(ofJob);
+    const runIds = new Set(jobRunIds(fits, serving));
+    return Promise.resolve(
+      buildJob(
+        id,
+        fits,
+        serving,
+        mock.validationRuns.filter((run) => runIds.has(run.run_id)),
+      ),
+    );
   }
 
   sweeps(): Promise<Sweep[]> {

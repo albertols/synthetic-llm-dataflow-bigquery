@@ -74,14 +74,45 @@ class AdapterStore:
   def read_manifest(self, path: str) -> str | None:
     """The manifest JSON of the adapter at ``path``, or None when no fit
         has finished there."""
+    return self.read_text(path, MANIFEST_NAME)
+
+  def read_text(self, path: str, name: str) -> str | None:
+    """The text of the file ``name`` of the adapter at ``path``, or None
+        when the adapter has no such file."""
     if not self.remote:
-      manifest = Path(self.location(path)) / MANIFEST_NAME
-      return manifest.read_text(
-          encoding="utf-8") if manifest.is_file() else None
-    blob = self._blob(f"{path}/{MANIFEST_NAME}")
+      local = Path(self.location(path)) / name
+      return local.read_text(encoding="utf-8") if local.is_file() else None
+    blob = self._blob(f"{path}/{name}")
     if not blob.exists():
       return None
     return blob.download_as_text(encoding="utf-8")
+
+  def read_head(self, path: str, name: str, length: int) -> bytes | None:
+    """The first ``length`` bytes of the file ``name`` of the adapter at
+        ``path`` (all of it when it is shorter), or None when the adapter
+        has no such file: a weights file's header, without its weights."""
+    if not self.remote:
+      local = Path(self.location(path)) / name
+      if not local.is_file():
+        return None
+      with local.open("rb") as handle:
+        return handle.read(length)
+    blob = self._blob(f"{path}/{name}")
+    if not blob.exists():
+      return None
+    return blob.download_as_bytes(start=0, end=length - 1)
+
+  def size_of(self, path: str, name: str) -> int | None:
+    """The size in bytes of the file ``name`` of the adapter at ``path``,
+        or None when the adapter has no such file."""
+    if not self.remote:
+      local = Path(self.location(path)) / name
+      return local.stat().st_size if local.is_file() else None
+    blob = self._blob(f"{path}/{name}")
+    if not blob.exists():
+      return None
+    blob.reload()
+    return int(blob.size) if blob.size is not None else None
 
   def localize(self, path: str, local_dir: str) -> str:
     """The adapter's files on this machine's disk, for a server that reads

@@ -26,7 +26,7 @@ Design: docs/DESIGN.md §2 Engines; §3 Serving; §4 Relational generation;
 §5 Fidelity; §7 Validation and the dead-letter queue; §8 Configuration;
 §11 Evaluation (sdfb-evaluation)
 (ADR 0011, 0014, 0018, 0021, 0022, 0023, 0024, 0026, 0028, 0030, 0031, 0032,
-0033, 0036, 0037, 0043, 0044, 0046, 0051, 0054).
+0033, 0036, 0037, 0043, 0044, 0046, 0051, 0054, 0056).
 """
 
 from __future__ import annotations
@@ -543,6 +543,14 @@ class GenerationEngine(ABC):
         slice. ``None`` means every key's children, all of them."""
     raise NotImplementedError(
         f"{type(self).__name__} cannot generate from parent keys")
+
+  def drain_sampling(self) -> dict[str, object] | None:
+    """What this engine drew from its model since the last call, as columns
+        of a `serving_telemetry` row (ADR 0056), and start counting again.
+        None for an engine that asks its model nothing while it generates,
+        which is every engine unless it says otherwise. Memory only: this
+        is called at the end of a bundle."""
+    return None
 
   @abstractmethod
   def teardown(self) -> None:

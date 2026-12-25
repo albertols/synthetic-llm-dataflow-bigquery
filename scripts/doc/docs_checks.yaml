@@ -114,6 +114,7 @@ plain_english:
   - docs/adr/0051-column-routes-on-record.md
   - docs/adr/0054-b5-nemo-safe-synthesizer.md
   - docs/adr/0055-serving-compatibility-registry.md
+  - docs/adr/0056-model-side-telemetry.md
   - docs/adr/0057-diagrams-and-plain-english.md
   - docs/adr/README.md
   - docs/designs/2026-07-24-reference-sample-scaling.md
@@ -127,6 +128,7 @@ plain_english:
   - docs/designs/2026-12-04-llm-requests-b1.md
   - docs/designs/2026-12-04-open-data-for-the-loop.md
   - docs/designs/2026-12-11-b5-nemo-safe-synthesizer.md
+  - docs/designs/2026-12-17-fine-tuning-telemetry.md
   - dsg/PR_TEMPLATE.md
   - dsg/pipeline/README.header.md
   - dsg/terraform/README.md

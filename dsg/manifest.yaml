@@ -98,6 +98,7 @@ include:
   - docs/assets/diagrams/package-map.svg
   - docs/assets/diagrams/pool-loop.svg
   - docs/assets/diagrams/relationship-shapes.svg
+  - docs/assets/diagrams/telemetry-serving-rows.svg
   - docs/assets/diagrams/thelook-tables.svg
   - docs/assets/diagrams/validation-lines.svg
   - docs/assets/diagrams/vllm-start-sequence.svg

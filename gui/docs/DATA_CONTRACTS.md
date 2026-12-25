@@ -8,21 +8,22 @@ _`generated/` is in `gui/packages/contracts/`. Never edit it by hand._
 
 ## What generates what
 
-| Python-side source                                                                                                      | Written by                  | Generated file                                              |
-| :---------------------------------------------------------------------------------------------------------------------- | :-------------------------- | :---------------------------------------------------------- |
-| the four `evaluation_*` table schemas and `views.sql` (`packages/sdfb-evaluation/…/schemas/`)                           | `gen.mjs`                   | `schemas.ts`                                                |
-| `dlq`, `fk_fanout_stats`, `validation_runs`, `freetext_pools`, `rag_chunks`, `source_table_stats` (`config/bq_schema/`) | `gen.mjs`                   | `schemas.ts`                                                |
-| column descriptions that start with a vocabulary (`a \| b \| c — …`)                                                    | `gen.mjs`                   | `vocabularies` in `schemas.ts`                              |
-| the metric catalogue, `metrics.yaml`                                                                                    | `gen.mjs`                   | `catalogue.ts`, with one concept per metric                 |
-| the setting catalogue, the flags and their defaults, `config/thresholds.yml`, the DAG and Flex Template parameters      | `export_knobs.py`           | `knobs.json`, `knob_guides.json`, and a `.ts` file for each |
-| the committed sample models in `config/relationships/`                                                                  | `export_knobs.py`           | `relationships.json`, `relationships.ts`                    |
-| the DLQ records of `sdfb_beam/dofns`                                                                                    | `export_knobs.py`           | `dlq_rules.json`, `dlqRules.ts`                             |
-| the embedder, the serializer, the retrieval, the scorer, `sdfb-eval compare`, the seed sweeps                           | `export_golden_fixtures.py` | `golden/*.json`                                             |
-| each input above                                                                                                        | `gen.mjs`                   | `manifest.json`, with the SHA-256 of each input             |
+| Python-side source                                                                                                                                           | Written by                  | Generated file                                              |
+| :----------------------------------------------------------------------------------------------------------------------------------------------------------- | :-------------------------- | :---------------------------------------------------------- |
+| the four `evaluation_*` table schemas and `views.sql` (`packages/sdfb-evaluation/…/schemas/`)                                                                | `gen.mjs`                   | `schemas.ts`                                                |
+| `dlq`, `fk_fanout_stats`, `validation_runs`, `adapter_fits`, `serving_telemetry`, `freetext_pools`, `rag_chunks`, `source_table_stats` (`config/bq_schema/`) | `gen.mjs`                   | `schemas.ts`                                                |
+| column descriptions that start with a vocabulary (`a \| b \| c — …`)                                                                                         | `gen.mjs`                   | `vocabularies` in `schemas.ts`                              |
+| the metric catalogue, `metrics.yaml`                                                                                                                         | `gen.mjs`                   | `catalogue.ts`, with one concept per metric                 |
+| the setting catalogue, the flags and their defaults, `config/thresholds.yml`, the DAG and Flex Template parameters                                           | `export_knobs.py`           | `knobs.json`, `knob_guides.json`, and a `.ts` file for each |
+| the committed sample models in `config/relationships/`                                                                                                       | `export_knobs.py`           | `relationships.json`, `relationships.ts`                    |
+| the compatibility registry (ADR 0055), `config/models.yml`, `scripts/weights/nemo_bases.py`                                                                  | `export_knobs.py`           | `models.json`, `models.ts`                                  |
+| the DLQ records of `sdfb_beam/dofns`                                                                                                                         | `export_knobs.py`           | `dlq_rules.json`, `dlqRules.ts`                             |
+| the embedder, the serializer, the retrieval, the scorer, `sdfb-eval compare`, the seed sweeps                                                                | `export_golden_fixtures.py` | `golden/*.json`                                             |
+| each input above                                                                                                                                             | `gen.mjs`                   | `manifest.json`, with the SHA-256 of each input             |
 
 The exporters are in `scripts/gui/`.
 
-**Some contracts are written by hand on top of the generated rows:** the API (`src/api.ts`), the profile payloads (`src/payloads.ts`), and the relationship and source statistics helpers. Most reuse the row schemas. `trendPointSchema` and `tableModelAdjustmentSchema` repeat columns, so follow a type change there by hand.
+**Some contracts are written by hand on top of the generated rows:** the API (`src/api.ts`), the profile payloads (`src/payloads.ts`), and the relationship and source statistics helpers. `src/finetuning.ts` adds up the fine-tuning rows (ADR 0056). Most reuse the row schemas. `trendPointSchema` and `tableModelAdjustmentSchema` repeat columns, so follow a type change there by hand.
 
 ### How drift is caught
 

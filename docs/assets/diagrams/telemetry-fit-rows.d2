@@ -1,0 +1,33 @@
+# Claim: the row of a fit is built off the fit's output, behind a shuffle, so
+# generation waits for the fits and never for a row.
+# Code: sdfb_beam/pipeline.py::_own_adapter_gate, _await_adapters;
+#       sdfb_beam/dofns/telemetry.py::BuildAdapterFitRowDoFn, LoadTelemetryDoFn
+...@_style
+direction: down
+
+fit: "FitAdapter\ntrains or finds the adapter" {
+  class: [beam; with-icon]
+  icon: ../icons/beam-firefly-mascot.png
+}
+store: "Adapter store\nmanifest, loss curve, origin" {
+  class: [gcp; with-icon]
+  icon: ../icons/Cloud_Storage-512-color.svg
+}
+gen: "Generate\nwaits for every fit" {class: beam; width: 260; height: 84}
+row: "BuildAdapterFitRow\nafter a Reshuffle" {class: beam; width: 260; height: 84}
+load: "One load job, best effort\na failure is a WARNING" {class: beam; width: 280; height: 84}
+bq: "adapter_fits\none row per table and job" {
+  class: [gcp; with-icon]
+  icon: ../icons/BigQuery-512-color.svg
+}
+gui: "GUI, FINE-TUNING\nnamed SELECTs" {
+  class: [code; with-icon]
+  width: 280
+  icon: ../icons/browser.svg
+}
+
+fit -> store: "adapter and its files" {class: flow}
+fit -> gen: "one status per table" {class: wait}
+fit -> row: "the same status" {class: flow}
+store -> row: "reads the files" {class: flow}
+row -> load -> bq -> gui: {class: flow}

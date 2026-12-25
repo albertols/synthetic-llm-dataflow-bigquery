@@ -337,6 +337,30 @@ warning (`generation_record_degraded`) gives the `bq update` that adds them
 Code: [`sdfb_core/record.py`](../packages/sdfb-core/src/sdfb_core/record.py),
 [`pipeline.py::_BuildValidationRunDoFn`](../packages/sdfb-beam/src/sdfb_beam/pipeline.py).
 
+### 7.2 What a job records of its model side
+
+**Claim: two optional tables record the adapters, their fits and the model server of a job that fine-tunes. No failure there can stop the job.**
+
+![Requests are counted where they are made, a thread of its own reads the server and the GPU, and the end of the bundle joins them into one row](assets/diagrams/telemetry-serving-rows.svg)
+
+| Table | One row per | It holds |
+| :-- | :-- | :-- |
+| `adapter_fits` | table and job | the adapter's shape, its fit and loss curve, and whether this job trained or reused it |
+| `serving_telemetry` | generation bundle and worker process | requests and tokens, records drawn and refused, the server's latency histograms, the GPU |
+
+- **The tables stand beside `validation_runs`,** and no flag names them. A missing one
+  costs one WARNING at launch (`telemetry_table_skipped`).
+- **Generation never waits for a fit's row.** The row is built behind a shuffle and
+  loaded best effort.
+- **A serving row holds gains.** Sum the rows, and take the maximum of the peaks.
+- **The server's numbers belong to a worker, not to a table.** vLLM labels them by the
+  base model.
+
+Decision: [ADR 0056](adr/0056-model-side-telemetry.md). Code:
+[`sdfb_core/telemetry.py`](../packages/sdfb-core/src/sdfb_core/telemetry.py),
+[`dofns/telemetry.py`](../packages/sdfb-beam/src/sdfb_beam/dofns/telemetry.py),
+[`handlers/serving_meter.py`](../packages/sdfb-beam/src/sdfb_beam/handlers/serving_meter.py).
+
 ## 8. Configuration
 
 Relational structure is configuration, in [`config/relationships/*.yaml`](../config/relationships/README.md) ([ADR 0032](adr/0032-relationships-as-config.md)).
@@ -438,6 +462,7 @@ summarizes the decision and the full record.
 | 0051 | [§11 Evaluation (sdfb-evaluation)](#11-evaluation-sdfb-evaluation) | [A generation records how it produced each column, and the evaluation reads it](adr/0051-column-routes-on-record.md) |
 | 0054 | [§2 Engines](#2-engines-and-the-llm-as-a-distribution-estimator) | [NeMo Safe Synthesizer fine-tunes a base model once per table, inside the job, and the job's vLLM server writes the rows (`b5_nemo_safe_synthesizer`)](adr/0054-b5-nemo-safe-synthesizer.md) |
 | 0055 | [§3 Serving](#3-serving-a-vllm-server-owned-by-the-engine) | [One compatibility registry decides what a launch serves with: the model stays, and the dtype, the context and the GPU give way](adr/0055-serving-compatibility-registry.md) |
+| 0056 | [§7 Validation and the dead-letter queue](#7-validation-and-the-dead-letter-queue) | [A job records its adapters, their fits and its model server](adr/0056-model-side-telemetry.md) |
 | 0057 | [§10 Figure provenance](#10-figure-provenance) | [Diagrams are draw.io or D2 with official icons, and documents are short plain English](adr/0057-diagrams-and-plain-english.md) |
 <!-- adr-map:end -->
 
@@ -510,6 +535,9 @@ Code: [`packages/sdfb-evaluation/src/sdfb_evaluation/`](../packages/sdfb-evaluat
 | :-- | :-- | :-- |
 | your machine (default) | your own credentials | the backend runs only named `SELECT`s |
 | Cloud Run, behind Identity-Aware Proxy | a service account with Data Viewer and Job User | the same, and IAM |
+
+The FINE-TUNING section reads the two tables of §7.2, with a sub-section per engine
+that fine-tunes ([ADR 0056](adr/0056-model-side-telemetry.md) D9).
 
 The GUI does not ship to the Dataflow Solution Guides
 ([ADR 0040](adr/0040-dsg-donation-golden-source-sync.md)). Managed dashboards stay

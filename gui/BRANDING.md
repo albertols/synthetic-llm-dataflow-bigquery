@@ -23,7 +23,7 @@ Each mark names its own owner and nothing else. Show it unaltered: no new colour
 
 ## Brands and modes
 
-The palette button of the top bar has two independent choices, stored in the browser. Below 1180 px it is under "More".
+The palette button of the top bar has two independent choices, stored in the browser. Below 1360 px it is under "More".
 
 | Choice    | Values                                      | On `<html>`  |
 | :-------- | :------------------------------------------ | :----------- |

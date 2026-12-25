@@ -208,6 +208,15 @@ uv run python scripts/local/run_local.py --table transactions --source_dataset p
 - **A running server keeps its settings.** One that you started with `stack.sh llm` lacks the setting for compact records (`nemo_guide_server`).
 - **After a new vLLM release**, run `uv run python scripts/local/guide_probe.py`. It shows which record texts the server's two grammar libraries accept, without a model or a server.
 
+**What the launch recorded.** It writes one `adapter_fits` row, and one `serving_telemetry` row per generation bundle ([ADR 0056](adr/0056-model-side-telemetry.md)). A `telemetry_loaded` line names each load.
+
+```bash
+uv run python scripts/local/peek.py head synthetic_data_quality.adapter_fits -n 3
+uv run python scripts/local/peek.py head synthetic_data_quality.serving_telemetry -n 3
+```
+
+After a `loop.py run` (§8), the GUI's FINE-TUNING tab shows both. A second launch on the same sample reads `reused` and names the first. A Mac has no `nvidia-smi`, so the GPU columns are NULL. [The design document](designs/2026-12-17-fine-tuning-telemetry.md) has what the first launches showed and what the sampler costs.
+
 ### Putting the model in the loop
 
 With the default settings, the public tables need **no LLM call**. Each text column grows from its shape (`freetext_pool_skipped_expandable`, `llm_route_unused`), and the server never starts. Three launches do reach the model:
@@ -343,11 +352,11 @@ Both report prompts have a local variant: [evaluation](../.github/prompts/end_to
 
 ### History: every run, linked and kept
 
-- **The ledger is the record.** `runs/local_history/<RUN>/` holds the launch's `validation_runs` rows, the evaluator's files, and `run.json` with the seconds, the peak memory and the flags. `--no_history` leaves a run out.
+- **The ledger is the record.** `runs/local_history/<RUN>/` holds the launch's `validation_runs`, `adapter_fits` and `serving_telemetry` rows, the evaluator's files, and `run.json` with the seconds, the peak memory and the flags. `--no_history` leaves a run out.
 - **The run history is a copy that the GUI reads.** `up` fills it with the newest 100 entries, about 12 MiB of memory each. `stack.sh history rebuild --last N` serves another number.
 - **An evaluation is published only with the generation it scored.** Its registry row names the launch's run ids, `generator_version`, configuration and relationship model. Any other entry stays in the ledger. `stack.sh history check <RUN>` prints the reason. `loop.py eval` needs `--run_id` to be published.
 
-`stack.sh gui` lists the runs, shows one, and compares 2 to 12. The GUI reads the emulator through `BQ_EMULATOR_HOST`, on loopback only ([`gui/README.md`](../gui/README.md)).
+`stack.sh gui` lists the runs, shows one, compares 2 to 12, and shows the adapters. The GUI reads the emulator through `BQ_EMULATOR_HOST`, on loopback only ([`gui/README.md`](../gui/README.md)).
 
 ### Seeds: a sweep, a baseline, and what is noise
 

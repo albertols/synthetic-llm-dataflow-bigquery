@@ -47,6 +47,8 @@ region of the source data. The schema files are in `config/bq_schema/<dataset>/<
 | `synthetic_data_quality.dlq` | `dlq_inserted_at` | yes | the load fails |
 | `synthetic_data_quality.validation_runs` | `created_at` | recommended | no verdicts, no generation record |
 | `synthetic_data_quality.fk_fanout_stats` | – | optional | each launch measures the source again |
+| `synthetic_data_quality.adapter_fits` | `created_at` | optional, for an engine that fine-tunes | no record of the adapters and their fits |
+| `synthetic_data_quality.serving_telemetry` | `created_at` | optional, the same | no record of what the model server did |
 | `synthetic_rag.rag_chunks` | `created_at` | for `--build_rag_layer` | `b1_rag` embeds its rows on each run |
 | `synthetic_rag.freetext_pools` | – | optional | every worker process asks the model for each pool again |
 | `synthetic_rag.source_table_stats` | – | optional | statistics stay in the log and a file |
@@ -59,6 +61,10 @@ bq mk --schema config/bq_schema/synthetic_data_quality/validation_runs.schema.js
       --time_partitioning_field created_at project:synthetic_data_quality.validation_runs
 bq mk --schema config/bq_schema/synthetic_data_quality/fk_fanout_stats.schema.json \
       project:synthetic_data_quality.fk_fanout_stats
+bq mk --schema config/bq_schema/synthetic_data_quality/adapter_fits.schema.json \
+      --time_partitioning_field created_at project:synthetic_data_quality.adapter_fits
+bq mk --schema config/bq_schema/synthetic_data_quality/serving_telemetry.schema.json \
+      --time_partitioning_field created_at project:synthetic_data_quality.serving_telemetry
 bq mk --schema config/bq_schema/synthetic_rag/rag_chunks.schema.json \
       --time_partitioning_field created_at project:synthetic_rag.rag_chunks
 bq mk --schema config/bq_schema/synthetic_rag/freetext_pools.schema.json \
@@ -69,6 +75,10 @@ bq mk --schema config/bq_schema/synthetic_rag/source_table_stats.schema.json \
 
 **One set of tables serves every source.** Rows carry the source table and the version of
 the embedder, so a new source needs no new store.
+
+**The launcher finds `adapter_fits` and `serving_telemetry` beside `validation_runs`,** and no
+flag names them ([ADR 0056](adr/0056-model-side-telemetry.md)). When one is missing or lacks a
+column, the launch logs `telemetry_table_skipped` with the `bq` command and runs without its rows.
 
 **When a release adds columns**, update the existing table with the same schema file. This
 adds columns and rewrites no row:
@@ -246,7 +256,7 @@ has the same list: keep them in step.
 | 1 | **Source DDL** is extracted, and its schema file written | Check your BigQuery access. |
 | 2 | **Landing schema** is derived from it | Fix step 1 first. |
 | 3 | **Local weights** are complete under `./models/` | Download them ([`MODEL_LAYOUT.md`](MODEL_LAYOUT.md)). |
-| 4 | **Tables** exist: source, landing, `dlq`, `validation_runs` | Create them. |
+| 4 | **Tables** exist: source, landing, `dlq`, `validation_runs` | Create them. `adapter_fits` and `serving_telemetry` (4e): missing is SKIP, a column short is ACTION. |
 | 5 | **Staging bucket** exists | Create it. |
 | 6 | **Templates bucket** exists | Create it, or build the template. |
 | 7 | **Datasets** exist | Create them. |

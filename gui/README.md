@@ -1,6 +1,6 @@
 # Synthetic Platform
 
-A web app that runs on your machine and explains this project's data. It shows evaluations, validation runs, source statistics, the RAG embedding space and the generation knobs.
+A web app that runs on your machine and explains this project's data. It shows evaluations, validation runs, source statistics, the RAG embedding space, fine-tuned adapters and the generation knobs.
 
 ![The browser sends a query name to a local backend, which reads BigQuery or serves mock data; the Dataflow job only loads the tables](../docs/assets/diagrams/gui-read-path.svg)
 
@@ -66,7 +66,7 @@ The script sets `DATA_SOURCE=bigquery`, `GCP_PROJECT=sdfb-local` and `BQ_EMULATO
 
 To compare your runs, filter the list by generator version, configuration digest or engine. Then select 2 to 12 of them.
 
-## The four tabs
+## The five tabs
 
 **INTRO** (`/`) is a tour of the pipeline in nine steps, with the package map, the relationship shapes and a glossary.
 
@@ -85,6 +85,17 @@ Three readings need an explanation: a [stale run](docs/UX.md#status-levels-data-
 **RAG** (`/rag`) shows the embedding space of 384 dimensions in 3-D or 2-D, the row-to-sentence step, the index, the seed strategies and the value pools. The browser computes them with exact ports of the pipeline's code.
 
 ![RAG: the vector space coloured by cluster, a query embedded in the browser and its eight nearest rows](docs/assets/rag-explorer-1440.png)
+
+**FINE-TUNING** (`/fine-tuning`) shows what a job of an engine that fine-tunes recorded ([ADR 0056](../docs/adr/0056-model-side-telemetry.md)). Each engine has a sub-section:
+
+- The adapters. Each one that the engine trained or reused, with what ended its fit.
+- One adapter: its loss curve with the steps not run, its shape, its base model, and each job that trained or served it.
+- A comparison of 2 to 12 adapters, with the settings that differ between their launches.
+- One job: requests, tokens and refused records per table, then the server's latency, KV cache and GPU per worker.
+
+Both tables are optional. When one is missing, the section is empty and names it.
+
+![FINE-TUNING: one adapter whose fit the time cap ended, with the notice, the loss curve and the steps not run, the fit's facts, the adapter's shape and the base model's card](docs/assets/finetuning-adapter-1440.png)
 
 **CONFIG** (`/config`) shows each knob with its value from the code, a scenario calculator, the source statistics and the guardrails.
 

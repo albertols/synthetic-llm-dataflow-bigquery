@@ -288,6 +288,12 @@ export const ADRS: readonly AdrRef[] = [
     file: "0055-serving-compatibility-registry.md",
   },
   {
+    number: "0056",
+    section: 7,
+    title: "A job records its adapters, their fits and its model server",
+    file: "0056-model-side-telemetry.md",
+  },
+  {
     number: "0057",
     section: 10,
     title: "Diagrams are draw.io or D2 with official icons, and documents are short plain English",

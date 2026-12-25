@@ -132,10 +132,32 @@ Where it shows on the run view:
 
 **The Relational tab** of such a launch says "Isolated tables — no relationships declared".
 
+## Fine-tuning (ADR 0056)
+
+**Claim: every number is a sum of rows, a maximum of peaks, or a ratio of two sums. A quantile shows the bucket it was read in. A fit that the time cap ended never reads as a finished one.**
+
+| A column is                        | Read it as                                                                                                                                 |
+| :--------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------- |
+| a gain, such as requests or tokens | the sum of the rows                                                                                                                        |
+| a peak, such as the KV cache       | the maximum                                                                                                                                |
+| a share or a rate                  | a ratio, computed after the sums                                                                                                           |
+| a histogram                        | the buckets added first, then the quantile ([why](../../docs/designs/2026-12-17-fine-tuning-telemetry.md#4-a-serving-row-is-a-difference)) |
+
+- **A fit that the cap ended reads as cut, everywhere.** The list says "Time cap" beside the share of steps run. The adapter's page opens with a notice. Its loss curve runs to the planned steps, and the part not run is shaded. "Ran to its end" is a label of its own.
+- **An outcome is a word with an icon:** trained, reused, failed or no model.
+- **Keep a table's numbers apart from a worker's.** Requests, tokens and refused records belong to a table. Latency, KV cache, queue and GPU belong to the model server, so to a worker, and the job page says so. An adapter's page shows the client's request seconds instead.
+- **A quantile comes with its bucket.** Under each p50, p95 and p99 are the two bounds it was read between. Past the last finite bound it shows `≥`, and in the lowest bucket `≤`, never an invented value. The mean beside them is exact.
+- **NULL is "not recorded", never zero.** This happens when the sampler was off, on a Mac without a GPU probe, or for an adapter older than the curve. The panel says what is missing and why.
+- **Show a fit's memory as a share of a GPU only when it ran on that GPU.** The trainer reports GB and a GPU profile GiB, so convert one of them.
+- **An adapter is "older than the table" only when no row names the launch that fitted it.**
+- **A table that does not exist gives an empty section** that names it and its schema file.
+- **Compare is not a verdict.** The settings that differ between the launches come first. A difference between two base models or samples is shown, not judged.
+
 ## Data on screen
 
 - **Source text is real data.** RAG text (`chunk_text`) and pool values are the operator's own reference data, on a server that only that operator can reach. Show them where they explain a view.
 - **Source keys never reach the browser.** A flagged row names its source record by a keyed hash (`h:` and eight hex digits).
+- **Fine-tuning rows hold counts and shapes,** never a column name or a value of the table (ADR 0056 D6). The base model's card is a link that the reader's browser opens; the GUI's server fetches nothing.
 - **A value newer than the contract** shows as neutral text, never blank and never an error.
 - **Timestamps** show seconds or minutes. When one identifies a row, send the exact string back.
 
@@ -146,7 +168,7 @@ Where it shows on the run view:
 
 ## Theme
 
-The palette menu in the top bar has two choices, and the browser stores them. They are the [**brand**](../BRANDING.md#brands-and-modes) and the **mode** (dark by default, light, or the system's). Below 1180 px the menu is under "More".
+The palette menu in the top bar has two choices, and the browser stores them. They are the [**brand**](../BRANDING.md#brands-and-modes) and the **mode** (dark by default, light, or the system's). Below 1360 px the menu is under "More".
 
 - Colours live only in `src/styles/tokens.css` and the brand packs. Components use the Tailwind names, such as `bg-surface-1` and `text-text-2`.
 - Canvas code reads colours with `readToken()`, and again when `useTheme().resolved` changes. A new brand draws the page again from zero.

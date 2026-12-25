@@ -26,15 +26,20 @@ No package imports an app, and `apps/web` never imports `apps/server`.
 
 ### Routes (code-based; `src/router.tsx`)
 
-| Path                        | Module in `features/`                   | Search parameters                                                   |
-| :-------------------------- | :-------------------------------------- | :------------------------------------------------------------------ |
-| `/`                         | `intro/route.tsx`                       | `q`, `ns` (glossary)                                                |
-| `/evaluation`               | `evaluation/route.tsx`, `listComponent` | `listSearchSchema`: the filters, `sort`, `page`, `pick`             |
-| `/evaluation/$evaluationId` | the same, `runComponent`                | `runSearchSchema`: `tab`, `table`, `column` and the table filters   |
-| `/evaluation/compare`       | the same, `compareComponent`            | `compareSearchSchema`: `ids` (12 at most), `sweeps` and the filters |
-| `/rag`                      | `rag/route.tsx`                         | `table`, `digest`, `embedder`, `space`, `strategy` and more         |
-| `/config`                   | `config/route.tsx`                      | `section`, `channel`, `knob`, `scenario` and more                   |
-| `/kit`                      | `app/kit/KitPage.tsx`                   | none                                                                |
+| Path                                        | Module in `features/`                      | Search parameters                                                   |
+| :------------------------------------------ | :----------------------------------------- | :------------------------------------------------------------------ |
+| `/`                                         | `intro/route.tsx`                          | `q`, `ns` (glossary)                                                |
+| `/evaluation`                               | `evaluation/route.tsx`, `listComponent`    | `listSearchSchema`: the filters, `sort`, `page`, `pick`             |
+| `/evaluation/$evaluationId`                 | the same, `runComponent`                   | `runSearchSchema`: `tab`, `table`, `column` and the table filters   |
+| `/evaluation/compare`                       | the same, `compareComponent`               | `compareSearchSchema`: `ids` (12 at most), `sweeps` and the filters |
+| `/rag`                                      | `rag/route.tsx`                            | `table`, `digest`, `embedder`, `space`, `strategy` and more         |
+| `/fine-tuning`                              | `finetuning/route.tsx`, `enginesComponent` | none; it opens the engine when there is only one                    |
+| `/fine-tuning/$engine`                      | the same, `adaptersComponent`              | `adaptersSearchSchema`: the filters, `view`, `pick`                 |
+| `/fine-tuning/$engine/adapters/$adapterKey` | the same, `adapterComponent`               | none                                                                |
+| `/fine-tuning/$engine/compare`              | the same, `compareComponent`               | `compareSearchSchema`: `keys`                                       |
+| `/fine-tuning/jobs/$jobId`                  | the same, `jobComponent`                   | `jobSearchSchema`: `latency`                                        |
+| `/config`                                   | `config/route.tsx`                         | `section`, `channel`, `knob`, `scenario` and more                   |
+| `/kit`                                      | `app/kit/KitPage.tsx`                      | none                                                                |
 
 Rules for a `route.tsx`:
 
@@ -89,19 +94,20 @@ The props are the TypeScript types in each file. This table has what the types d
 
 **A first visit downloads only the app shell.** A tab arrives with its route, and a heavy library arrives with the first view that needs it.
 
-A budget covers a chunk, its CSS and each chunk it imports statically, from Vite's manifest. The sizes below come from `npm run build && npm run size` on 2026-10-14, on the commit after `38c3f88`. **This table is the only place that types them.**
+A budget covers a chunk, its CSS and each chunk it imports statically, from Vite's manifest. The sizes below come from `npm run build && npm run size` on 2026-12-18, on the commit after `8d6a0d6`. **This table is the only place that types them.**
 
 | Budget                             |  Limit |  Measured |
 | :--------------------------------- | -----: | --------: |
-| App shell: what `index.html` loads | 200 kB | 190.28 kB |
-| Tab INTRO, beyond the shell        | 350 kB | 114.92 kB |
-| Tab EVALUATION, beyond the shell   | 350 kB | 146.07 kB |
-| Tab RAG, beyond the shell          | 350 kB |  80.42 kB |
-| Tab CONFIG, beyond the shell       | 350 kB | 110.66 kB |
-| Lazy ECharts, beyond the shell     | 300 kB | 270.79 kB |
-| Lazy KaTeX (JS and CSS)            |  90 kB |  80.56 kB |
-| Lazy deck.gl React binding         |  80 kB |  44.27 kB |
-| Lazy deck.gl core and layers       | 200 kB | 169.35 kB |
+| App shell: what `index.html` loads | 200 kB | 192.61 kB |
+| Tab INTRO, beyond the shell        | 350 kB | 123.55 kB |
+| Tab EVALUATION, beyond the shell   | 350 kB | 191.04 kB |
+| Tab RAG, beyond the shell          | 350 kB |  87.78 kB |
+| Tab CONFIG, beyond the shell       | 350 kB | 126.06 kB |
+| Tab FINE-TUNING, beyond the shell  | 350 kB |  53.76 kB |
+| Lazy ECharts, beyond the shell     | 300 kB |    270 kB |
+| Lazy KaTeX (JS and CSS)            |  90 kB |  80.13 kB |
+| Lazy deck.gl React binding         |  80 kB |  44.19 kB |
+| Lazy deck.gl core and layers       | 200 kB | 168.84 kB |
 
 - **The shell is the fullest budget.** A new import in `main.tsx`, `router.tsx`, a route module or a shared component goes there.
 - **The same file is a gate.** It fails when the shell holds KaTeX, ECharts, deck.gl or umap-js. umap-js has no budget of its own.
@@ -188,6 +194,12 @@ A tab owns its folder in `features/`, its concept file, its `e2e` spec and its `
       "gui/packages/contracts/src/concepts/config.ts",
       "gui/e2e/config.spec.ts",
       "gui/apps/server/src/routes/config.extra.ts"
+    ],
+    "finetuning": [
+      "gui/apps/web/src/features/finetuning/**",
+      "gui/packages/contracts/src/concepts/finetuning.ts",
+      "gui/e2e/finetuning.spec.ts",
+      "gui/apps/server/src/routes/finetuning.extra.ts"
     ]
   }
 }
@@ -262,25 +274,29 @@ CI ([`gui.yml`](../../.github/workflows/gui.yml)) has two jobs. `exports` compar
 
 ### Routes (all GET; types in `packages/contracts/src/api.ts`; hooks in `@/lib/api`)
 
-| Route                              | Answer                                                                          | Hook                       |
-| :--------------------------------- | :------------------------------------------------------------------------------ | :------------------------- |
-| `/api/health`                      | mode, project, datasets, bytes cap, catalogue version, contracts digest         | `useHealth`                |
-| `/api/facets`                      | the options of each filter, the counts, the latest evaluation                   | `useFacets`                |
-| `/api/evaluations`                 | one page of evaluations, filtered and sorted                                    | `useEvaluations`           |
-| `/api/evaluations/:id`             | the registry events, metrics and flags; profiles only with `?profiles=all`      | `useEvaluation`            |
-| `/api/evaluations/:id/profiles`    | profiles by table, column, kind and side                                        | `useProfiles`              |
-| `/api/evaluations/:id/adjustments` | the generator's [verdict per key](DATA_CONTRACTS.md#model-adjustments-adr-0038) | `useEvaluationAdjustments` |
-| `/api/evaluations/:id/record`      | the [generation record](DATA_CONTRACTS.md#the-generation-record-adr-0044)       | `useEvaluationRecord`      |
-| `/api/sweeps`                      | runs that differ only in their seed                                             | `useSweeps`                |
-| `/api/compare?ids=a,b`             | the metrics side by side, the parameter differences, what is not comparable     | `useCompare`               |
-| `/api/trend`                       | the newest points of one metric (500 by default), oldest first                  | `useTrend`                 |
-| `/api/runs`                        | `validation_runs` rows; `base_run_id` finds each table of a launch              | `useRuns`                  |
-| `/api/dlq?run_ids=`                | rejections by rule, with one example                                            | `useDlq`                   |
-| `/api/source-stats`                | the profile snapshots of one table                                              | `useSourceStats`           |
-| `/api/rag/chunks`                  | text and Float32 vectors in one binary answer                                   | `useRagChunks`             |
-| `/api/rag/pools`                   | the value pools                                                                 | `usePools`                 |
-| `/api/relationships`               | the sample models; in mock mode also the three mock models                      | `useRelationships`         |
-| `/api/knobs`, `/api/catalogue`     | the generated contracts                                                         | `useKnobs`, `useCatalogue` |
+| Route                                | Answer                                                                                                | Hook                       |
+| :----------------------------------- | :---------------------------------------------------------------------------------------------------- | :------------------------- |
+| `/api/health`                        | mode, project, datasets, bytes cap, catalogue version, contracts digest                               | `useHealth`                |
+| `/api/facets`                        | the options of each filter, the counts, the latest evaluation                                         | `useFacets`                |
+| `/api/evaluations`                   | one page of evaluations, filtered and sorted                                                          | `useEvaluations`           |
+| `/api/evaluations/:id`               | the registry events, metrics and flags; profiles only with `?profiles=all`                            | `useEvaluation`            |
+| `/api/evaluations/:id/profiles`      | profiles by table, column, kind and side                                                              | `useProfiles`              |
+| `/api/evaluations/:id/adjustments`   | the generator's [verdict per key](DATA_CONTRACTS.md#model-adjustments-adr-0038)                       | `useEvaluationAdjustments` |
+| `/api/evaluations/:id/record`        | the [generation record](DATA_CONTRACTS.md#the-generation-record-adr-0044)                             | `useEvaluationRecord`      |
+| `/api/sweeps`                        | runs that differ only in their seed                                                                   | `useSweeps`                |
+| `/api/compare?ids=a,b`               | the metrics side by side, the parameter differences, what is not comparable                           | `useCompare`               |
+| `/api/trend`                         | the newest points of one metric (500 by default), oldest first                                        | `useTrend`                 |
+| `/api/runs`                          | `validation_runs` rows; `base_run_id` finds each table of a launch                                    | `useRuns`                  |
+| `/api/dlq?run_ids=`                  | rejections by rule, with one example                                                                  | `useDlq`                   |
+| `/api/source-stats`                  | the profile snapshots of one table                                                                    | `useSourceStats`           |
+| `/api/rag/chunks`                    | text and Float32 vectors in one binary answer                                                         | `useRagChunks`             |
+| `/api/rag/pools`                     | the value pools                                                                                       | `usePools`                 |
+| `/api/relationships`                 | the sample models; in mock mode also the three mock models                                            | `useRelationships`         |
+| `/api/fine-tuning/engines`           | each engine in `adapter_fits`, with its adapters and outcomes                                         | `useFineTuningEngines`     |
+| `/api/fine-tuning/fits`              | `adapter_fits` rows, newest first, without their curves                                               | `useAdapterFits`           |
+| `/api/fine-tuning/adapters?keys=a,b` | 1 to 12 adapters in full: each row, the curves, what each wrote per run                               | `useAdapters`              |
+| `/api/fine-tuning/jobs/:id`          | one job, by its Dataflow id or its launch: its fits, and its serving rows added up; 404 without a row | `useFineTuningJob`         |
+| `/api/knobs`, `/api/catalogue`       | the generated contracts                                                                               | `useKnobs`, `useCatalogue` |
 
 - **Parameters.** Lists use commas. `from` and `to` are dates, or ISO timestamps with an offset.
 - **Answers.** A hook gives `{ data, bytesEstimate, dataSource, warnings }`. `bytesEstimate` is null in mock mode. Show it next to the data it cost.
@@ -301,9 +317,14 @@ The registry holds the only SQL that the GUI runs. Each entry names its paramete
 | `runs.list`, `dlq.summary`                                                                        | `validation_runs`, `dlq`                                                      | `/api/runs`, `/api/dlq`             |
 | `sourceStats.tables`, `.byTable`                                                                  | `source_table_stats`                                                          | `/api/source-stats`                 |
 | `rag.chunks`, `rag.pools`                                                                         | `rag_chunks`, `freetext_pools`                                                | `/api/rag/*`                        |
+| `fits.engines`, `fits.list`                                                                       | `adapter_fits`: per engine, and rows without their curves                     | `/api/fine-tuning/engines`, `/fits` |
+| `fits.forKeys`, `serving.forAdapters`                                                             | each row of some adapters, and their `serving_telemetry` rows                 | `/api/fine-tuning/adapters`         |
+| `fits.forJob`, `serving.forJob`                                                                   | the rows of one job in both tables                                            | `/api/fine-tuning/jobs/:id`         |
 | `evaluations.slim`, `metrics.ids`, `runs.count`, `rag.sets`, `rag.poolSets`, `sourceStats.tables` | the filter options                                                            | `/api/facets`                       |
 
 An unknown name does not compile. `bigquery.contract.test.ts` checks that each entry is one read-only statement whose parameters match its declared types. The other routes run no query.
+
+**`adapter_fits` and `serving_telemetry` are optional** (ADR 0056). A query of a missing one answers as an empty table, and `x-contract-warnings` names it (`BigQueryProvider.runOptional`). The FINE-TUNING pages show that as a note. Any other failure is an error.
 
 ### Reading the rows
 

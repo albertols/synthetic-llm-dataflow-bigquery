@@ -31,6 +31,7 @@ import { compareRoutes } from "./routes/compare";
 import { BadRequest, type RouteOptions } from "./routes/context";
 import { evaluationRoutes } from "./routes/evaluation";
 import { evaluationsRoutes } from "./routes/evaluations";
+import { fineTuningRoutes } from "./routes/finetuning";
 import { healthRoutes } from "./routes/health";
 import { knobsRoutes } from "./routes/knobs";
 import { ragRoutes } from "./routes/rag";
@@ -134,6 +135,7 @@ export async function buildApp({ config, provider, serveStatic = true }: AppOpti
     ragRoutes,
     relationshipsRoutes,
     knobsRoutes,
+    fineTuningRoutes,
   ])
     await app.register(plugin, options);
 

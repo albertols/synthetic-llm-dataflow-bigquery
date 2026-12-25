@@ -51,6 +51,7 @@ from pathlib import Path
 import numpy as np
 import pyarrow as pa
 import pytest
+from google.api_core import exceptions
 from sdfb_core import seeding
 
 _REPO = Path(__file__).resolve().parents[5]
@@ -747,6 +748,34 @@ def test_a_launchs_rows_are_asked_for_by_parameter(loop):
   }]
 
 
+def test_a_launchs_telemetry_is_asked_for_table_by_table(loop):
+  """ADR 0056: the rows a launch recorded about its adapters and its model
+    server are read as its `validation_runs` rows are, and a table the
+    emulator does not have costs the run nothing."""
+  asked = []
+
+  class _Client:
+
+    def query(self, sql, job_config=None):
+      table = sql.split("`")[1].rsplit(".", 1)[1]
+      asked.append((table, job_config.query_parameters[0].value))
+      if table == "serving_telemetry":
+        raise exceptions.NotFound("Table serving_telemetry is not there")
+      rows = [_Row({"run_id": _LAUNCH, "outcome": "trained"})]
+      return type("J", (), {"result": lambda self: rows})()
+
+  rows = loop.telemetry_rows(_Client(), _LAUNCH)
+
+  assert asked == [("adapter_fits", _LAUNCH), ("serving_telemetry", _LAUNCH)]
+  assert rows == {
+      "adapter_fits": [{
+          "run_id": _LAUNCH,
+          "outcome": "trained"
+      }],
+      "serving_telemetry": [],
+  }
+
+
 def test_the_tables_a_launch_landed_are_read_off_its_rows(loop):
   rows = [
       *_run_rows(), {
@@ -910,7 +939,7 @@ def test_the_ledger_facts_say_what_ran_and_what_it_cost(loop):
   assert _facts(loop, [])["generator_version"] is None
 
 
-def _kept(loop, tmp_path, monkeypatch, rows, serve):
+def _kept(loop, tmp_path, monkeypatch, rows, serve, telemetry=None):
   """`keep` on a run directory, with the ledger in a temporary directory
     and the history instance stood in for."""
   history = loop.history
@@ -918,7 +947,7 @@ def _kept(loop, tmp_path, monkeypatch, rows, serve):
   monkeypatch.setattr(history, "client", serve)
   run_dir = tmp_path / "runs" / "r1"
   written = run_dir / "evaluation" / "eval-1" / "evaluation_data_history"
-  written.mkdir(parents=True)
+  written.mkdir(parents=True, exist_ok=True)
   final = {
       "evaluation_id":
           "eval-1",
@@ -935,7 +964,9 @@ def _kept(loop, tmp_path, monkeypatch, rows, serve):
       }],
   }
   (written / "0005-final.jsonl").write_text(json.dumps(final) + "\n")
-  return loop.keep("r1", run_dir, rows, {"run": "r1"})
+  if telemetry is None:
+    return loop.keep("r1", run_dir, rows, {"run": "r1"})
+  return loop.keep("r1", run_dir, rows, {"run": "r1"}, telemetry)
 
 
 def test_a_run_without_its_launch_stays_in_the_ledger_unpublished(
@@ -952,6 +983,7 @@ def test_a_run_without_its_launch_stays_in_the_ledger_unpublished(
 
 def test_a_linked_run_is_published(loop, tmp_path, monkeypatch):
   inserted = []
+  created = []
 
   class _Served:
     """A history instance that already has its tables."""
@@ -968,6 +1000,9 @@ def test_a_linked_run_is_published(loop, tmp_path, monkeypatch):
       del sql, job_config
       return type("J", (), {"result": lambda self: []})()
 
+    def create_table(self, table):
+      created.append(table.table_id)
+
     def insert_rows_json(self, fqn, rows):
       inserted.append((fqn.rsplit(".", 1)[1], len(rows)))
       return []
@@ -976,6 +1011,29 @@ def test_a_linked_run_is_published(loop, tmp_path, monkeypatch):
   assert line.startswith("history: published")
   assert ("validation_runs", 1) in inserted
   assert inserted[-1] == ("evaluation_data_history", 1)
+  assert not created
+
+  # ADR 0056: with the launch's telemetry, the same run keeps and publishes
+  # it too, into tables this history did not have.
+  inserted.clear()
+  run = f"{_LAUNCH}-00-users"
+  line = _kept(
+      loop, tmp_path, monkeypatch, _run_rows(("users",)), _Served, {
+          "adapter_fits": [{
+              "run_id": run,
+              "outcome": "reused"
+          }],
+          "serving_telemetry": [{
+              "run_id": run,
+              "requests": 4
+          }] * 3,
+      })
+  assert line.startswith("history: published")
+  assert ("adapter_fits", 1) in inserted and ("serving_telemetry",
+                                              3) in inserted
+  assert created == ["adapter_fits", "serving_telemetry"]
+  kept = tmp_path / "ledger" / "r1" / "generation"
+  assert len((kept / "serving_telemetry.jsonl").read_text().splitlines()) == 3
 
 
 def test_a_history_that_does_not_answer_costs_the_run_nothing(

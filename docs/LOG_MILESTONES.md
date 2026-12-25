@@ -208,6 +208,9 @@ How to launch this engine is in [`NEMO_LAUNCH.md`](NEMO_LAUNCH.md).
 | `nemo_sampled` | Per batch: records drawn, valid and refused by reason. `broke_at` names the column. |
 | `nemo_adapter_poor` E | Under one record in four is valid. `sampling=stopped`: none was. |
 | `nemo_refused_sample` W | Examples of refused records, only with `prompt_debug`. `full` can show source text. |
+| `telemetry_table_skipped` W | `adapter_fits` or `serving_telemetry` is missing, unreadable or lacks a column. The job runs without its rows. The line ends with the `bq` command to run ([ADR 0056](adr/0056-model-side-telemetry.md)). |
+| `telemetry_loaded` | One load per table and job: the table, the rows, the seconds. |
+| `telemetry_load_error` W, `telemetry_error` W | A load failed, or a row could not be built. The record is missing, and the job goes on. |
 
 ## Evaluation launches
 

@@ -1,0 +1,36 @@
+# Claim: a launch that reuses an adapter writes a row too, so the lineage of an
+# adapter is every row with its key.
+# Code: sdfb_core/engines/b5_nemo_safe_synthesizer/telemetry.py::outcome_of
+...@_style
+direction: down
+
+one: "Launch 1\nfits the adapter" {
+  class: [beam; with-icon]
+  width: 240
+  icon: ../icons/beam-firefly-mascot.png
+}
+two: "Launch 2\nfinds the adapter" {
+  class: [beam; with-icon]
+  width: 250
+  icon: ../icons/beam-firefly-mascot.png
+}
+store: "Adapter store\nadapter, curve, origin" {
+  class: [gcp; with-icon]
+  width: 280
+  icon: ../icons/Cloud_Storage-512-color.svg
+}
+trained: "adapter_fits row\ntrained" {
+  class: [gcp; with-icon]
+  width: 240
+  icon: ../icons/BigQuery-512-color.svg
+}
+reused: "adapter_fits row\nreused, names launch 1" {
+  class: [gcp; with-icon]
+  width: 290
+  icon: ../icons/BigQuery-512-color.svg
+}
+
+one -> store: "stores" {class: flow}
+store -> two: "loads" {class: flow}
+one -> trained: "writes" {class: flow}
+two -> reused: "writes" {class: flow}

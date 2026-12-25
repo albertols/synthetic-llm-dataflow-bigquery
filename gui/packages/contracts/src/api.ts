@@ -23,16 +23,29 @@
 import { z } from "zod";
 
 import {
+  adapterFitsRowSchema,
   evaluationDataHistoryRowSchema,
   evaluationMetricsRowSchema,
   evaluationProfilesRowSchema,
   evaluationRowFlagsRowSchema,
   freetextPoolsRowSchema,
   ragChunksRowSchema,
+  servingTelemetryRowSchema,
   sourceTableStatsRowSchema,
   validationRunsRowSchema,
 } from "../generated/schemas";
 import { adjustmentJoins, adjustmentVerdicts, type TableModelAdjustment } from "./adjustments";
+import {
+  FIT_HEAVY_COLUMNS,
+  SERVING_HEAVY_COLUMNS,
+  type AdapterDetail,
+  type AdapterFit,
+  type AdapterFitSummary,
+  type FineTuningEngine,
+  type FineTuningJob,
+  type ServingRunSummary,
+  type ServingSummary,
+} from "./finetuning";
 import type { GenerationRecord } from "./record";
 import type { RelationshipModel } from "./relational";
 import { profilerStatsSchema } from "./sourceStats";
@@ -849,6 +862,184 @@ export const relationshipsResponseSchema = z.object({
 });
 export type RelationshipsResponse = z.infer<typeof relationshipsResponseSchema>;
 
+// ----------------------------------------------------------- fine-tuning --
+
+/** The most `adapter_fits` rows one request reads: an engine's whole inventory fits well inside. */
+export const FITS_LIMIT_MAX = 5000;
+/** The most `serving_telemetry` rows a job or an adapter page reads; a summary says when it was reached. */
+export const SERVING_ROWS_LIMIT = 20_000;
+/** Adapters one request reads in full: the compare view's most. */
+export const ADAPTERS_MAX = 12;
+
+/** Filters of `GET /api/fine-tuning/fits` (ADR 0056). All optional; lists mean "any of". Newest first. */
+export const fitsQuerySchema = z.object({
+  engine: csv(z.string()),
+  landing_table: csv(z.string()),
+  model_uri: csv(z.string()),
+  generator_version: csv(z.string()),
+  outcome: csv(z.string()),
+  stopped_by: csv(z.string()),
+  limit: z.coerce.number().int().min(1).max(FITS_LIMIT_MAX).default(1000),
+});
+export interface FitsFilter {
+  engine?: string[];
+  landing_table?: string[];
+  model_uri?: string[];
+  generator_version?: string[];
+  outcome?: string[];
+  stopped_by?: string[];
+  /** 1–5,000, default 1,000. */
+  limit?: number;
+}
+export type FitsFilterParsed = z.output<typeof fitsQuerySchema>;
+
+/** `GET /api/fine-tuning/adapters?keys=a,b`: one to twelve adapter keys. */
+export const adapterKeysQuerySchema = z.object({
+  keys: csv(z.string().regex(/^[0-9A-Za-z_.:-]{1,128}$/)).pipe(z.array(z.string()).min(1).max(ADAPTERS_MAX)),
+});
+
+const omitted = <K extends string>(columns: readonly K[]) =>
+  Object.fromEntries(columns.map((column) => [column, true])) as Record<K, true>;
+
+/** An `adapter_fits` row as a list reads it: without its curve and its trainer arguments. */
+export const adapterFitSummaryRowSchema = adapterFitsRowSchema.omit(omitted(FIT_HEAVY_COLUMNS));
+/** A `serving_telemetry` row as an adapter page reads it: without its four JSON columns. */
+export const servingSlimRowSchema = servingTelemetryRowSchema.omit(omitted(SERVING_HEAVY_COLUMNS));
+
+const fitParsedShape = {
+  target_modules: z.array(z.string()),
+  library_versions: z.record(z.string(), z.string()),
+  engine_extras: z.record(z.string(), z.unknown()),
+};
+export const adapterFitSummarySchema = adapterFitSummaryRowSchema.extend(fitParsedShape);
+export const adapterFitSchema = adapterFitsRowSchema.extend({
+  ...fitParsedShape,
+  curve: z.array(
+    z.object({
+      step: z.number(),
+      seconds: z.number().nullable(),
+      loss: z.number().nullable(),
+      learning_rate: z.number().nullable(),
+      memory_gb: z.number().nullable(),
+    }),
+  ),
+  training_args: z.record(z.string(), z.unknown()),
+});
+
+export const fineTuningEngineSchema = z.object({
+  engine: z.string(),
+  adapters: z.int().nonnegative(),
+  fits: z.int().nonnegative(),
+  trained: z.int().nonnegative(),
+  reused: z.int().nonnegative(),
+  failed: z.int().nonnegative(),
+  tables: z.int().nonnegative(),
+  latest_at: isoTimestamp.nullable(),
+});
+/** `GET /api/fine-tuning/engines`. */
+export const fineTuningEnginesSchema = z.object({ engines: z.array(fineTuningEngineSchema) });
+export type FineTuningEngines = z.infer<typeof fineTuningEnginesSchema>;
+
+export const servingRunSummarySchema = z.object({
+  run_id: z.string(),
+  landing_table: z.string().nullable(),
+  adapter_key: z.string().nullable(),
+  adapter_name: z.string().nullable(),
+  job_id: z.string().nullable(),
+  launch_run_id: z.string().nullable(),
+  generator_version: z.string().nullable(),
+  guide: z.string().nullable(),
+  bundles: z.int().nonnegative(),
+  window_start: isoTimestamp.nullable(),
+  window_end: isoTimestamp.nullable(),
+  requests: z.number(),
+  request_failures: z.number(),
+  request_seconds_sum: z.number(),
+  request_seconds_max: z.number(),
+  prompt_tokens: z.number(),
+  completion_tokens: z.number(),
+  usage_missing: z.number(),
+  rows_requested: z.number(),
+  sequences: z.number(),
+  rows_drawn: z.number(),
+  rows_valid: z.number(),
+  rows_rejected: z.number(),
+  rows_cut: z.number(),
+  rows_short: z.number(),
+});
+
+const timelinePointSchema = z.object({
+  t: z.number().nullable(),
+  generation_tokens: z.number().nullable(),
+  prompt_tokens: z.number().nullable(),
+  kv_cache: z.number().nullable(),
+  running: z.number().nullable(),
+  waiting: z.number().nullable(),
+  gpu_utilisation: z.number().nullable(),
+  gpu_memory_used_mib: z.number().nullable(),
+});
+
+/** What a job's `serving_telemetry` rows add up to (contracts `summarizeServing`). */
+export const servingSummarySchema = z.object({
+  rows: z.int().nonnegative(),
+  truncated: z.boolean(),
+  window_start: isoTimestamp.nullable(),
+  window_end: isoTimestamp.nullable(),
+  runs: z.array(servingRunSummarySchema),
+  rejection_reasons: z.array(z.object({ run_id: z.string(), reason: z.string(), count: z.number() })),
+  workers: z.array(
+    z.object({
+      worker: z.string(),
+      rows: z.int().nonnegative(),
+      samples: z.number(),
+      sample_errors: z.number(),
+      server_prompt_tokens: z.number().nullable(),
+      server_generation_tokens: z.number().nullable(),
+      server_preemptions: z.number().nullable(),
+      kv_cache_peak: z.number().nullable(),
+      requests_running_peak: z.number().nullable(),
+      requests_waiting_peak: z.number().nullable(),
+      gpu_utilisation_peak: z.number().nullable(),
+      gpu_memory_used_peak_mib: z.number().nullable(),
+      gpu_memory_total_mib: z.number().nullable(),
+      window_start: isoTimestamp.nullable(),
+      window_end: isoTimestamp.nullable(),
+    }),
+  ),
+  histograms: z.record(
+    z.string(),
+    z.object({
+      sum: z.number(),
+      count: z.number(),
+      buckets: z.array(z.object({ le: z.number().nullable(), count: z.number() })),
+    }),
+  ),
+  timelines: z.array(z.object({ worker: z.string(), points: z.array(timelinePointSchema) })),
+  server: z.record(z.string(), z.unknown()).nullable(),
+});
+
+/** `GET /api/fine-tuning/adapters?keys=`: each adapter in full (contracts `buildAdapterDetails`). */
+export const adapterDetailSchema = z.object({
+  adapter_key: z.string(),
+  fits: z.array(adapterFitSchema),
+  serving: z.array(servingRunSummarySchema),
+  runs: z.array(validationRunsRowSchema),
+});
+
+/** `GET /api/fine-tuning/jobs/:id`: one job's fine-tuning record (contracts `buildJob`). */
+export const fineTuningJobSchema = z.object({
+  id: z.string(),
+  job_id: z.string().nullable(),
+  launch_run_id: z.string().nullable(),
+  job_name: z.string().nullable(),
+  generator_versions: z.array(z.string()),
+  engines: z.array(z.string()),
+  model_uris: z.array(z.string()),
+  fits: z.array(adapterFitSummarySchema),
+  runs: z.array(validationRunsRowSchema),
+  serving: servingSummarySchema,
+});
+
 // ------------------------------------------------------- knobs, catalogue --
 
 export const catalogueResponseSchema = z.object({
@@ -869,4 +1060,12 @@ export const clientTypesMatchSchemas: [
   SameKeys<RagChunksQuery, z.output<typeof ragChunksQuerySchema>>,
   SameKeys<FreetextPoolsQuery, z.output<typeof freetextPoolsQuerySchema>>,
   SameKeys<GenerationRecord, z.output<typeof generationRecordSchema>>,
-] = [true, true, true, true, true, true, true, true];
+  SameKeys<FitsFilter, z.output<typeof fitsQuerySchema>>,
+  SameKeys<FineTuningEngine, z.output<typeof fineTuningEngineSchema>>,
+  SameKeys<AdapterFitSummary, z.output<typeof adapterFitSummarySchema>>,
+  SameKeys<AdapterFit, z.output<typeof adapterFitSchema>>,
+  SameKeys<ServingRunSummary, z.output<typeof servingRunSummarySchema>>,
+  SameKeys<ServingSummary, z.output<typeof servingSummarySchema>>,
+  SameKeys<AdapterDetail, z.output<typeof adapterDetailSchema>>,
+  SameKeys<FineTuningJob, z.output<typeof fineTuningJobSchema>>,
+] = [true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true];

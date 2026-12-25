@@ -4,7 +4,7 @@
  * not-found page), so tab agents can replace every placeholder without
  * touching this file. Each tab adds e2e/<tab>.spec.ts for its own content.
  *
- * Checks: the four tabs navigate with aria-current and page titles; every
+ * Checks: the five tabs navigate with aria-current and page titles; every
  * page has exactly one non-empty h1; deep links and bad search params
  * recover; no console errors; axe finds no serious or critical WCAG 2.2 AA
  * violation; the shared pieces (InfoHint, ChartFrame, theme, mobile header)
@@ -17,6 +17,8 @@ const TABS = [
   { name: "Intro", path: "/", title: "Intro" },
   { name: "Evaluation", path: "/evaluation", title: "Evaluation" },
   { name: "RAG", path: "/rag", title: "RAG" },
+  // With one engine that fine-tunes (the mock's), the tab goes straight to that engine's adapters.
+  { name: "Fine-tuning", path: "/fine-tuning/b5_nemo_safe_synthesizer", title: "Adapters" },
   { name: "Config", path: "/config", title: "Config" },
 ] as const;
 
@@ -59,7 +61,7 @@ async function routeStamp(page: Page): Promise<{ routeId: string; search: Record
 
 const isMobile = (projectName: string) => projectName === "mobile";
 
-/** The brand and theme menu; below 1180 px its choices and the GitHub links live in the "More" menu. */
+/** The brand and theme menu; below 1360 px its choices and the GitHub links live in the "More" menu. */
 async function switchTheme(page: Page, projectName: string, to: "light" | "dark") {
   await page
     .getByRole("button", { name: isMobile(projectName) ? "More: brand, theme and links" : "Brand and theme" })
@@ -71,9 +73,9 @@ function tabLink(page: Page, name: string) {
   return page.getByRole("navigation", { name: "Tabs" }).getByRole("link", { name, exact: true });
 }
 
-test("the four tabs are navigable from the top nav, accessible, and error-free", async ({ page }) => {
-  // Four page-level axe passes (INTRO alone is ~2.3k nodes): 45 s ran out on a loaded machine.
-  test.setTimeout(90_000);
+test("the five tabs are navigable from the top nav, accessible, and error-free", async ({ page }) => {
+  // Five page-level axe passes (INTRO alone is ~2.3k nodes): 45 s ran out on a loaded machine.
+  test.setTimeout(120_000);
   const errors = watchErrors(page);
   await page.goto("/");
   await expectOnePageHeading(page);

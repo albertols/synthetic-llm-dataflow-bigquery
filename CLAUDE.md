@@ -99,6 +99,7 @@ Import direction is **strict**: `sdfb-beam` depends on `sdfb-core`, never the ot
 | a setting or its default | `sdfb_core/config/`: `generator.yaml` holds every value (`config/generator.yaml` links to it), `catalogue.yaml` the prose its comments are rendered from (ADR 0043) |
 | the DAG of the pipeline | `packages/sdfb-beam/src/sdfb_beam/pipeline.py` (`build_pipeline()`), launched by `sdfb_beam/cli/run_pipeline.py` |
 | the generation record, the version | `sdfb_core/record.py`, `sdfb_core/version.py` (ADR 0044) |
+| the telemetry of fits and serving | `sdfb_core/telemetry.py`, `sdfb_beam/dofns/telemetry.py`, `sdfb_beam/handlers/serving_meter.py`; GUI `gui/apps/web/src/features/finetuning/` (ADR 0056) |
 | b5 | `engines/b5_nemo_safe_synthesizer/` in core; `sdfb_beam/dofns/adapters.py`, `sdfb_beam/nemo/`; `packages/sdfb-nemo/`; `docker/nemo/Dockerfile` |
 | which GPU, dtype and context a model gets | `sdfb_core/compatibility/registry.yaml` (ADR 0055); then `scripts/composer/sync_compatibility.py --fix` |
 | the Composer DAG | `composer/synthetic_beam_bigquery.py`, with `sdfb_batches.py` (planner mirror) and `sdfb_env.yaml` (overlay) (ADR 0045 D6) |
@@ -142,6 +143,7 @@ Status and open work: [`docs/ROADMAP.md`](docs/ROADMAP.md).
 | What the untracked GitHub workflows must do | [`docs/DEPLOY_WORKFLOWS.md`](docs/DEPLOY_WORKFLOWS.md) |
 | Moving a deployment to a new release; its open acceptance | [`docs/UPGRADE_ACCEPTANCE.md`](docs/UPGRADE_ACCEPTANCE.md) |
 | Launching `b5_nemo_safe_synthesizer` | [`docs/NEMO_LAUNCH.md`](docs/NEMO_LAUNCH.md); decision [ADR 0054](docs/adr/0054-b5-nemo-safe-synthesizer.md); runtime [`packages/sdfb-nemo/README.md`](packages/sdfb-nemo/README.md) |
+| What a job recorded of its adapters, their fits and its model server | [ADR 0056](docs/adr/0056-model-side-telemetry.md), measured in [`2026-12-17-fine-tuning-telemetry.md`](docs/designs/2026-12-17-fine-tuning-telemetry.md). Nothing there may fail or hold a job |
 | Declaring PK, FK and identity | [`config/relationships/README.md`](config/relationships/README.md), [ADR 0032](docs/adr/0032-relationships-as-config.md) |
 | Declaring per-column prompt constraints | [`docs/DDL_CONTRACT_GUIDE.md`](docs/DDL_CONTRACT_GUIDE.md) |
 | Which GPU, dtype and context a model gets, and why a launch was moved | [ADR 0055](docs/adr/0055-serving-compatibility-registry.md). A launch's model is never replaced |

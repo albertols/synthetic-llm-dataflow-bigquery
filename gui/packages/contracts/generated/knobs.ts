@@ -87,6 +87,7 @@ export type KnobId =
   | "vllm_dtype"
   | "vllm_max_model_len"
   | "vllm_server_args"
+  | "telemetry_sample_seconds"
   | "autoscaling"
   | "initial_workers"
   | "gpu"
@@ -1757,6 +1758,25 @@ export const knobs: KnobsFile = {
       "docs": []
     },
     {
+      "id": "telemetry_sample_seconds",
+      "channel": "serving",
+      "group": "LLM",
+      "label": "Telemetry sampling period",
+      "value": 15,
+      "unit": "s",
+      "settable_via": [
+        "config"
+      ],
+      "config_key": "serving.telemetry_sample_seconds",
+      "comment": "ADR 0056: seconds between two readings of the model server and the GPU for the job's `serving_telemetry` rows; 0 reads neither. A file key, in no cache key and no fit key: it changes what is recorded, never a row.",
+      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:555",
+      "source_token": "telemetry_sample_seconds",
+      "related_adrs": [
+        "0056"
+      ],
+      "docs": []
+    },
+    {
       "id": "autoscaling",
       "channel": "serving",
       "group": "Fleet",
@@ -1779,7 +1799,7 @@ export const knobs: KnobsFile = {
         "fixed"
       ],
       "help": "auto (default) = a fleet sized by --initial_workers stays that size (THROUGHPUT_BASED with min = max = that size, so it also drains to 0 at the end), otherwise Dataflow's THROUGHPUT_BASED. fixed = same pin, and --initial_workers is required. throughput = always let Dataflow scale (the 2026-09-07/08 multi runs lost ~4 min per job to mid-job scale-downs between the parent and child stages, ADR 0034 D9).",
-      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:552",
+      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:556",
       "source_token": "autoscaling",
       "related_adrs": [
         "0034"
@@ -1804,7 +1824,7 @@ export const knobs: KnobsFile = {
       "composer_param": "initial_workers",
       "flex_param": "initial_workers",
       "help": "Initial Dataflow worker count (ADR 0034). Empty = Dataflow's own default: the 2026-08-29 R6 pair started on 2 workers and autoscaled to 4 only ~4 min into the first generate stage, so C_TABLE ran 8 min at a quarter of its steady-state rate. A scale run starts at its max_num_workers. Pinned from the launcher like disk_size_gb; an explicit Beam --num_workers on the launch wins.",
-      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:553",
+      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:557",
       "source_token": "initial_workers",
       "related_adrs": [
         "0034"
@@ -1836,7 +1856,7 @@ export const knobs: KnobsFile = {
       ],
       "help": "The workers' GPU profile (default l4). The Composer DAG picks the worker machine from it; the launcher derives --vllm_dtype from it when that is unset (ADR 0043).",
       "comment": "The launch's GPU, worker topology and launcher VM: the Composer DAG turns them into the Flex launch's machine, experiments and launcher machine type; the launcher derives vllm_dtype from gpu and records all three.",
-      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:558",
+      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:562",
       "source_token": "gpu",
       "related_adrs": [
         "0043"
@@ -1865,7 +1885,7 @@ export const knobs: KnobsFile = {
         "single"
       ],
       "help": "Worker SDK-container topology of a vLLM launch (default multi, ADR 0034). The Composer DAG turns it into the launch's experiments; a direct launch passes Beam's experiments itself, and this value is only recorded.",
-      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:559",
+      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:563",
       "source_token": "sdk_containers",
       "related_adrs": [
         "0034"
@@ -1890,7 +1910,7 @@ export const knobs: KnobsFile = {
       "composer_param": "launcher_machine_type",
       "flex_param": "launcher_machine_type",
       "help": "Machine type of the Flex Template launcher VM (default e2-standard-8). The Composer DAG launches with it; a direct launch only records it.",
-      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:560",
+      "source": "packages/sdfb-core/src/sdfb_core/config/model.py:564",
       "source_token": "launcher_machine_type",
       "related_adrs": [],
       "docs": []
@@ -4212,7 +4232,7 @@ export const knobs: KnobsFile = {
     }
   ],
   "exported_from": {
-    "commit": "c316e4a83dc04a2bc609a545a54ebc5e25e63afe",
+    "commit": "0ecfd3e44f44686fceffb7a1160e2208372e6057",
     "dirty": []
   }
 };

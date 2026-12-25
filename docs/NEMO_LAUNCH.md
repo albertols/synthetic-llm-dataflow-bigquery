@@ -100,6 +100,11 @@ Read these lines in this order:
 4. `fk_fanout_planned`: does one parent key hold most of the children?
 5. Then launch once with `free_text.prompt_debug: redacted` to see examples.
 
+**To see the same facts without the logs,** create the
+[two telemetry tables](DEPLOYMENT_PREREQUISITES.md#bigquery--datasets--tables) before the launch.
+The GUI's FINE-TUNING section then shows each fit, its loss curve and what the model server
+did ([ADR 0056](adr/0056-model-side-telemetry.md)).
+
 **Answers full of spaces.** `whitespace_run` in `nemo_sampled` means that the server allows
 white space in guided records. Check that `nemo_guide_server` was logged and that
 `vllm_server_args_dropped` does not name `structured-outputs-config`. Then compare the

@@ -791,6 +791,14 @@ serving:
   # free VRAM and capped at 0.85.
   vllm_server_args: language-model-only
 
+  # Telemetry sampling period — Seconds between two readings of the model
+  # server's /metrics and of the GPU while a table of an engine that
+  # fine-tunes generates, for the job's serving_telemetry rows. [ADR 0056]
+  # ↑ Fewer readings. A row's latency histograms hold the same requests; its
+  # timeline is coarser. · ↓ A finer timeline of tokens, KV cache and GPU. 0:
+  # no reading and no thread; requests and tokens are still counted.
+  telemetry_sample_seconds: 15.0
+
   # Autoscaling — Fleet sizing: auto (pinned when --initial_workers is set),
   # fixed (pinned, workers required) or throughput (Dataflow scales).
   # [--autoscaling · ADR 0034]

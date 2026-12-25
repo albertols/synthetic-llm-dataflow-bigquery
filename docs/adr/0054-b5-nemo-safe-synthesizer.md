@@ -1,7 +1,7 @@
 # ADR 0054 — `b5_nemo_safe_synthesizer`: NeMo Safe Synthesizer fine-tunes a base model once per table, and the job's vLLM server writes the rows
 
 **Status:** Proposed (2026-12-11). Built, and run with a real model on the local stack and on Dataflow with L4 workers ([Acceptance](#acceptance)). D14 and D15 were revised on 2026-12-17. Open: this repository's own `B5S0`, `B5T4` and `B5T4w` tiers, and a fit in float16.
-**Amended by:** [ADR 0055](0055-serving-compatibility-registry.md) (the fit is told the context that its server starts with).
+**Amended by:** [ADR 0055](0055-serving-compatibility-registry.md) (the fit is told the context that its server starts with). [ADR 0056](0056-model-side-telemetry.md) (a fit leaves its loss curve and its origin beside the manifest).
 **Launch it:** [the launch page](../NEMO_LAUNCH.md). **Evidence:** [the local campaign](../designs/2026-12-11-b5-nemo-safe-synthesizer.md), [the engines compared](../designs/2026-12-08-engines-compared.md). **Full text:** [this record at v0.14.0](https://github.com/albertols/synthetic-llm-dataflow-bigquery/blob/v0.14.0/docs/adr/0054-b5-nemo-safe-synthesizer.md).
 **Exception to:** [ADR 0013](0013-distribution-estimator-spine.md). A model writes every row, opt-in. The rule stays for `b2_library` and for `b1_rag`, which stays the default.
 **Keeps:** [ADR 0001](0001-no-managed-gcp-services.md) (no managed service). [ADR 0006](0006-generation-engine-abc.md) (the engine contract). [ADR 0014](0014-vllm-model-client-owns-server.md) (one server, owned by the client). [ADR 0036](0036-parent-driven-fanout-generation.md) and [ADR 0037](0037-multi-parent-children.md) (keys by construction).

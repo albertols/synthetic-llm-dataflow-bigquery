@@ -93,6 +93,7 @@ export type GeneratorKnobId =
   | "vllm_dtype"
   | "vllm_max_model_len"
   | "vllm_server_args"
+  | "telemetry_sample_seconds"
   | "autoscaling"
   | "initial_workers"
   | "gpu"
@@ -636,6 +637,19 @@ export const generatorGuides: Readonly<Record<GeneratorKnobId, GeneratedGuide>> 
         "kind": "doc",
         "label": "vLLM serve arguments",
         "url": "https://docs.vllm.ai/en/stable/cli/serve/"
+      }
+    ]
+  },
+  "telemetry_sample_seconds": {
+    "purpose": "Seconds between two readings of the model server's /metrics and of the GPU while a table of an engine that fine-tunes generates, for the job's serving_telemetry rows.",
+    "up": "Fewer readings. A row's latency histograms hold the same requests; its timeline is coarser.",
+    "down": "A finer timeline of tokens, KV cache and GPU. 0: no reading and no thread; requests and tokens are still counted.",
+    "tip": "Change it in a config file (--config_uri). The readings are taken on a thread of their own by one process per worker, never on a request's path, and only when the serving_telemetry table exists. It is in no cache key and no fit key.",
+    "refs": [
+      {
+        "kind": "doc",
+        "label": "vLLM production metrics",
+        "url": "https://docs.vllm.ai/en/stable/usage/metrics/"
       }
     ]
   },

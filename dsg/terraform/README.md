@@ -59,6 +59,8 @@ without a Terraform change.
 | `synthetic_data_quality` | `dlq` | `dlq_inserted_at` | Rows that failed a check, with the rule and error context |
 | `synthetic_data_quality` | `validation_runs` | `created_at` | One verdict per generated table and run |
 | `synthetic_data_quality` | `fk_fanout_stats` | — | Cached parent-to-child fan-out measured on the source |
+| `synthetic_data_quality` | `adapter_fits` | `created_at` | One row per table whose adapter a job trained or reused: its shape, its fit and its loss curve |
+| `synthetic_data_quality` | `serving_telemetry` | `created_at` | One row per generation bundle of such a table: its requests and tokens, the records drawn, the server's latency histograms and the GPU |
 | `synthetic_rag` | `rag_chunks` | `created_at` | Embedded reference rows, reused across runs |
 | `synthetic_rag` | `freetext_pools` | — | LLM-built value pools for free-text columns, reused across runs |
 | `synthetic_rag` | `source_table_stats` | — | Per-column statistics of each source table |
