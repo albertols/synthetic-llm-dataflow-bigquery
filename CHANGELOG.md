@@ -9,13 +9,21 @@ Measured numbers behind these releases live in [`docs/releases/`](docs/releases/
 ## [Unreleased]
 
 ### 🚀 Added
-- **The DSG sync refuses a page whose figure does not ship** ([ADR 0040](docs/adr/0040-dsg-donation-golden-source-sync.md)). Before, it turned the figure into a link to a web page, and the shipped document showed nothing.
 
 ### 🔧 Changed
 
 ### ⚡ Performance
 
 ### 🐛 Fixed
+
+### 🗑️ Removed
+
+### 📗 Docs
+
+## [v0.14.1] — 2026-12-25
+
+### 🚀 Added
+- **The DSG sync refuses a page whose figure does not ship** ([ADR 0040](docs/adr/0040-dsg-donation-golden-source-sync.md)). Before, it turned the figure into a link to a web page, and the shipped document showed nothing.
 
 ### 🗑️ Removed
 - **Superseded documents are deleted:** 14 designs from July to September and `docs/M4_SETUP.md`. ADRs and the kept designs hold what is still true, and the files stay readable at [tag `v0.14.0`](https://github.com/albertols/synthetic-llm-dataflow-bigquery/tree/v0.14.0/docs/designs). Code comments that cited them name the ADR.
