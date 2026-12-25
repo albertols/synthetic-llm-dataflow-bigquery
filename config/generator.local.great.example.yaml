@@ -1,0 +1,55 @@
+#  Copyright 2026 The synthetic-llm-dataflow-bigquery Authors
+#
+#  Licensed under the Apache License, Version 2.0 (the "License");
+#  you may not use this file except in compliance with the License.
+#  You may obtain a copy of the License at
+#
+#      https://www.apache.org/licenses/LICENSE-2.0
+#
+#  Unless required by applicable law or agreed to in writing, software
+#  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#  See the License for the specific language governing permissions and
+#  limitations under the License.
+
+# Generator config for the local stack with the b4_great engine (ADR 0053):
+# generator.local.example.yaml plus the one key that engine cannot run
+# without, the LOCAL directory of the model it fine-tunes.
+#
+#   scripts/local/bootstrap_macos.sh --great_weights     # once
+#   uv run python scripts/local/loop.py run --table trips \
+#       --source_dataset nyc_taxi --engine b4_great \
+#       --config config/generator.local.great.example.yaml
+#
+# The engine fine-tunes that model on the reference rows in every worker
+# process before the first row: on a Mac that is the CPU (never the Metal
+# GPU, which the local model server uses), and `great.fit_seconds_max`
+# bounds it. b4_great is offered on the local loop only.
+#
+# Sparse on purpose, like every environment file: it pins only what differs
+# from config/generator.yaml. A key set here wins over its flag (ADR 0043).
+config_version: 1
+io:
+  # Tables `scripts/local/seed_emulators.py` creates in the emulator.
+  dlq_table: sdfb-local.synthetic_data_quality.dlq
+  validation_runs_table: sdfb-local.synthetic_data_quality.validation_runs
+  # Stores a deployment provisions from config/bq_schema/, which the seed
+  # step creates too. With them a local launch runs the branches a Dataflow
+  # launch runs: the free-text pool branch and its barrier, the source
+  # statistics, the fan-out cache and the RAG population branch.
+  freetext_pools_table: sdfb-local.synthetic_rag.freetext_pools
+  source_stats_table: sdfb-local.synthetic_rag.source_table_stats
+  fk_fanout_stats_table: sdfb-local.synthetic_data_quality.fk_fanout_stats
+  # The RAG chunks: a launch writes its embedding vectors and reads them
+  # back. On the 2 GB VM the stack used to start, that ran a test session
+  # out of memory; `stack.sh` now asks for 8 GB (`stack.sh vm` shows what
+  # the VM has, `stack.sh resize` gives an older one the new size).
+  rag_chunks_table: sdfb-local.synthetic_rag.rag_chunks
+  # A landing dataset starts empty; the first run creates each table.
+  create_if_not_exists: 'true'
+guardrails:
+  env: dev
+great:
+  # Relative to the repository root, where the local launcher runs. Never a
+  # hub name: the engine refuses anything that is not an existing directory.
+  base_model_uri: models/distilgpt2/v1

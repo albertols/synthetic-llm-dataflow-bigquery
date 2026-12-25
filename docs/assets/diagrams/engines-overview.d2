@@ -1,7 +1,8 @@
-# Claim: every engine prepares once and then writes many rows; only b5 calls
-# the model for each row.
+# Claim: every engine prepares once and then writes many rows; only b4 and b5
+# call a model for each row.
 # Code: sdfb_core/engines/base.py::GenerationEngine; engines/b1_rag/engine.py;
-#       engines/b2_library/; engines/b5_nemo_safe_synthesizer/
+#       engines/b2_library/; engines/b4_great/;
+#       engines/b5_nemo_safe_synthesizer/
 ...@_style
 grid-columns: 1
 grid-gap: 28
@@ -31,6 +32,15 @@ b2: "b2_library" {
   c: "Sample all rows\nNumPy, no model" {class: code}
   a -> b: "sampler" {class: flow}
   b -> c: "values" {class: flow}
+}
+b4: "b4_great (local loop only)" {
+  class: group
+  direction: right
+  a: "Fine-tune a small\nmodel per process" {class: code}
+  b: "Write every row\nas a sentence" {class: code}
+  c: "Parse to typed values,\nset the keys" {class: code}
+  a -> b: "model" {class: flow}
+  b -> c: "sentences" {class: flow}
 }
 b5: "b5_nemo_safe_synthesizer (opt-in)" {
   class: group

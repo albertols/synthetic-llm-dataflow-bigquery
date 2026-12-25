@@ -2,7 +2,7 @@
 
 **Status:** Evidence, measured on the local stack from 2026-12-05 to 2026-12-08. **Datasets:** [open data for the loop](2026-12-04-open-data-for-the-loop.md). **Commands:** [`LOCAL_STACK.md`](../LOCAL_STACK.md) §8.
 
-> **`b3_diffusion`, `b4_great` and `b2_library`'s copula are not in this tree.** They are open pull requests, and ADRs 0049, 0052 and 0053 are in them. In this tree `b2_library` draws each column on its own. The *empirical* rows are the nearest to it, but they come from the pull request too, which samples values more finely.
+> **`b3_diffusion` and `b2_library`'s copula are not in this tree.** They are open pull requests, and ADRs 0049 and 0052 are in them. `b4_great` is here since #42. In this tree `b2_library` draws each column on its own. The *empirical* rows are the nearest to it, but they come from the pull request too, which samples values more finely.
 
 ## 1. What was compared
 

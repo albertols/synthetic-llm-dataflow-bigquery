@@ -16,7 +16,7 @@
 
 Design: docs/DESIGN.md §2 Engines; §4 Relational generation; §5 Fidelity;
 §8 Configuration
-(ADR 0043, 0045, 0048, 0050, 0054).
+(ADR 0043, 0045, 0048, 0050, 0053, 0054).
 """
 from __future__ import annotations
 
@@ -197,6 +197,14 @@ _ROW_STRUCTURE_LLM_KEY_LINES = 9
 # ADR 0048's generation.min_value_count: blank, three lines of purpose,
 # three of ↑/↓, the value.
 _MIN_VALUE_COUNT_KEY_LINES = 8
+# ADR 0053's `great` section, the first new section since the baseline. Its
+# frame: two rules, the title, `great:` and the blank line that ends it. Its
+# eight keys at their full catalogue text, in file order: base_model_uri
+# (seven comment lines and the value; the first key has no blank above),
+# then blank, comments and value for fit_steps, fit_seconds_max,
+# fit_batch_size, learning_rate, temperature, max_columns and sample_batch.
+_GREAT_SECTION_FRAME_LINES = 5
+_GREAT_KEYS_LINES = 8 + 7 + 6 + 6 + 7 + 7 + 8 + 6
 # ADR 0050's free_text.pool_max_sequences: blank, three lines of purpose,
 # three of ↑/↓, the `# null =` line, the value.
 _POOL_MAX_SEQUENCES_KEY_LINES = 9
@@ -206,7 +214,7 @@ _VLLM_SERVER_ARGS_KEY_LINES = 9
 # ADR 0050's free_text.code_max_mean_len: blank, three lines of purpose,
 # three of ↑/↓, the value.
 _CODE_MAX_MEAN_LEN_KEY_LINES = 8
-# ADR 0054's `nemo` section, the first new section since the baseline. Its
+# ADR 0054's `nemo` section, the second new section since the baseline. Its
 # frame: two rules, the title, `nemo:` and the blank line that ends it. Its
 # nine keys at their full catalogue text, in file order: adapters_uri (seven
 # comment lines and the value; the first key has no blank above), then blank,
@@ -224,8 +232,9 @@ _LINE_BUDGET = (
     _ROW_STRUCTURE_KEY_LINES + _CLOSED_VOCABULARY_KEY_LINES +
     _ROW_STRUCTURE_LLM_KEY_LINES + _MIN_VALUE_COUNT_KEY_LINES +
     _POOL_MAX_SEQUENCES_KEY_LINES + _VLLM_SERVER_ARGS_KEY_LINES +
-    _CODE_MAX_MEAN_LEN_KEY_LINES + _NEMO_SECTION_FRAME_LINES +
-    _NEMO_KEYS_LINES + _B5_ENGINE_AND_A100_LINES)
+    _CODE_MAX_MEAN_LEN_KEY_LINES + _GREAT_SECTION_FRAME_LINES +
+    _GREAT_KEYS_LINES + _NEMO_SECTION_FRAME_LINES + _NEMO_KEYS_LINES +
+    _B5_ENGINE_AND_A100_LINES)
 
 
 def test_reference_is_compact():

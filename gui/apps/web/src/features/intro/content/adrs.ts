@@ -274,6 +274,12 @@ export const ADRS: readonly AdrRef[] = [
     file: "0051-column-routes-on-record.md",
   },
   {
+    number: "0053",
+    section: 2,
+    title: "A fine-tuned language model writes whole rows (`b4_great`, local loop only)",
+    file: "0053-b4-language-model-row-writer.md",
+  },
+  {
     number: "0054",
     section: 2,
     title:

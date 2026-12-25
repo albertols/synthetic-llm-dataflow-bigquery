@@ -50,7 +50,7 @@ cd gui && npm run contracts:sync
 
 Each knob has its value, unit, channel, label, help text, choices, related ADRs and `source` (`path:line`). Nothing in it is typed twice: the generator's knobs come from the setting catalogue ([ADR 0043](../../docs/adr/0043-generator-config.md)).
 
-- **Channels:** `io`, `launch`, `sampling`, `generation`, `free_text`, `rag`, `nemo`, `guardrails`, `relational`, `serving`, `evaluation`.
+- **Channels:** `io`, `launch`, `sampling`, `generation`, `free_text`, `rag`, `great`, `nemo`, `guardrails`, `relational`, `serving`, `evaluation`.
 - **`settable_via`** says where you can set a knob: `cli`, `config`, `composer` or `flex`. `constant` and `derived` knobs cannot be set.
 - **`annotations`** list each place where the docs and the code disagree, with the code lines. Each export checks them again.
 - **`measured`** holds the constants of the throughput figure scripts, with their source.

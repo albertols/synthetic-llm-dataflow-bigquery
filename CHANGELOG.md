@@ -9,6 +9,15 @@ Measured numbers behind these releases live in [`docs/releases/`](docs/releases/
 ## [Unreleased]
 
 ### 🚀 Added
+- **`b4_great`: a small language model, fine-tuned on the reference rows, writes whole rows.** It is offered on the local loop only ([ADR 0053](docs/adr/0053-b4-language-model-row-writer.md), [engine README](packages/sdfb-core/src/sdfb_core/engines/b4_great/README.md)).
+  - It is the GReaT method in this repository's own code, on `transformers` and `torch` from the `embedding` extra. There is no new dependency.
+  - A sampled sentence that does not parse into typed values is drawn again within a bound, and never repaired or padded. `great_sampled` counts what is missing.
+  - Keys, foreign keys, fan-out, free text, constants and nested columns stay with `b2_library`'s code. So do the columns past `great.max_columns` or past 0.8 of the model's context (`great_columns_fallback`).
+  - The base model is a local directory, loaded offline as safetensors. A hub name is refused.
+  - It is an opt-in exception to ADR 0013. The Dataflow path is designed and not built.
+- **A `great` section in the generator config**, with eight keys that only `b4_great` reads: `base_model_uri`, `fit_steps`, `fit_seconds_max`, `fit_batch_size`, `learning_rate`, `temperature`, `max_columns` and `sample_batch`. None shapes a persisted cache.
+- **`scripts/local/bootstrap_macos.sh --great_weights`** fetches the base model once into `models/distilgpt2/v1`, at one revision and checked against its sha256. It also installs the `embedding` extra. `config/generator.local.great.example.yaml` is the config that uses it.
+- **An opt-in `torch` test marker** (`uv run pytest -m torch -q`), for tests that fine-tune and sample. They use a small random model, read no weights and download nothing.
 
 ### 🔧 Changed
 
@@ -19,6 +28,7 @@ Measured numbers behind these releases live in [`docs/releases/`](docs/releases/
 ### 🗑️ Removed
 
 ### 📗 Docs
+- **`b4_great` has two figures:** how the engine works, and the Dataflow path that is not built. The overview of the engines shows it too.
 
 ## [v0.14.1] — 2026-12-25
 

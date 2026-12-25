@@ -35,7 +35,7 @@ Keep it compact, and keep what you explored: options, measurements, dead ends an
 
 ## Index
 
-Read the ADR for which part a later one changed. Numbers 0049, 0052, 0053 and 0056 belong to open pull requests.
+Read the ADR for which part a later one changed. Numbers 0049, 0052 and 0056 belong to open pull requests.
 
 | ADR | Decision | Status |
 | :-- | :-- | :-- |
@@ -51,7 +51,7 @@ Read the ADR for which part a later one changed. Numbers 0049, 0052, 0053 and 00
 | [0010](0010-m4-local-smoke-mlx.md) | Local test on a Mac with MLX | Superseded by 0047 |
 | [0011](0011-adopt-beam-vllm-model-handler.md) | Serve the model with vLLM through Beam's handler | Accepted, amended by 0014 |
 | [0012](0012-enterprise-image-build.md) | Image build on a restricted network | Withdrawn, replaced by 0015. Two rules stay. |
-| [0013](0013-distribution-estimator-spine.md) | The LLM estimates distributions and never writes each row | Accepted, `b5` is the exception (0054) |
+| [0013](0013-distribution-estimator-spine.md) | The LLM estimates distributions and never writes each row | Accepted, `b4` (0053) and `b5` (0054) are exceptions |
 | [0014](0014-vllm-model-client-owns-server.md) | `VLLMModelClient` owns the vLLM server | Accepted, extended by 0050 |
 | [0015](0015-worker-image-via-artifact-registry.md) | Workers and launcher pull the image from Artifact Registry | Accepted |
 | [0016](0016-personal-gcp-cloud-build.md) | Cloud Build builds the images of a personal project | Accepted |
@@ -89,6 +89,7 @@ Read the ADR for which part a later one changed. Numbers 0049, 0052, 0053 and 00
 | [0048](0048-row-coherent-sampling.md) | The columns of a row are drawn together | Accepted, the default (`row_structure: coupled`) |
 | [0050](0050-llm-requests-sized-and-observable.md) | Requests to the LLM are sized and measurable | Accepted, both settings are defaults. Amended by 0055. |
 | [0051](0051-column-routes-on-record.md) | A run records how it produced each column | Accepted |
+| [0053](0053-b4-language-model-row-writer.md) | `b4_great`: a small fine-tuned model writes whole rows | Accepted on the local loop only |
 | [0054](0054-b5-nemo-safe-synthesizer.md) | `b5_nemo_safe_synthesizer` fine-tunes a model per table | Proposed, amended by 0055 |
 | [0055](0055-serving-compatibility-registry.md) | One registry says what each model can be served with | Proposed |
 | [0057](0057-diagrams-and-plain-english.md) | draw.io and D2 diagrams, and short plain English | Accepted |

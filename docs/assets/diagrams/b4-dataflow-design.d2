@@ -1,0 +1,48 @@
+# Claim: designed, not built: on Dataflow the row model would be fitted once
+# per table in a stage of its own, and every worker would load the result.
+# Code: none. The design is in docs/adr/0053-b4-language-model-row-writer.md
+...@_style
+direction: down
+
+in: "" {
+  class: legend
+  ref: "Reference rows" {
+    class: [data; small-icon]
+    width: 230
+    icon: ../icons/table.svg
+  }
+  base: "Base model\nCloud Storage" {
+    class: [gcp; small-icon]
+    width: 240
+    icon: ../icons/Cloud_Storage-512-color.svg
+  }
+}
+fit: "Fine-tune stage\nonce per table, one L4" {
+  class: [nvidia; with-icon]
+  width: 310
+  icon: ../icons/gpu-chip.svg
+}
+store: "Fitted weights\nsafetensors, one per digest" {
+  class: [gcp; with-icon]
+  icon: ../icons/Cloud_Storage-512-color.svg
+}
+gen: "Generate DoFns\nload in setup(), decode in batches" {
+  class: [beam; with-icon]
+  width: 390
+  icon: ../icons/beam-firefly-mascot.png
+}
+land: "Landing table\nBigQuery" {
+  class: [gcp; with-icon]
+  width: 250
+  icon: ../icons/BigQuery-512-color.svg
+}
+in.ref -> fit: {class: flow}
+in.base -> fit: {class: flow}
+fit -> store: "write" {class: flow}
+store -> gen: "read; a repeat launch starts here" {class: flow}
+gen -> land: "rows" {class: flow}
+legend: "" {
+  class: legend
+  near: bottom-center
+  a: "Designed, not built" {class: [data; key]}
+}

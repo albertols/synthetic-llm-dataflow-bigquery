@@ -26,6 +26,13 @@
 #                                                 claims, mortgages, two
 #                                                 Spanish registers; 67 MB
 #                                                 kept)
+#   scripts/local/bootstrap_macos.sh --great_weights
+#                                                 also download the base
+#                                                 model of the b4_great
+#                                                 engine (distilgpt2,
+#                                                 339 MB) and install torch
+#                                                 and transformers (the
+#                                                 `embedding` extra)
 #   scripts/local/bootstrap_macos.sh --weights --data
 #
 # Installs, with Homebrew:
@@ -37,7 +44,11 @@
 #
 # The weights are a ONE-OFF download made here, at setup time, into models/
 # (gitignored). Nothing reaches for the Hugging Face Hub at runtime: the
-# server is started offline. The public tables are a one-off download too,
+# server is started offline, and b4_great loads its base model from the
+# directory with the hub switched off (ADR 0053). The base model is pinned to
+# one revision and its weights to their checksum; they are safetensors, the
+# pickled `pytorch_model.bin` is never fetched. The public tables are a
+# one-off download too,
 # 65 MB into data/ (gitignored), from a public bucket that needs no account;
 # scripts/local/public_data.py and skew_scenarios.py pin their checksums.
 
@@ -53,16 +64,28 @@ MODEL_FILES=(
   model.safetensors.index.json tokenizer.json tokenizer_config.json vocab.json
 )
 
+# The base model b4_great fine-tunes (Apache-2.0 per its model card).
+GREAT_REPO="distilbert/distilgpt2"
+GREAT_REVISION="2290a62682d06624634c1f46a6ad5be0f47f38aa"
+GREAT_DIR="${repo}/models/distilgpt2/v1"
+GREAT_FILES=(
+  config.json generation_config.json merges.txt model.safetensors
+  tokenizer.json tokenizer_config.json vocab.json
+)
+GREAT_SHA256="e1ff18884359fe8beb795a5f414feb85a6ce3d929ad019c0d958c039d2b94a1b"
+
 weights=false
+great_weights=false
 data=false
 open_data=false
 for arg in "$@"; do
   case "${arg}" in
     --weights) weights=true ;;
+    --great_weights) great_weights=true ;;
     --data) data=true ;;
     --open_data) open_data=true ;;
     *)
-      echo "usage: $0 [--weights] [--data] [--open_data]" >&2
+      echo "usage: $0 [--weights] [--great_weights] [--data] [--open_data]" >&2
       exit 2
       ;;
   esac
@@ -86,7 +109,16 @@ if ! command -v vllm >/dev/null 2>&1; then
   brew install vllm-project/vllm-metal/vllm-metal
 fi
 
-(cd "${repo}" && uv sync --all-packages --group dev --extra local)
+# b4_great needs torch and transformers, which the `embedding` extra brings.
+# Once its base model is here the extra stays: a sync without it would
+# remove them again. With the extra installed the default test suite does
+# not run on a Mac (torch and faiss in one process); to run the gates,
+# `uv sync --all-packages --group dev --extra local` takes it out again.
+extras=(--extra local)
+if [ "${great_weights}" = true ] || [ -f "${GREAT_DIR}/model.safetensors" ]; then
+  extras+=(--extra embedding)
+fi
+(cd "${repo}" && uv sync --all-packages --group dev "${extras[@]}")
 
 if [ "${weights}" = true ]; then
   if [ -f "${MODEL_DIR}/model-00004-of-00004.safetensors" ]; then
@@ -97,6 +129,20 @@ if [ "${weights}" = true ]; then
       --local-dir "${MODEL_DIR}"
     rm -rf "${MODEL_DIR}/.cache"
   fi
+fi
+
+if [ "${great_weights}" = true ]; then
+  if [ -f "${GREAT_DIR}/model.safetensors" ]; then
+    echo "b4_great base model already at ${GREAT_DIR}"
+  else
+    mkdir -p "${GREAT_DIR}"
+    uvx --from huggingface_hub hf download "${GREAT_REPO}" "${GREAT_FILES[@]}" \
+      --revision "${GREAT_REVISION}" --local-dir "${GREAT_DIR}"
+    rm -rf "${GREAT_DIR}/.cache"
+  fi
+  echo "${GREAT_SHA256}  ${GREAT_DIR}/model.safetensors" | shasum -a 256 -c -
+  echo "b4_great: set great.base_model_uri to models/distilgpt2/v1" \
+    "(config/generator.local.great.example.yaml does)"
 fi
 
 if [ "${data}" = true ]; then

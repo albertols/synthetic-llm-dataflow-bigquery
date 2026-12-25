@@ -72,6 +72,7 @@ These tests run on the laptop with `FakeModelClient`. No GPU, no GCP.
 | `MinimalEngine` test driver | `packages/sdfb-tests/src/sdfb_tests/fakes.py` |
 | `B2LibraryEngine` (B.2) | `packages/sdfb-core/src/sdfb_core/engines/b2_library/` |
 | `B1RagEngine` (B.1) | `packages/sdfb-core/src/sdfb_core/engines/b1_rag/` |
+| b4 engine: local loop only ([ADR 0053](../../docs/adr/0053-b4-language-model-row-writer.md)). Its contract test needs `-m torch` | `packages/sdfb-core/src/sdfb_core/engines/b4_great/` |
 | b5 engine (see `nemo-engine.md`) | `packages/sdfb-core/src/sdfb_core/engines/b5_nemo_safe_synthesizer/` |
 
 ADR: [`docs/adr/0006-generation-engine-abc.md`](../../docs/adr/0006-generation-engine-abc.md).

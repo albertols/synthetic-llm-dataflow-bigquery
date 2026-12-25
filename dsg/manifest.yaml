@@ -87,6 +87,7 @@ include:
   # The diagrams the shipped pages show (ADR 0057). A D2 source stays here:
   # it needs the shared style and the icon folder.
   - docs/assets/diagrams/architecture-overview.*
+  - docs/assets/diagrams/b4-row-model.svg
   - docs/assets/diagrams/b5-fit-stage.svg
   - docs/assets/diagrams/batch-verdicts.svg
   - docs/assets/diagrams/constraint-routes.svg

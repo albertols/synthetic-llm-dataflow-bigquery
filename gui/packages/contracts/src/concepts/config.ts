@@ -79,6 +79,10 @@ export const ADRS: Readonly<Record<string, { file: string; title: string }>> = {
     file: "0051-column-routes-on-record.md",
     title: "A generation records how it produced each column, and the evaluation reads it",
   },
+  "0053": {
+    file: "0053-b4-language-model-row-writer.md",
+    title: "b4_great: a fine-tuned language model writes whole rows",
+  },
   "0054": {
     file: "0054-b5-nemo-safe-synthesizer.md",
     title: "b5_nemo_safe_synthesizer: a base model fine-tuned once per table writes the rows",

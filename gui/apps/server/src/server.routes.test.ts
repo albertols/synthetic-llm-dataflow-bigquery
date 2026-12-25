@@ -630,13 +630,14 @@ describe("the BFF in mock mode", { timeout: 60_000 }, () => {
       "generation",
       "free_text",
       "rag",
+      "great",
       "nemo",
       "guardrails",
       "relational",
       "serving",
       "evaluation",
     ]);
-    expect(knobs.knobs).toHaveLength(126);
+    expect(knobs.knobs).toHaveLength(134);
     const catalogue = await get("/api/catalogue", catalogueResponseSchema);
     expect(catalogue.metrics).toHaveLength(81);
   });

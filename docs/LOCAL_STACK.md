@@ -178,6 +178,22 @@ uv run python scripts/local/peek.py fk scripts/local/relationships/thelook_star.
 
 Give the star and inventory models their own landing dataset. Otherwise they replace `thelook_synthetic.products`, which the first model reads. `open_payments.yaml`, `open_claims.yaml` and `open_accidents_es.yaml` in the same folder cover the open datasets. No public table here has a **conditional** edge (a diamond). The edge roles are in [DESIGN §4.2](DESIGN.md#42-several-parents-every-edge-gets-a-role).
 
+### A small row model: `b4_great`
+
+A small language model, fine-tuned on the reference rows, writes whole rows. Only `run_local.py` and `loop.py` offer this engine ([ADR 0053](adr/0053-b4-language-model-row-writer.md)).
+
+```bash
+scripts/local/bootstrap_macos.sh --great_weights       # once: the base model, torch and transformers
+uv run python scripts/local/run_local.py --table users --source_dataset thelook_ecommerce --pk_cols id \
+    --engine b4_great --config config/generator.local.great.example.yaml
+```
+
+- **The base model** goes to `models/distilgpt2/v1`. The config names that directory in `great.base_model_uri`.
+- **The fit runs on the CPU before the first row**, never on the Metal GPU that the model server uses. It stops at `great.fit_seconds_max` (900 s) if steps remain, and `great_fitted` says how it ended.
+- **A launch can land fewer rows than you asked for.** `great_sampled` counts the refused sentences and the missing rows.
+
+What it writes, what stays with `b2_library`, and its limits are in [the engine's README](../packages/sdfb-core/src/sdfb_core/engines/b4_great/README.md).
+
 ### A fine-tuned row model: `b5_nemo_safe_synthesizer`
 
 NeMo Safe Synthesizer fine-tunes the launch's model on Metal, in its own process. The local server then serves the model with the adapter ([ADR 0054](adr/0054-b5-nemo-safe-synthesizer.md)). NeMo supports neither macOS nor Metal, so the fit uses [three overrides](../packages/sdfb-nemo/README.md) and is shorter than on a GPU.
@@ -421,10 +437,12 @@ Seconds and memory per size are in [the scale write-up](designs/2026-12-03-local
 uv run pytest -m "not gpu and not gcp" -q          # the default suite: no stack needed
 uv run pytest -m emulator -q                       # emulators, fake client
 uv run pytest -m local_llm -q                      # the real server
-uv run pytest -m "local_llm or emulator" -q        # everything
+uv run pytest -m "local_llm or emulator" -q        # both
+uv run pytest -m torch -q                          # b4_great: needs the embedding extra, no stack
 ```
 
 - A test with one of these markers runs only when `-m` names it. A test with both needs both.
+- Run the default suite in an environment without the `embedding` extra. On a Mac, `torch` and `faiss` cannot share one process, so it aborts otherwise.
 - If a prerequisite is missing, the test fails and prints the command to run. `bootstrap_macos.sh --data` fetches the tables they need.
 - The emulator tests **reset the stack first**. Rows that you landed are gone. They do not write to your run history.
 - One test reads a run through the GUI's API. It is skipped until `stack.sh gui` has installed the GUI.

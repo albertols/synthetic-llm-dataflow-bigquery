@@ -1,7 +1,7 @@
 # ADR 0013 — Synthesis engines use an LLM-as-distribution-estimator spine, not per-row LLM generation
 
 **Status:** ACCEPTED (2026-05-21). Notes on the `sdgx` fit were added on 2026-11-13 and 2026-11-16.
-**Exception:** `b5_nemo_safe_synthesizer` is opt-in and writes each row with a fine-tuned model ([ADR 0054](0054-b5-nemo-safe-synthesizer.md)).
+**Exceptions:** two opt-in engines write each row with a fine-tuned model. `b4_great` is offered on the local loop only, to measure the method against this one (2026-12-05, [ADR 0053](0053-b4-language-model-row-writer.md)). `b5_nemo_safe_synthesizer` also runs on Dataflow ([ADR 0054](0054-b5-nemo-safe-synthesizer.md)). The decision stays in force for `b1_rag` and `b2_library`.
 **Full text:** [v0.14.0](https://github.com/albertols/synthetic-llm-dataflow-bigquery/blob/v0.14.0/docs/adr/0013-distribution-estimator-spine.md)
 
 ## Context

@@ -31,7 +31,7 @@ sdfb_core but `config.defaults`: everything else may import it.
 Design: docs/DESIGN.md §2 Engines; §3 Serving; §4 Relational generation;
 §5 Fidelity; §8 Configuration
 (ADR 0014, 0023, 0028, 0030, 0031, 0033, 0037, 0038, 0043, 0045, 0047, 0048,
-0050, 0054, 0055).
+0050, 0053, 0054, 0055).
 """
 from __future__ import annotations
 
@@ -434,6 +434,28 @@ class RagSettings(_Section):
   embedder_min_free_vram: int = _const(ge=0)
 
 
+class GreatSettings(_Section):
+  """b4_great (ADR 0053): the language model that writes whole rows. Read
+  by that engine only, which is offered on the local loop only."""
+  SECTION = "great"
+  # A LOCAL DIRECTORY, never a hub name: the engine refuses anything else
+  # and loads it offline. Empty stops a b4_great launch in setup().
+  base_model_uri: str = _const()
+  # The fine-tuning runs once per worker process and ends at whichever of
+  # the two limits comes first.
+  fit_steps: int = _const(ge=1)
+  fit_seconds_max: int = _const(ge=1)
+  fit_batch_size: int = _const(ge=1)
+  learning_rate: float = _const(gt=0.0)
+  # 1.0 samples what the model learned; the spike of 2026-12-05 measured
+  # 0.7 sharpening the marginals (ADR 0053).
+  temperature: float = _const(gt=0.0)
+  # Columns past this, or past 0.8 of the model's context, are sampled by
+  # b2_library's samplers (`great_columns_fallback`).
+  max_columns: int = _const(ge=1)
+  sample_batch: int = _const(ge=1)
+
+
 class NemoSettings(_Section):
   """b5_nemo_safe_synthesizer (ADR 0054): a base model fine-tuned once per
   table with NeMo Safe Synthesizer writes the rows. Read by that engine and
@@ -574,6 +596,7 @@ SECTION_TYPES: dict[str, type[_Section]] = {
     "generation": GenerationSettings,
     "free_text": FreeTextSettings,
     "rag": RagSettings,
+    "great": GreatSettings,
     "nemo": NemoSettings,
     "guardrails": GuardrailSettings,
     "relational": RelationalSettings,
@@ -593,6 +616,7 @@ class GeneratorConfig(BaseModel):
   generation: GenerationSettings = Field(default_factory=GenerationSettings)
   free_text: FreeTextSettings = Field(default_factory=FreeTextSettings)
   rag: RagSettings = Field(default_factory=RagSettings)
+  great: GreatSettings = Field(default_factory=GreatSettings)
   nemo: NemoSettings = Field(default_factory=NemoSettings)
   guardrails: GuardrailSettings = Field(default_factory=GuardrailSettings)
   relational: RelationalSettings = Field(default_factory=RelationalSettings)

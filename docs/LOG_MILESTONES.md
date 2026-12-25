@@ -186,6 +186,15 @@ expected rows.
 | `model_batch_partial` W | The batch runs without the skipped tables. |
 | `blocker_gate_recorded` E | A table broke the blocker gate. Its row says so, and the job runs on. |
 
+## The local row model (`b4_great`)
+
+| Milestone | Meaning |
+| :-- | :-- |
+| `great_columns_fallback` W | Columns that the model could have written and `b2_library` samples instead, with the reason for each. |
+| `great_fitted` | Once per process and table: steps, seconds, loss, device, and what ended the fit (`stopped_by`). `columns=0`: no model was fitted. |
+| `great_sampled` | Per request: sentences drawn, valid and rejected by reason. `short` above zero (W) is rows that the launch will not land. |
+| `great_rows_refused` W | The record model refused a parsed row. This should not happen. The row is not written. |
+
 ## Fine-tuning (`b5_nemo_safe_synthesizer`)
 
 How to launch this engine is in [`NEMO_LAUNCH.md`](NEMO_LAUNCH.md).

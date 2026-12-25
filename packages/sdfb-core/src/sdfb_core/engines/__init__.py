@@ -18,6 +18,8 @@ and the synthesis logic. Concrete implementations:
 
   - B.1 RAG engine          → `engines/b1_rag/`
   - B.2 library-wrapper     → `engines/b2_library/`
+  - B.4 language-model rows → `engines/b4_great/`
+                              (local loop only, ADR 0053)
   - B.5 NeMo Safe Synthesizer → `engines/b5_nemo_safe_synthesizer/`
                               (opt-in, ADR 0054)
 
@@ -25,7 +27,7 @@ All must pass the contract tests in
 `packages/sdfb-tests/tests/unit/engines/test_abc_contract.py`.
 
 Design: docs/DESIGN.md §2 Engines
-(ADR 0054).
+(ADR 0053, 0054).
 """
 
 from sdfb_core.engines.base import (
@@ -91,8 +93,9 @@ __all__ = [
 # wherever `sdfb_core.engines` is imported (pipeline driver, CLI, tests) — not
 # only when a test imports the subpackage directly. Imports live at the BOTTOM
 # (after `register_engine` is defined) to avoid a circular import; the engines'
-# heavy deps (faiss / sdgx) stay deferred inside them.
+# heavy deps (faiss / sdgx / torch) stay deferred inside them.
 # ---------------------------------------------------------------------------
 from sdfb_core.engines import b1_rag as _b1_rag  # noqa: E402, F401  # pylint: disable=wrong-import-position
 from sdfb_core.engines import b2_library as _b2_library  # noqa: E402, F401  # pylint: disable=wrong-import-position
+from sdfb_core.engines import b4_great as _b4_great  # noqa: E402, F401  # pylint: disable=wrong-import-position
 from sdfb_core.engines import b5_nemo_safe_synthesizer as _b5_nemo  # noqa: E402, F401  # pylint: disable=wrong-import-position

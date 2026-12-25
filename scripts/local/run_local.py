@@ -87,11 +87,15 @@ CLIENT = "--client_type="
 # would not see the emulator shims, and more threads fail inside Beam
 # (`Invalid PaneInfoEncoding`, measured with four, on both engines).
 ONE_WORKER = {"--direct_running_mode": "in_memory", "--direct_num_workers": "1"}
-# The engines a local launch can name. `b5_nemo_safe_synthesizer` fine-tunes
-# the launch's model first (ADR 0054): it needs `packages/sdfb-nemo`'s
-# environment, a --model small enough for this machine, and
-# config/generator.local.nemo.example.yaml (docs/LOCAL_STACK.md).
-ENGINES = ("b1_rag", "b2_library", "b5_nemo_safe_synthesizer")
+# The engines a local launch can name. `b4_great` is offered here and in
+# `loop.py` only (ADR 0053): it needs a base model directory in the config,
+# as config/generator.local.great.example.yaml has it, and the `embedding`
+# extra (bootstrap_macos.sh --great_weights). `b5_nemo_safe_synthesizer`
+# fine-tunes the launch's model first (ADR 0054): it needs
+# `packages/sdfb-nemo`'s environment, a --model small enough for this
+# machine, and config/generator.local.nemo.example.yaml
+# (docs/LOCAL_STACK.md).
+ENGINES = ("b1_rag", "b2_library", "b4_great", "b5_nemo_safe_synthesizer")
 
 
 class RunnerRefusedError(SystemExit):
