@@ -9,13 +9,10 @@ Measured numbers behind these releases live in [`docs/releases/`](docs/releases/
 ## [Unreleased]
 
 ### 🚀 Added
-- **The DSG sync refuses a page whose figure does not ship** ([ADR 0040](docs/adr/0040-dsg-donation-golden-source-sync.md)). Before, it turned the figure into a link to a web page, and the shipped document showed nothing.
-
 - **`b2_library` draws the columns of a row together** ([ADR 0049](docs/adr/0049-b2-sdgx-joint-model.md) and its revision of 2026-12-06; [sdgx's two models measured](docs/designs/2026-12-03-b2-sdgx-backend.md)). `generation.b2_backend` picks what pairs them: `copula` (the default, see **Changed**), the Gaussian copula of `sdfb_core/engines/joint` that `b1_rag` uses, fitted once per worker on the reference rows, NumPy only; `sdgx_ctgan`, the open-source `sdgx`'s CTGAN, fitted in memory, on the CPU and seeded (the `library` extra); `empirical`, each column on its own. The column profiles still decide the values, so marginals, NULL rates, ranges and `similarity` are the same under every backend. Columns that rise and fall together in the source do so in what lands, and columns NULL on the same rows stay NULL together. Under `copula` the columns that are a function of others are computed, not drawn: an instant that follows another, a total and its parts, a calendar part of an instant, a code and its label. When a fit cannot run the table is generated as `empirical` and `b2_backend_fallback` says why. Not run on Dataflow yet.
 - The local stack's config with each backend: [`config/generator.local.copula.example.yaml`](config/generator.local.copula.example.yaml), [`generator.local.empirical.example.yaml`](config/generator.local.empirical.example.yaml) and [`generator.local.sdgx.example.yaml`](config/generator.local.sdgx.example.yaml) (`uv sync … --extra library` installs `sdgx` and torch).
 
 ### 🔧 Changed
-
 - The `library` extra pins `sdgx==0.2.4` (was `>=0.2.0`, locked at 0.2.0, which could not fit); its `numpy<2` requirement is replaced by one workspace `override-dependencies` entry. No other locked version moves.
 - `generation_plan` reports the backend that sampled each b2 table (`copula`, `empirical`, `sdgx_ctgan`, or `copula_fallback_empirical` / `sdgx_fallback_empirical` when a fit could not run; every b2 run said `sdgx_fallback_empirical` before), and a job at the defaults logs `b2_backend_fallback` only for a table it could not fit. `B2LibraryEngine(use_sdgx=…)` is replaced by `B2LibraryEngine(backend=…)`.
 - The texts that said b2 "keeps more joint structure" (the `generation.engine` catalogue entry, the flex template's `engine` help) now say what it does.
@@ -28,8 +25,18 @@ Measured numbers behind these releases live in [`docs/releases/`](docs/releases/
 ### ⚡ Performance
 
 ### 🐛 Fixed
-
 - **`b2_library` kept a constant column's NULLs off every row.** A column NULL on most rows and one value on the others is profiled as a constant, and the post-hoc clamp (`fidelity.py::enforce_value`) copied that value over the NULLs the draw had placed, so a column NULL on 99.7 % of the source landed NULL on none of the rows. A drawn NULL now stays NULL wherever the column is nullable; a column that is not keeps getting its value. Present on master and in every release with the clamp.
+
+### 🗑️ Removed
+
+### 📗 Docs
+- **[ADR 0049](docs/adr/0049-b2-sdgx-joint-model.md) says what `b2_library` does now**: its own copula, the rules of a row, the marginals, the default, the readings on the open datasets, and what is open on Dataflow. The engine's README, its library choice, the design document and the local-stack page follow it, with two new figures.
+- The evaluation and validation prompts read a `b2_library` run by its backend. The default label is `b2_library=copula`, and a fit counts only when its log line exists.
+
+## [v0.14.1] — 2026-12-25
+
+### 🚀 Added
+- **The DSG sync refuses a page whose figure does not ship** ([ADR 0040](docs/adr/0040-dsg-donation-golden-source-sync.md)). Before, it turned the figure into a link to a web page, and the shipped document showed nothing.
 
 ### 🗑️ Removed
 - **Superseded documents are deleted:** 14 designs from July to September and `docs/M4_SETUP.md`. ADRs and the kept designs hold what is still true, and the files stay readable at [tag `v0.14.0`](https://github.com/albertols/synthetic-llm-dataflow-bigquery/tree/v0.14.0/docs/designs). Code comments that cited them name the ADR.
@@ -46,8 +53,6 @@ Measured numbers behind these releases live in [`docs/releases/`](docs/releases/
 - **Every ADR, the local-stack, GUI, evaluator, NeMo and DSG pages, the skills and the agents follow the same rules.** No decision changes. An ADR keeps what was explored in compact form, and links its full text at tag `v0.14.0`. The articles stay as they were.
 - **`freetext_expansion=all` is described as it works.** On prose it repeats source texts, because a shape seen once is the text itself. The help texts said that it changes digits in pool draws. Use it for codes only. The default, `identifiers`, is not affected.
 - The GUI and the `validation-mode-a` skill no longer describe a reject output of the BigQuery load: the pipeline has none.
-- **[ADR 0049](docs/adr/0049-b2-sdgx-joint-model.md) says what `b2_library` does now**: its own copula, the rules of a row, the marginals, the default, the readings on the open datasets, and what is open on Dataflow. The engine's README, its library choice, the design document and the local-stack page follow it, with two new figures.
-- The evaluation and validation prompts read a `b2_library` run by its backend. The default label is `b2_library=copula`, and a fit counts only when its log line exists.
 
 ## [v0.14.0] — 2026-12-22
 
