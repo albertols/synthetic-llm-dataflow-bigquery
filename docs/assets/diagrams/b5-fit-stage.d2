@@ -1,0 +1,37 @@
+# Claim: each table is fitted once, one fit at a time on a worker, and no
+# table generates rows until every fit has ended.
+# Code: sdfb_beam/pipeline.py::adapter_branch, _adapter_gate, _await_adapters;
+#       sdfb_beam/dofns/adapters.py::FitAdapterDoFn
+...@_style
+direction: down
+
+fit: "1. Fit: one branch per table" {
+  class: [beam; group]
+  orders: "orders/FitAdapter" {class: beam}
+  items: "items/FitAdapter" {class: beam}
+}
+nemo: "NeMo fit process\nNVIDIA GPU, one fit at a time" {
+  class: [nvidia; with-icon]
+  icon: ../icons/gpu-chip.svg
+}
+gate: "AdapterFits (Flatten)" {class: beam}
+store: "Adapter store\nCloud Storage" {
+  class: [gcp; with-icon]
+  icon: ../icons/Cloud_Storage-512-color.svg
+}
+gen: "2. Generate: one branch per table" {
+  class: [beam; group]
+  orders: "orders/Generate" {class: beam}
+  items: "items/Generate" {class: beam}
+}
+vllm: "vLLM server\nbase model and adapters" {
+  class: [vllm; with-icon]
+  icon: ../icons/vLLM-Logo.png
+}
+
+fit -> nemo: "reference rows" {class: flow}
+nemo -> store: "adapter, then manifest" {class: flow}
+fit -> gate: "one status per table" {class: flow}
+gate -> gen: "wait for all fits" {class: wait}
+store -> vllm: "adapters" {class: flow}
+gen <-> vllm: "prompts, rows" {class: flow}

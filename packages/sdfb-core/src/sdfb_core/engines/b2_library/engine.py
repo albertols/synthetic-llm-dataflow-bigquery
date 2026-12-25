@@ -372,8 +372,8 @@ class B2LibraryEngine(GenerationEngine):
     temperature = _similarity_to_sampling_temperature(cfg.similarity)
     col_order = [c.name for c in self._ctx.table_schema.columns]
     chunk_rows = max(1, int(cfg.batch_size or 1000))
-    # Non-driving FK edges resolved per key (design 2026-09-11 §4,
-    # ADR 0037) — the JOINT per-key draw, computed ONCE up front (a
+    # Non-driving FK edges resolved per key
+    # (ADR 0037) — the JOINT per-key draw, computed ONCE up front (a
     # no-op dict when the plan carries no conditional edges). It
     # decides each child's cell AND its candidate tuples together, so
     # `expand_keys` and the overrides below stay two halves of one

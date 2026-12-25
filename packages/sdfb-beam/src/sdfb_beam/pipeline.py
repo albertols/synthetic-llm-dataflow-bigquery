@@ -32,8 +32,8 @@ REFs:
 Design: docs/DESIGN.md §2 Engines; §4 Relational generation; §5 Fidelity;
 §6 Throughput; §7 Validation and the dead-letter queue; §8 Configuration;
 §11 Evaluation (sdfb-evaluation)
-(ADR 0019, 0022, 0023, 0024, 0028, 0030, 0031, 0032, 0034, 0036, 0037, 0038,
-0039, 0043, 0044, 0045, 0046, 0051, 0054).
+(ADR 0019, 0022, 0023, 0024, 0026, 0028, 0030, 0031, 0032, 0034, 0036, 0037,
+0038, 0039, 0043, 0044, 0045, 0046, 0051, 0054).
 """
 
 # Heavy or optional dependencies are imported lazily, where they are used.
@@ -200,7 +200,7 @@ class PipelineConfig:
   freetext_pools_table: str = ""
   # WS5 §3 seeding experiment: centroid | kcenter | kcenter_rotate.
   pool_seed_strategy: str = DEFAULT_CONFIG.free_text.pool_seed_strategy
-  # Shape-preserving expander (2026-08-05 spec C3): off | identifiers
+  # Shape-preserving expander (ADR 0026): off | identifiers
   # (default) | all. See GenerationContext.freetext_expansion.
   freetext_expansion: str = DEFAULT_CONFIG.free_text.freetext_expansion
   # Attach per-column llm_prompt_constraint (from column-description
@@ -965,7 +965,7 @@ def _candidate_rank(element: tuple, run_id: str) -> tuple:
 def _conditional_candidates(parent_valid, edge: FkEdgeSpec, prefix: str,
                             run_id: str) -> Any:
   """One conditional edge's co-parent → ``(join_key, [rest_value, …])``
-    (design 2026-09-11 §4).
+    (ADR 0037).
 
     ``join_key`` is the edge's SHARED columns (the ones the driving key
     already fixes), ``rest_value`` everything else the edge owns, so the

@@ -480,7 +480,7 @@ export const knobs: KnobsFile = {
       "source_token": "batch_size",
       "related_adrs": [],
       "docs": [
-        "docs/designs/2026-07-26-ws5-generation-throughput.md"
+        "docs/RUN_PLAYBOOK.md"
       ]
     },
     {
@@ -851,10 +851,12 @@ export const knobs: KnobsFile = {
         "identifiers",
         "all"
       ],
-      "help": "Shape-preserving expander for free-text columns (2026-08-05 spec C3). off = pool draws only (distinct capped at pool size). identifiers (default) = code-like columns expand from their observed shape mix. all = also mutate digit runs inside texty pool draws. Never adds an LLM call. Mode-by-mode panels, guarantees and trade-offs: docs/designs/2026-08-05-freetext-expansion-modes.md",
+      "help": "Shape-preserving expander for free-text columns (ADR 0026). off = pool draws only (distinct capped at pool size). identifiers (default) = code-like columns expand from their observed shape mix. all = every free-text column does: prose then repeats source texts, so use it for codes only. Never adds an LLM call. Mode-by-mode panels, guarantees and trade-offs: docs/designs/2026-08-05-freetext-expansion-modes.md",
       "source": "packages/sdfb-core/src/sdfb_core/config/model.py:327",
       "source_token": "freetext_expansion",
-      "related_adrs": [],
+      "related_adrs": [
+        "0026"
+      ],
       "docs": [
         "docs/designs/2026-08-05-freetext-expansion-modes.md"
       ]
@@ -884,10 +886,10 @@ export const knobs: KnobsFile = {
       "help": "How the 8 free-text prompt seeds are chosen. centroid = control (densest region, today). kcenter = seeds span the column's modes. kcenter_rotate = re-seeded per ladder attempt (forfeits vLLM prefix caching by design).",
       "source": "packages/sdfb-core/src/sdfb_core/config/model.py:329",
       "source_token": "pool_seed_strategy",
-      "related_adrs": [],
-      "docs": [
-        "docs/designs/2026-07-25-rag-retrieval-geometry-roadmap.md"
-      ]
+      "related_adrs": [
+        "0020"
+      ],
+      "docs": []
     },
     {
       "id": "prompt_constraints",
@@ -917,7 +919,7 @@ export const knobs: KnobsFile = {
         "0024"
       ],
       "docs": [
-        "docs/designs/2026-08-10-prompt-constraints.md"
+        "docs/DDL_CONTRACT_GUIDE.md"
       ]
     },
     {
@@ -1052,10 +1054,10 @@ export const knobs: KnobsFile = {
       "comment": "Top-k exemplars retrieved to condition the LLM's free-text inference.",
       "source": "packages/sdfb-core/src/sdfb_core/config/model.py:424",
       "source_token": "rag_top_k",
-      "related_adrs": [],
-      "docs": [
-        "docs/designs/2026-07-07-rag-layer-design.md"
-      ]
+      "related_adrs": [
+        "0017"
+      ],
+      "docs": []
     },
     {
       "id": "bge_max_length",
@@ -1489,7 +1491,7 @@ export const knobs: KnobsFile = {
         "0032"
       ],
       "docs": [
-        "docs/designs/2026-08-24-relationships-as-config.md"
+        "config/relationships/README.md"
       ]
     },
     {
@@ -1570,9 +1572,7 @@ export const knobs: KnobsFile = {
       "related_adrs": [
         "0037"
       ],
-      "docs": [
-        "docs/designs/2026-09-11-multi-parent-children.md"
-      ]
+      "docs": []
     },
     {
       "id": "fk_key_sample_floor",
@@ -4212,7 +4212,7 @@ export const knobs: KnobsFile = {
     }
   ],
   "exported_from": {
-    "commit": "bb8898120bec79efca068a9191a61ebc15ead039",
+    "commit": "c316e4a83dc04a2bc609a545a54ebc5e25e63afe",
     "dirty": []
   }
 };

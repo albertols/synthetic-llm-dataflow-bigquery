@@ -14,15 +14,14 @@
 """Synthetic-data generation engines.
 
 The `GenerationEngine` ABC is the single seam between the Beam pipeline
-and the synthesis logic. Concrete implementations live in their own
-worktrees and are merged into `main` via PRs:
+and the synthesis logic. Concrete implementations:
 
-  - B.1 RAG engine          → `engines/b1_rag/`        (worktrees/b1-rag)
-  - B.2 library-wrapper     → `engines/b2_library/`    (worktrees/b2-library)
+  - B.1 RAG engine          → `engines/b1_rag/`
+  - B.2 library-wrapper     → `engines/b2_library/`
   - B.5 NeMo Safe Synthesizer → `engines/b5_nemo_safe_synthesizer/`
                               (opt-in, ADR 0054)
 
-Both must pass the contract tests in
+All must pass the contract tests in
 `packages/sdfb-tests/tests/unit/engines/test_abc_contract.py`.
 
 Design: docs/DESIGN.md §2 Engines

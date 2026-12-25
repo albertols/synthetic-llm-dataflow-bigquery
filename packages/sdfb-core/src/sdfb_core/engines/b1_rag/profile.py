@@ -33,7 +33,7 @@ where NumPy is used and deferred-imported.
 REF: spec §2 fidelity primitives; ADR 0013 distribution-estimator spine.
 
 Design: docs/DESIGN.md §2 Engines; §5 Fidelity; §8 Configuration
-(ADR 0013, 0022, 0023, 0024, 0028, 0043, 0048, 0050).
+(ADR 0013, 0022, 0023, 0024, 0026, 0028, 0043, 0048, 0050).
 """
 
 # Heavy or optional dependencies are imported lazily, where they are used.
@@ -159,7 +159,7 @@ class ColumnProfile:
   # never touch the LLM (2026-07-17 E2E: the pool route collapses them).
   identifier_shape: tuple[str, ...] | None = None
   # FREE_TEXT — observed exact-shape mix (weight, template) for the
-  # shape-preserving expander + pattern guidance (2026-08-05 spec C2/C3).
+  # shape-preserving expander + pattern guidance (ADR 0026).
   shape_mix: RelaxedShapes | None = None
   # FREE_TEXT — dominant literal values (value, share-of-substantive-rows).
   # An enum-like literal hiding in a free-text column (2026-08-07 A_TABLE

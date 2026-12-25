@@ -22,7 +22,12 @@ const OUT = resolve(HERE, "../apps/web/public/assets");
 /** The figures the tabs use, grouped by the tab that needs them (any tab may use any). */
 export const ASSETS = [
   // DESIGN.md §1–§8 (INTRO "How it works" cards).
-  "docs/assets/architecture-overview.png",
+  "docs/assets/diagrams/architecture-overview.svg",
+  "docs/assets/diagrams/gui-read-path.svg",
+  "docs/assets/diagrams/package-map.svg",
+  "docs/assets/diagrams/engines-overview.svg",
+  "docs/assets/diagrams/vllm-start-sequence.svg",
+  "docs/assets/diagrams/validation-lines.svg",
   "docs/designs/assets/fanout-generation.png",
   "docs/designs/assets/multi-parent-candidate-cap.png",
   "docs/designs/assets/fk-orphan-rate.png",
@@ -57,20 +62,19 @@ export const ASSETS = [
   // Evaluation (EVALUATION tab).
   "docs/designs/assets/eval-dcr-nndr.png",
   "docs/designs/assets/eval-ks-vs-wasserstein.png",
-  // Article diagrams (draw.io exports).
+  // Article diagrams (D2) and the mascot.
   "docs/articles/assets/beam-firefly-mascot.png",
-  "docs/articles/assets/rag-end-to-end-flow.png",
-  "docs/articles/assets/rag-faiss-data-path.png",
-  "docs/articles/assets/rag-chunk-identity.png",
-  "docs/articles/assets/validation-guardrails.png",
-  "docs/articles/assets/generation-plan-routing.png",
-  "docs/articles/assets/freetext-pool-ladder.png",
-  "docs/articles/assets/runtime-fleet-topology.png",
-  "docs/articles/assets/runtime-cpu-gpu-sequence.png",
+  "docs/assets/diagrams/rag-branches.svg",
+  "docs/assets/diagrams/seed-retrieval.svg",
+  "docs/assets/diagrams/sample-digest-keys.svg",
+  "docs/assets/diagrams/column-routes.svg",
+  "docs/assets/diagrams/pool-loop.svg",
+  "docs/assets/diagrams/worker-pool.svg",
+  "docs/assets/diagrams/run-sequence.svg",
 ];
 
 const MARKS_NOTE =
-  "draw.io diagram that may embed the Apache Beam firefly mascot (© The Apache Software Foundation) and Google Cloud product icons; see gui/ATTRIBUTION.md.";
+  "draw.io or D2 diagram that may embed the Apache Beam firefly mascot (© The Apache Software Foundation), the vLLM logo and Google Cloud product icons; see docs/assets/icons/icons.yaml and gui/ATTRIBUTION.md.";
 
 /**
  * @typedef {{ file: string; source: string; sha256: string; bytes: number; generator: string | null;
@@ -153,12 +157,10 @@ export function buildProvenance() {
     const file = basename(source);
     if (names.has(file)) throw new Error(`two sources share the file name ${file}`);
     names.add(file);
-    const drawio = source.replace(/\.png$/, ".drawio");
-    const generator =
-      fromDesign.get(source) ??
-      (existsSync(join(REPO, drawio)) && drawio !== source ? drawio : undefined) ??
-      scriptThatWrites(source, scripts) ??
-      null;
+    const drawn = [".drawio", ".d2"]
+      .map((suffix) => source.replace(/\.(?:png|svg)$/, suffix))
+      .find((path) => path !== source && existsSync(join(REPO, path)));
+    const generator = fromDesign.get(source) ?? drawn ?? scriptThatWrites(source, scripts) ?? null;
     /** @type {AssetEntry} */
     const entry = {
       file,
@@ -171,7 +173,7 @@ export function buildProvenance() {
     if (file === "beam-firefly-mascot.png") {
       entry.attribution =
         "Apache Beam firefly mascot © The Apache Software Foundation (beam.apache.org/community/mascot/); identifies Apache Beam only. Apache Beam™ is a trademark of the ASF.";
-    } else if (generator?.endsWith(".drawio")) {
+    } else if (generator && /\.(?:drawio|d2)$/.test(generator)) {
       entry.attribution = MARKS_NOTE;
     }
     return entry;

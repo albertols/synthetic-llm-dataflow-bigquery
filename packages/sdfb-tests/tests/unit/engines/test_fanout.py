@@ -11,7 +11,7 @@
 #  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
-"""Parent-driven fan-out math (design 2026-09-10, ADR 0036).
+"""Parent-driven fan-out math (ADR 0036).
 
 A child's rows are its parent's keys x the SOURCE fan-out histogram; the
 PK-completing cells of one key are drawn WITHOUT replacement, so a PK

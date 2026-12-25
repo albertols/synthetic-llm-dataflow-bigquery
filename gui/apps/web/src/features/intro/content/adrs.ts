@@ -203,7 +203,7 @@ export const ADRS: readonly AdrRef[] = [
   {
     number: "0039",
     section: 4,
-    title: "Row projection before the graph (proposed)",
+    title: "Row projection before the graph",
     file: "0039-row-projection-before-the-graph.md",
   },
   {
@@ -286,6 +286,12 @@ export const ADRS: readonly AdrRef[] = [
     title:
       "One compatibility registry decides what a launch serves with: the model stays, and the dtype, the context and the GPU give way",
     file: "0055-serving-compatibility-registry.md",
+  },
+  {
+    number: "0057",
+    section: 10,
+    title: "Diagrams are draw.io or D2 with official icons, and documents are short plain English",
+    file: "0057-diagrams-and-plain-english.md",
   },
 ];
 

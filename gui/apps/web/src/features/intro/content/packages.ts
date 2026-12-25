@@ -58,29 +58,8 @@ export const PACKAGES: readonly PackageCard[] = [
   },
 ];
 
-/** Import direction (solid) and data or contract flow (dashed). Colours are the DESIGN.md classes. */
-export const PACKAGE_CHART = `flowchart LR
-  classDef core  fill:#1baf7a,color:#fff,stroke:#127a55
-  classDef beam  fill:#eb6834,color:#fff,stroke:#b44f26
-  classDef eval  fill:#7a3fd1,color:#fff,stroke:#5a2f9d
-  classDef gui   fill:#2a78d6,color:#fff,stroke:#1d5599
-  classDef store fill:#6b7280,color:#fff,stroke:#4b5563
-
-  CORE["sdfb-core<br/>engines · contracts · stats"]:::core
-  BEAM["sdfb-beam<br/>pipeline · DoFns · vLLM client"]:::beam
-  TESTS["sdfb-tests<br/>unit · DirectRunner"]:::store
-  EVAL["sdfb-evaluation<br/>standalone job"]:::eval
-  GUI["gui<br/>SPA + local BFF"]:::gui
-  BQ[("BigQuery<br/>landing · quality · evaluation")]:::store
-
-  BEAM -->|imports| CORE
-  TESTS -->|imports| CORE
-  TESTS -->|imports| BEAM
-  BEAM -.->|writes| BQ
-  EVAL -.->|reads, writes evaluation_*| BQ
-  GUI -.->|named read-only SELECTs| BQ
-  GUI -.->|generates types from| EVAL
-  GUI -.->|exports knobs from| BEAM`;
-
-export const PACKAGE_CHART_LABEL =
-  "sdfb-beam imports sdfb-core; sdfb-tests imports both. sdfb-evaluation imports neither and reads and writes BigQuery on its own. The GUI imports no Python: it generates its types from the evaluation schemas and exports knob defaults from the pipeline code, and reads BigQuery through named read-only queries.";
+/** Import direction (solid) and data flow (dashed): docs/assets/diagrams/package-map.d2. */
+export const PACKAGE_FIGURE = {
+  file: "package-map.svg",
+  alt: "sdfb-beam imports sdfb-core; sdfb-tests imports both. sdfb-beam hands sdfb-nemo a job file and reads its manifest. sdfb-evaluation and the GUI import neither and meet the generator only in BigQuery.",
+};

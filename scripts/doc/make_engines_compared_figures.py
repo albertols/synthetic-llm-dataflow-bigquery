@@ -432,7 +432,7 @@ LIMITS: tuple[tuple[str, str], ...] = (
     ("2,300 cards (1,009,974 payments landed), then 500 cards",
      "the closed sample's join of the payments to the kept cards: the "
      "emulator ran it row by row and dropped the connection, after 18 minutes "
-     "at 500 cards. Fixed on this branch: a child is read by lists of its "
+     "at 500 cards. Since v0.13.0 a child is read by lists of its "
      "parent's kept keys, 45 to 58 s at 500 cards"),
 )
 

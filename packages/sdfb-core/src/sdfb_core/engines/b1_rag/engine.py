@@ -49,8 +49,8 @@ imports at module scope. Heavy deps are deferred into the seams.
 
 Design: docs/DESIGN.md §2 Engines; §4 Relational generation; §5 Fidelity;
 §6 Throughput; §8 Configuration
-(ADR 0013, 0018, 0019, 0020, 0022, 0023, 0024, 0028, 0030, 0031, 0033, 0034,
-0036, 0037, 0043, 0046, 0048).
+(ADR 0013, 0017, 0018, 0019, 0020, 0022, 0023, 0024, 0026, 0028, 0030, 0031,
+0033, 0034, 0036, 0037, 0043, 0046, 0048).
 """
 
 # Heavy or optional dependencies are imported lazily, where they are used.
@@ -820,7 +820,7 @@ class B1RagEngine(GenerationEngine):
         All-or-nothing: every embed-prefix row must have a chunk in the
         PINNED (embedder_id, embedder_version) space with the embedder's
         exact dim — a partial read would silently mix vector spaces, which
-        is worse than re-embedding (WS2 §4b; 2026-07-07 design §4).
+        is worse than re-embedding (ADR 0017).
 
         Rows are matched by `row_digest`, so a store written with a LARGER
         `rag_row_docs_limit` serves a smaller prefix exactly; one written
@@ -901,8 +901,8 @@ class B1RagEngine(GenerationEngine):
     run_id = self._ctx.pipeline_run_id
     similarity = float(cfg.similarity)
     chunk_rows = max(1, int(cfg.batch_size or 1000))
-    # Non-driving FK edges resolved per key (design 2026-09-11 §4,
-    # ADR 0037) — the JOINT per-key draw, computed ONCE up front (a
+    # Non-driving FK edges resolved per key
+    # (ADR 0037) — the JOINT per-key draw, computed ONCE up front (a
     # no-op dict when the plan carries no conditional edges). It
     # decides each child's cell AND its candidate tuples together, so
     # `expand_keys` and the overrides below stay two halves of one
@@ -1902,7 +1902,7 @@ class B1RagEngine(GenerationEngine):
       items_schema["pattern"] = prof.constraint_pattern
       pattern_guided = True
     elif self._ctx is not None and self._ctx.pool_pattern_guidance:
-      # Prefer the exact shape mix (2026-08-05 spec C2) — its union
+      # Prefer the exact shape mix (ADR 0026) — its union
       # pattern is tighter than the length-bucket relaxation; fall
       # back to the relaxed builder when no mix exists (e.g. prose).
       pattern_shapes = prof.shape_mix or build_relaxed_shapes(

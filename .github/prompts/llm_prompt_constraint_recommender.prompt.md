@@ -3,21 +3,15 @@ mode: agent
 description: >
   Recommend and apply per-column {"llm_prompt_constraint": …} objects
   (DDL_CONTRACT_GUIDE §4 / ADR 0024) for a synthetic-dataflow-bigquery table,
-  driven by a landed E2E run's evidence bundle
-  (runs/<JOB_ID>/real/ — crosscheck, stats diff, offline + GCP
-  metrics, reports). Pure prompt engineering with teeth: every recommendation
-  is evidence-gated, token-economical, validated through the engines' OWN
-  parser/renderer, and compatible with both B.1 (RAG) and B.2
-  (library-wrapper) plus vLLM guided decoding — the agent re-reads the
-  current engine code each run so it can never drift from the codebase.
-  Writes the embedded JSON into the schema/DDL file's column descriptions
-  (the Terraform-shared source of truth). Runs standalone or chained from
-  end_to_end_validation_report_generation.prompt.md Step 8.
-  Output: updated schema file(s) +
-  runs/<JOB_ID>/real/prompt_constraint_recommendations.md +
-  its de-identified oss/ twin (standard mapping.json replacements via
-  scripts/e2e/redact_doc.py) for agnostic reporting, then refreshed
-  _full_report.md recaps in both bundles (build_full_report.py).
+  driven by a landed E2E run's evidence bundle (runs/<JOB_ID>/real/). Every
+  recommendation is evidence-gated, token-economical and validated through the
+  engines' OWN parser/renderer; the agent re-reads the engine code each run.
+  Writes the embedded JSON into the schema/DDL file's column descriptions. Runs
+  standalone or chained from end_to_end_validation_report_generation.prompt.md
+  Step 8. Output: updated schema file(s) +
+  runs/<JOB_ID>/real/prompt_constraint_recommendations.md + its de-identified
+  oss/ twin (scripts/e2e/redact_doc.py, when the bundle has a mapping.json) +
+  refreshed _full_report.md recaps (build_full_report.py).
 ---
 
 # /llm_prompt_constraint_recommender — Evidence-driven prompt-constraint authoring
@@ -28,16 +22,13 @@ Turn one deployment's free-text evidence into the **smallest** set of
 `llm_prompt_constraint` objects that closes the observed gaps, and embed them
 in the table's column descriptions. The constraints reinforce **both**
 engines through one parse site (`contracts/prompt_constraint.py`): they steer
-the RAG/pool prompts (retrieval + generation), feed vLLM guided decoding
+the RAG/pool prompts (retrieval + generation), define a sampler or feed vLLM guided decoding
 (`pattern`), extend the novelty rejection set (`examples`), and pin
 cross-engine routing (`route`).
 
-This is **prompt engineering as configuration**: every rendered clause is a
-per-column constant appended to every pool prompt of every future run — so a
-useless clause is a permanent token tax, and a wrong `pattern` is worse than
-none (guided decoding *forces* 100 % of generated values into it). Be
-precise, minimal, and evidence-gated. Never hand-wave a constraint a number
-did not ask for.
+Every rendered clause is a per-column constant appended to every pool prompt of
+every future run. So a useless clause is a permanent token tax, and a wrong
+`pattern` is worse than none: it *forces* 100 % of generated values into it.
 
 ---
 
@@ -68,9 +59,8 @@ skip live verification and say so in the report, never fabricate coverage.
 
 ## Step 1 — Ground in the CURRENT engine code (mandatory, every run)
 
-This agent stays correct **by re-deriving the contract from code at run
-time** — the tables below are the map, but the code is the territory. Read,
-and note anything that changed since this prompt was written:
+The tables below are the map, but the code is the territory. Read, and note
+anything that changed since this prompt was written:
 
 1. `packages/sdfb-core/src/sdfb_core/contracts/prompt_constraint.py` — the
    `PromptConstraint` model: the exact settable keys, caps
@@ -86,7 +76,10 @@ and note anything that changed since this prompt was written:
    `engine.py` — free-text classification thresholds, the `route:"llm"`
    override, `_column_constraint` (clause + measured-length-hint
    suppression), `_build_pool_prompt` (where the clause lands),
-   `_pool_json_schema` (`pattern` → guided decoding `items.pattern`), the
+   `_route_constraint_samplers` (ADR 0028: on a free-text column of `b1_rag`, a
+   `pattern` that can be sampled becomes a CPU sampler with no pool cap, and the
+   LLM is never asked), `_pool_json_schema` (any other `pattern` → guided
+   decoding `items.pattern`), the
    `constraint_examples` rejection set, and the format/collapsed-mask gates.
    Plus `engines/text_shapes.py` (ADR 0025): identifier-shaped columns
    draw from a row-weighted mask table with **per-position alphabets**
@@ -106,9 +99,7 @@ and note anything that changed since this prompt was written:
    instruction prefix — that is what keeps vLLM automatic prefix caching hot
    (ADR 0018/0024); anything per-attempt-variable would destroy it.
 5. `docs/DDL_CONTRACT_GUIDE.md` §4–§6 (the settable-field table + worked
-   examples), `docs/designs/2026-08-10-prompt-constraints.md` §3 (template
-   catalog + rendered-prompt anatomy), `docs/adr/0024-…` (decision +
-   citations).
+   examples), `docs/adr/0024-…` (decision, template keys, rendered prompt).
 
 Write a five-line "current contract" note: key list, caps, render order,
 routing gates, guided-decoding path. Every later decision cites it.
@@ -145,7 +136,7 @@ the constraint lever is for gaps the *prompt or decoding grammar* can close.
 - **Route check first.** A constraint on a column that never reaches the LLM
   is inert. From the `generation_plan`/`build_plan_detail` milestones (or,
   absent those, the profilers' thresholds read in Step 1): constant,
-  categorical, temporal-shaped and **identifier-shaped** STRING columns skip
+  categorical (short codes and saturated code lists included), temporal-shaped and **identifier-shaped** STRING columns skip
   the LLM — and `columns_detail.expandable` says whether a pool column's
   bulk draw comes from the shape mix rather than the pool. If the typed
   route already reproduces the marginal — stop, no constraint. Recommend
@@ -183,13 +174,13 @@ the constraint lever is for gaps the *prompt or decoding grammar* can close.
 
 | Priority | Key | Evidence trigger | Hard gates |
 |---|---|---|---|
-| 1 | `pattern` | `shape_recall` low / `spurious_shapes` present AND the source is **shape-rigid**: top exact (or compact alternation of top) shapes cover ≥ 0.95 of non-empty source mass (`shapes_mass`) | anchored `^…$` (the validator does NOT anchor for you); ≤ 200 ch; must `re.compile`; guided-decoding-safe (classes/quantifiers/alternation only — no lookarounds/backrefs); JSON-escape backslashes (`\\.`; **double-escaped `\\\\.`** when the description string itself sits inside a `_ddl.json`) |
+| 1 | `pattern` | `shape_recall` low / `spurious_shapes` present AND the source is **shape-rigid**: top exact (or compact alternation of top) shapes cover ≥ 0.95 of non-empty source mass (`shapes_mass`) | anchored `^…$` (the validator does NOT anchor for you); ≤ 200 ch; must `re.compile`; guided-decoding-safe (classes/quantifiers/alternation only — no lookarounds/backrefs); no `+`/`*` if `b1_rag` must sample it. `families` (`{prefix: share}`) sets the prefix shares of a sampled pattern, and is not rendered into the prompt; JSON-escape backslashes (`\\.`; **double-escaped `\\\\.`** when the description string itself sits inside a `_ddl.json`) |
 | 2 | `prefix` / `suffix` | a literal affix dominates source values (visible in `top_values`/shapes) but synthetic loses it | prose-only steering (no enforcement) — pair with `pattern` when the affix must be guaranteed |
 | 3 | `length` | length drift (`mean_length_rel_delta`, `length_band`) | int when source is fixed-width (`len_p05 == len_p95`), else `[p05, p95]`. Setting it **suppresses** the measured length hint — token-neutral or cheaper, but you lose the empirical band, so pin only stable evidence |
 | 4 | `values` | closed vocabulary drifting (synthetic emits out-of-set codes) | source `distinct` small (aim ≤ 20; hard cap 64); values render as a Python-list repr inside the clause — a fat list blows the 500-ch clause cap and is truncated mid-list |
 | 5 | `format` | shape gap where `pattern` fails its coverage gate, or semantics the mask cannot express | ≤ ~90 ch of business prose naming the format; the workhorse fallback |
 | 6 | `charset` / `units` / `locale` | `charclass_delta` on one class / unit drift / wrong-language prose | one short clause each |
-| 7 | `examples` | shape alone under-specifies content (semantic prose, composite codes) | **last resort**; 1–2 (cap 8 × 64 ch); MUST be fictitious — they join the pool rejection set, so a real value is a privacy leak AND permanently unusable. **MUST match the source length bucket exactly** (`len_p05`/`len_p95`, count padding spaces): the engine preflights every example through the column's format gate (`prompt_constraint_example_off_format`, ADR 0033) and the model echoes an off-format example's length — the 2026-08-25/26 runs rejected 385/393 candidates of a 31-ch column whose example was 28 ch |
+| 7 | `examples` | shape alone under-specifies content (semantic prose, composite codes) | **last resort**; 1–2 (cap 8 × 64 ch); MUST be fictitious — they join the pool rejection set, so a real value is a privacy leak AND permanently unusable. **MUST match the source length bucket exactly** (`len_p05`/`len_p95`, count padding spaces): the engine preflights every example through the column's format gate (`prompt_constraint_example_off_format`, ADR 0033), and the model echoes an off-format example's length |
 | 8 | `notes` | value legends / business decode worth carrying | renders **last** → first casualty of the 500-ch truncation; keep tiny |
 
 **The `pattern` coverage gate is non-negotiable.** Compute coverage from the
@@ -299,9 +290,7 @@ the report.
 3. **Declined columns** — evidence seen, why no constraint (not steerable /
    typed route sufficient / sampler-owned defect + owning code area).
 4. **Propagation checklist** — terraform/bq update is ENOUGH: DDL
-   resolution is live-first (ADR 0027 D2 — the 2026-08-21 four-run cycle,
-   which consumed a stale pin and fired zero `prompt_constraints_found`,
-   is the decision record), so the next launch extracts the edited
+   resolution is live-first (ADR 0027 D2), so the next launch extracts the edited
    descriptions from `INFORMATION_SCHEMA` directly. Verify in order:
    `ddl_live_extracted` + `target_metadata_overlaid` (the LANDING
    table's descriptions are what generation consumes;
@@ -332,8 +321,9 @@ python scripts/e2e/redact_doc.py \
 It applies exactly the replacements `real/mapping.json` records (the same
 ones every other `oss/` file already carries) and exits non-zero if a known
 identifier/column survives — the twin is only shareable after
-`leak scan: clean ✅`. On a pre-bundle job dir with no `real/mapping.json`,
-skip the twin and say so in the summary (never hand-redact). Note the
+`leak scan: clean ✅`. **With no `real/mapping.json`, skip the twin and say so in the summary (never
+hand-redact):** a pre-bundle job dir has none, and neither has a bundle that was
+exported with `--history-mappings`, whose decode key is the registry. Note the
 mapping only knows tokens the bundle export registered: keep the report's
 constraint JSON free of real values anyway (Step 3.3 — fictitious
 `examples`, non-sensitive `values`), because a fresh literal invented here
@@ -352,21 +342,14 @@ python scripts/e2e/build_full_report.py \
 
 ## Consistency rules (always enforce)
 
-- **Code beats this prompt.** Field set, caps, render order, routing and
-  decoding behavior are re-read from the engine code every run (Step 1);
-  when they disagree with the tables above, follow the code and flag the
+- **Code beats this prompt.** When they disagree, follow the code and flag the
   drift in the report.
-- **Evidence-gated** — every key cites the failing number it will move; no
-  speculative constraints; an empty recommendation is a valid outcome.
-- **Coverage-gated `pattern`** — ≥ 0.95 non-empty source mass (offline or
-  live) or downgrade to `format`.
-- **Token-economical** — ≤ 2–3 keys per column, budget the 500-ch clause in
-  render order, never duplicate what the prompt already carries.
+- **Evidence-gated** — every key cites the failing number it will move; an empty
+  recommendation is a valid outcome.
+- **Coverage-gated `pattern`** (≥ 0.95) and **≤ 2–3 keys per column** (Step 3).
 - **Privacy-first** — no real values in constraints; grep recommendations
-  against source literals before writing. Share only the
-  `oss/prompt_constraint_recommendations.md` twin (Step 6, standard
-  `mapping.json` replacements + clean leak scan) outside the environment;
-  `real/` stays local.
+  against source literals before writing. Share only the `oss/` twin, after a
+  clean leak scan; `real/` stays local.
 - **Both engines** — one parse site guarantees identical parsing; use
   `route:"llm"` when their default classifications diverge and the evidence
   needs the LLM route in both.

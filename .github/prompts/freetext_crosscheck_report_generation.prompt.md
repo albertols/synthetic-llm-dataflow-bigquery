@@ -2,19 +2,14 @@
 ---
 mode: agent
 description: >
-  Generate a Claude-Code-ready free-text pattern crosscheck report for any
+  Generate a free-text pattern crosscheck report for any
   synthetic-dataflow-bigquery table. Mines the *structural patterns* (shape
-  masks, length, character-class profile, sparsity, top literals) of a set of
-  free-text / string columns in the LIVE source BigQuery table and measures how
-  faithfully the synthetic table reproduced them — surfacing concrete
-  synthetic-generation improvements (missing formats, hallucinated formats,
-  null/empty-parity gaps, length drift, memorization). Runs standalone or
-  chained from the E2E validation report prompt's Step 3.5, which overrides
-  `--out-json`/`--out-md` into `runs/<JOB_ID>/` — the standalone
-  default below is `output/freetext_crosscheck/`. ADC access to the target
-  GCP project is a PREREQUISITE and is verified first.
-  Inputs: source FQN, synthetic FQN, free-text column list (+ optional sample
-  size / top-k). Output:
+  masks, length, character classes, sparsity, top literals) of free-text /
+  string columns in the LIVE source BigQuery table, and measures how faithfully
+  the synthetic table reproduced them. Runs standalone, or chained from Step 3.5
+  of the E2E validation report prompt. ADC access to the target GCP project is a
+  PREREQUISITE and is verified first. Inputs: source FQN, synthetic FQN, column
+  list (+ optional sample size / top-k). Output:
   output/freetext_crosscheck/report_YYYY_MM_DD_HH_mm.md +
   output/freetext_crosscheck/metrics_YYYY_MM_DD_HH_mm.json.
 ---
@@ -23,17 +18,16 @@ description: >
 
 ## Goal
 
-Produce a **concise, Claude-Code-ready**
+Produce a **concise**
 `output/freetext_crosscheck/report_YYYY_MM_DD_HH_mm.md` (+ the sibling
 `metrics_*.json`) that compares the **structural patterns** of a set of
 free-text columns between a live **source** BigQuery table and its **synthetic**
 counterpart, and turns every divergence into a prioritized synthetic-generation
-improvement the user can paste straight into Claude Code.
+improvement.
 
-This is a **repeated action** run whenever a new synthetic table lands and the
-free-text columns look "off". Be deterministic, show real numbers from the
-metrics JSON, and keep everything **generic** — no column, dataset, or project
-id is hard-coded; they all arrive as inputs.
+Run it whenever a new synthetic table lands and its free-text columns look
+"off". Be deterministic, show real numbers from the metrics JSON, and keep
+everything **generic**: column, dataset and project ids arrive as inputs.
 
 ---
 
@@ -52,10 +46,6 @@ If `COLUMNS` is unknown, discover the STRING columns via `INFORMATION_SCHEMA`
 (`data_type = 'STRING'`) on the source table and confirm the free-text subset
 with the user. Only columns present in **both** tables are analyzed; the rest
 are reported as skipped.
-
-**Artifact location**: both outputs live under `output/freetext_crosscheck/`.
-The report is `report_YYYY_MM_DD_HH_mm.md`; the metrics JSON that backs every
-number is `metrics_YYYY_MM_DD_HH_mm.json` (same timestamp).
 
 ---
 
@@ -95,9 +85,11 @@ refs are current):
    and how observed exemplars / sentinels are blended.
 2. `packages/sdfb-core/src/sdfb_core/` codegen — how NULL / empty-string and
    length bounds are derived from the reference sample (the empty-parity seam).
-3. `config/thresholds.yml` — whether any rule scores free-text repetition /
-   sparsity / memorization today (usually it does not — that's a gate blind
-   spot worth noting).
+3. `config/thresholds.yml` — the rules that score free text:
+   `freetext.empty_parity`, `freetext.distinct_floor` and
+   `freetext.copy_fraction`. All three are `scope: post_run`: the probe
+   `scripts/e2e/e2e_gcp_probe.py` evaluates them, and the in-DAG gate does
+   not. Say so when a run `PASSED` beside a finding here.
 
 Write a one-line "expected behaviour" note: the synthetic column should
 reproduce the source's **shape mix**, **length distribution**, **null/empty
@@ -118,14 +110,10 @@ python scripts/e2e/freetext_crosscheck.py \
   --out-md   "output/freetext_crosscheck/report_${TS}.md"
 ```
 
-When this prompt is chained from the E2E validation report (its Step 3.5),
-`--out-json`/`--out-md` are overridden to
-`runs/<JOB_ID>/freetext_crosscheck_metrics.json` and
-`_report.md` so the crosscheck artifacts land next to the rest of that
-deployment's evidence — as **working files**: the E2E prompt's Step 6 then
-folds them into `runs/<JOB_ID>/real/` (verbatim) + `oss/`
-(redacted) and prunes the parent-level copies. Run standalone (as above) and
-the defaults stay `output/freetext_crosscheck/`.
+Chained from the E2E validation report (its Step 3.5), `--out-json`/`--out-md`
+become `runs/<JOB_ID>/freetext_crosscheck_metrics.json` and `_report.md`. They
+are **working files** there: that prompt's Step 6 folds them into `real/`
+(verbatim) + `oss/` (redacted) and prunes them.
 
 The script computes, per column, on both tables:
 
@@ -204,16 +192,12 @@ the affected columns. Keep prose tight; every claim backed by a JSON number.
 
 ## Consistency rules (always enforce)
 
-- **ADC access is a prerequisite** (Step 0). If missing, stop with the exact
-  `gcloud auth application-default …` commands — never fabricate live results.
+- **ADC access is a prerequisite** (Step 0). Never fabricate live results.
 - **Numbers come from `metrics_*.json`**, never from eyeballing a table.
-- **Generic always**: columns, datasets, project ids arrive as inputs; the
-  script introspects the schema — nothing is hard-coded.
 - **Report + metrics share one timestamp** under `output/freetext_crosscheck/`.
-- **One systemic root cause beats N duplicate findings** — collapse the
-  empty/null-parity gap into a single dominant finding when it spans columns.
+- **One systemic root cause beats N duplicate findings** (Step 3).
+- **The metrics JSON and the report hold real names and values.** Share them only
+  as the `oss/` copies of the E2E prompt's bundle, after its leak scan.
 - **Copy fraction on high-cardinality free text is a privacy concern**, not a
   fidelity nicety — flag it HIGH.
 - No dashboards / Vertex / external LLM suggestions (out of scope per `CLAUDE.md`).
-
-```

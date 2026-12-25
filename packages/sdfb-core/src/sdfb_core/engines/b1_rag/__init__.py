@@ -19,8 +19,8 @@ tests), index them with FAISS `IndexFlatIP`, profile columns, infer
 per-column distributions once via the `ModelClient`, then vectorized-sample
 the bulk and patch free-text from a bounded LLM pool.
 
-Design: ADR 0013 (distribution-estimator spine) and
-`docs/designs/2026-07-07-rag-layer-design.md` (the retrieval layer).
+Design: ADR 0013 (distribution-estimator spine) and ADR 0017 (the
+retrieval layer).
 
 Importing this subpackage registers the engine under "b1_rag" so the Beam
 DAG can resolve it by string name (see `sdfb_core.engines.get_engine`).
@@ -30,7 +30,7 @@ lazily inside the seams, so `import sdfb_core.engines.b1_rag` works on a
 laptop with no extras and with `HF_HUB_OFFLINE=1` set.
 
 Design: docs/DESIGN.md §2 Engines
-(ADR 0013).
+(ADR 0013, 0017).
 """
 
 from sdfb_core.engines import register_engine

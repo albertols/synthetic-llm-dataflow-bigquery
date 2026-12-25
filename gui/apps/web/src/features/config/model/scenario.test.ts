@@ -132,7 +132,7 @@ describe("the 90M / 1M / 10k preset", () => {
   it("the exact-tier recommendation is informational when the source filter sizes the pool, a warning when the sample does", () => {
     const rec = recommend(preset90m, out).find((r) => r.id === "exact-tier")!;
     expect(rec.tone).toBe("info");
-    expect(rec.cite).toMatchObject({ path: "docs/adr/0033-pool-ladder-integrity-at-scale.md", line: 58 });
+    expect(rec.cite).toMatchObject({ path: "docs/adr/0033-pool-ladder-integrity-at-scale.md", line: 24 });
     const noStore = { ...preset90m, sourceFilter: false };
     expect(recommend(noStore, computeScenario(noStore)).find((r) => r.id === "exact-tier")?.tone).toBe("warn");
   });

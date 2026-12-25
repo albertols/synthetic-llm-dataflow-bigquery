@@ -25,8 +25,8 @@ REF: https://beam.apache.org/releases/pydoc/current/apache_beam.ml.inference.bas
 Design: docs/DESIGN.md §2 Engines; §3 Serving; §4 Relational generation;
 §5 Fidelity; §7 Validation and the dead-letter queue; §8 Configuration;
 §11 Evaluation (sdfb-evaluation)
-(ADR 0011, 0014, 0018, 0021, 0022, 0023, 0024, 0028, 0030, 0031, 0032, 0033,
-0036, 0037, 0043, 0044, 0046, 0051, 0054).
+(ADR 0011, 0014, 0018, 0021, 0022, 0023, 0024, 0026, 0028, 0030, 0031, 0032,
+0033, 0036, 0037, 0043, 0044, 0046, 0051, 0054).
 """
 
 from __future__ import annotations
@@ -319,11 +319,12 @@ class GenerationContext(BaseModel):
   # the cheapest lever on novel-yield-per-call there is. One build, three
   # arms — the runs differ in exactly one variable.
   pool_seed_strategy: str = DEFAULT_CONFIG.free_text.pool_seed_strategy
-  # Shape-preserving expander (2026-08-05 spec C3): "off" draws from the
+  # Shape-preserving expander (ADR 0026): "off" draws from the
   # bounded pool only (distinct capped at pool size — the 10M-run
   # diversity ceiling), "identifiers" (default) expands code-like columns
-  # from their observed shape mix, "all" also mutates digit runs inside
-  # texty pool draws. Never adds an LLM call on any setting.
+  # from their observed shape mix, "all" expands every free-text column:
+  # prose whose shape is unique then repeats the source text (ADR 0026).
+  # Never adds an LLM call on any setting.
   freetext_expansion: str = DEFAULT_CONFIG.free_text.freetext_expansion
   # Enforced FK edges → the parent's landed key TUPLES (ADR 0031):
   # ``[{"cols": [...], "keys": [[v, …], …]}, …]``. The tuple is the
@@ -352,7 +353,7 @@ class GenerationContext(BaseModel):
   # log shows the same model the driver planned from — no second graph
   # implementation, nothing to drift.
   relationship_card: str = ""
-  # Design 2026-09-10 (ADR 0036): a DRIVEN child's recipe — the
+  # ADR 0036: a DRIVEN child's recipe — the
   # `FanoutPlan.to_payload()` dict (driving edge columns, the SOURCE
   # fan-out histogram, the PK-completing cell table). None = this table
   # generates from `--num_rows` batch requests as before.
@@ -514,7 +515,7 @@ class GenerationEngine(ABC):
       matches: Mapping[str, Sequence[Sequence[Sequence]]] | None = None,
       spans: Sequence[Sequence[int]] | None = None,
   ) -> Iterator[GeneratedRecord]:
-    """Yield the children of ``keys`` (design 2026-09-10, ADR 0036):
+    """Yield the children of ``keys`` (ADR 0036):
         per key, the fan-out and the PK-completing cells come from
         ``ctx.fanout`` (`sdfb_core.engines.fanout.expand_keys`), inherited
         columns are copied from the key tuple, and every other column is
@@ -522,7 +523,7 @@ class GenerationEngine(ABC):
         sampled at once (chunked emission). Engines that cannot be driven
         keep this default.
 
-        ``matches`` (design 2026-09-11 §4, ADR 0037) resolves
+        ``matches`` (ADR 0037) resolves
         ``ctx.fanout``'s ``conditional`` edges: ``matches[edge.id][i]`` is
         the candidate list for ``keys[i]`` — a missing edge id, ``None``,
         or a too-short list means no candidates for that key. Child row
@@ -551,8 +552,8 @@ class GenerationEngine(ABC):
 
 
 # ---------------------------------------------------------------------------
-# `generate_for_keys` conditional-edge wiring (design 2026-09-11 §4,
-# ADR 0037), shared between `engines/b1_rag/engine.py` and
+# `generate_for_keys` conditional-edge wiring
+# (ADR 0037), shared between `engines/b1_rag/engine.py` and
 # `engines/b2_library/engine.py` so the two engines resolve
 # `ctx.fanout.conditional` identically. Not part of the ABC — both engines
 # call these from their own `generate_for_keys`.

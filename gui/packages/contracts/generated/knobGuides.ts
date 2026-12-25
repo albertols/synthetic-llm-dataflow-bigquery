@@ -409,7 +409,7 @@ export const generatorGuides: Readonly<Record<GeneratorKnobId, GeneratedGuide>> 
   },
   "freetext_expansion": {
     "purpose": "The shape-preserving expander after pool draws: off (pool draws only), identifiers (code-like columns expand from their shape mix) or all.",
-    "up": "all also mutates digit runs inside texty draws: more distinct values, never an LLM call.",
+    "up": "all fills shapes for prose too: a text with a shape of its own is then repeated from the source. Never an LLM call.",
     "down": "off caps every free-text column's distinct count at the pool size.",
     "tip": "The default, identifiers, is what keeps a 90M-row run from repeating 512 codes."
   },

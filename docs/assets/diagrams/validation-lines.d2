@@ -1,0 +1,36 @@
+# Claim: every check has a way out to the DLQ, and the gate runs after the
+# tables are loaded.
+# Code: sdfb_beam/pipeline.py::build_pipeline, _dlq_inputs, _blocker_gate
+...@_style
+direction: down
+
+checks: "Checks, in order" {
+  class: [beam; group]
+  direction: right
+  gen: "Generate" {class: beam}
+  fk: "Foreign keys\ndrawn keys exist" {class: beam}
+  rec: "Pydantic\neach record" {class: beam}
+  frame: "Pandera\neach batch" {class: beam}
+  uniq: "Uniqueness\nrow, key, identity" {class: beam}
+  gen -> fk -> rec -> frame -> uniq: {class: flow}
+}
+landing: "Landing table" {
+  class: [gcp; with-icon]
+  width: 230
+  icon: ../icons/BigQuery-512-color.svg
+}
+dlq: "dlq\none row per rejection" {
+  class: [gcp; with-icon]
+  width: 280
+  icon: ../icons/BigQuery-512-color.svg
+}
+runs: "validation_runs\none row per table" {
+  class: [gcp; with-icon]
+  width: 260
+  icon: ../icons/BigQuery-512-color.svg
+}
+gate: "Blocker gate\nfail the job over the budget" {class: beam}
+checks -> landing: "valid rows" {class: flow}
+checks -> dlq: "rejected rows and the rule" {class: flow}
+checks -> runs: "counts" {class: flow}
+runs -> gate: "after the load commits" {class: wait}

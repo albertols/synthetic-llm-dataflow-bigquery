@@ -1,86 +1,69 @@
-# Reference-sample scaling for b1_rag at production volume
+# How many reference rows a launch needs
 
-- **Status**: discussion draft (2026-07-24) — decision points in [§10](#10-decision-points); nothing here is implemented yet beyond today's defaults.
-- **Scope**: how `--reference_rows_limit` (default **10,000**, [ADR 0005](../adr/0005-live-select-reference-data.md), `sdfb_beam/io/bq_sources.py`) should fluctuate as the campaign grows to **30+ tables**, source tables from **thousands to millions of rows**, generating **dozens of millions of synthetic records**, on Beam/Dataflow with BigQuery as both source and sink.
-- **Companion decisions**: [ADR 0013](../adr/0013-distribution-estimator-spine.md) (estimate once, sample vectorized), [ADR 0017](../adr/0017-custom-rag-layer-over-beam-ml-rag.md) (custom RAG layer; scope note on sample-not-table).
+**Status:** Evidence for [ADR 0005](../adr/0005-live-select-reference-data.md) (2026-07-24). This page has the derivations; the ADR has the rules. [§10](#10-what-was-built) says what was built.
+**Question:** should `sampling.reference_rows_limit` (10,000) grow when the source has millions of rows and the output tens of millions?
+**Answer:** mostly no. Statistics that need more rows should come from a query over the full table.
 
----
+## 1. The sample size follows the estimate, not the output
 
-## 1. The core principle: sample size follows the estimand, not the output volume
+The error of an estimated distribution depends on the sample size `n` alone. The number of generated rows `N` is not in the formula.
 
-**The reference sample size `n` is set by what is being estimated, not by how many rows `N` are generated.** Sampling error of an estimated distribution is a function of `n` alone; generating 50M rows from profiles fitted on 10k is not statistically worse *per row* than generating 50k rows from them.
+`N` raises the cost of an error. A wrong p99.9, or a category that the sample missed, becomes a property of all 50M rows. So raise `n` for a named weak point, never for volume.
 
-What changes at scale is that estimation errors stop being noise and become **systematically replicated artifacts**: a mis-estimated p99.9, a never-sampled rare category, or a truncated cardinality estimate becomes a property of all 50M rows. `N` never enters the sample-size formula — it raises the **cost of being wrong**, which justifies *targeted* increases of `n` for identifiable weak spots (tails, rare categories, conditional segments), never uniform inflation.
+## 2. What the sample feeds
 
-## 2. What the sample actually feeds — six consumers, six sensitivities
+| Consumer | Needs | Gains from a larger `n` |
+| :-- | :-- | :-- |
+| Column profiles ([ADR 0013](../adr/0013-distribution-estimator-spine.md)) | frequencies, quantiles, NULL rates, shapes | **High**: all of §3 |
+| Checks against the sample | a low noise floor | **High**: §6.2 |
+| Fit of a statistical library | a training set | Medium, then flat (§4) |
+| `rag_chunks` and the vector index | examples of each mode | Low: variety counts, not mass |
+| Text pools | varied examples in the prompt | Low: a pool holds at most 512 values |
+| `reference_digest` | the same rows each time | None |
 
-```mermaid
-flowchart LR
-    SRC[("source table<br/>(thousands … millions rows)")]
-    SRC -->|"SELECT … ORDER BY FARM_FINGERPRINT LIMIT n<br/>(driver-side, eager)"| SAMPLE["reference sample<br/>n = 10k default"]
+## 3. What 10,000 rows give
 
-    SAMPLE --> DIG["reference_digest<br/>(provenance key)"]
-    SAMPLE --> PROF["column profiles<br/>(ADR 0013 spine)"]
-    SAMPLE --> CHUNKS["rag_chunks<br/>(chunk → embed → BQ)"]
-    SAMPLE --> IDX["in-worker FAISS index<br/>≤ 1024 rows (prefix)"]
-    SAMPLE --> B2["b2 sdgx fit"]
-    SAMPLE --> VAL["validation gate<br/>(thresholds vs reference)"]
+### 3.1 Distributions (DKW bound)
 
-    PROF --> GEN["vectorized generation<br/>N = dozens of millions"]
-    IDX -->|"centroid top-8 exemplars"| LLM["LLM free-text pools<br/>≤ 512 values/col"]
-    LLM --> GEN
-    B2 --> GEN
-    GEN --> VAL
-```
+The Dvoretzky–Kiefer–Wolfowitz inequality with [Massart's constant](https://doi.org/10.1214/aop/1176990746) bounds the worst error ε of a CDF. At 95 % confidence, `n ≥ ln(40) / (2ε²)`.
 
-| Consumer | Needs from the sample | Sensitivity to `n` |
-|---|---|---|
-| Column profiles (ADR 0013) | marginals: frequencies, quantiles, null rates, shapes | **High** — all of §3 applies |
-| `reference_digest` | determinism only | None |
-| `rag_chunks` + FAISS index | *mode coverage* for top-8 exemplar retrieval | **Low, plateaus fast** — corpus diversity matters, corpus mass doesn't |
-| Free-text pool inference | diverse in-prompt exemplars | **Low** — bounded by the 512-value pool cap, not by `n` |
-| b2/sdgx fitting | training set | Moderate — plateaus (§4) |
-| Validation gate | a **noise floor** | **High and underappreciated** — §6.2 |
+![The error of a sampled distribution falls with the square root of the sample size](assets/sampling-error-dkw.png)
 
-Only two consumers genuinely reward more rows — which motivates the §5 decoupling.
+| Error ε | Rows needed |
+| --: | --: |
+| 2.0 % | ~4,600 |
+| **1.36 %** | **10,000 (default)** |
+| 1.0 % | ~18,400 |
+| 0.68 % | ~40,000 |
+| 0.5 % | ~74,000 |
 
-## 3. Quantitative foundations — what 10k buys and where it breaks
+Half the error costs four times the rows. The bound holds per column.
 
-### 3.1 Marginal CDFs (DKW bound)
+### 3.2 Rare categories
 
-Worst-case CDF error `ε` at 95% confidence requires `n ≥ ln(40)/(2ε²)` (DKW inequality with Massart's tight constant). The current default is therefore not arbitrary:
+A category with share `p` needs `n ≈ 3/p` rows to appear at all with 95 % probability. It needs `n ≈ 100/p` for a relative error of about 10 % on its share.
 
-![DKW sampling error vs n](assets/sampling-error-dkw.png)
+![Rare categories drop out of the sample before their share can be estimated](assets/rare-category-coverage.png)
 
-| target ε (95%) | required n |
-|---|---|
-| 2.0% | ~4,600 |
-| **1.36%** | **10,000 (current default)** |
-| 1.0% | ~18,400 |
-| 0.68% | ~40,000 |
-| 0.5% | ~74,000 |
+| Share | In 10,000 rows |
+| --: | :-- |
+| 1 % | well estimated |
+| 0.1 % | about 10 rows, ±30 % error |
+| 0.01 % | may be absent, and then it is absent from **all** output |
 
-Every numeric column's full quantile function is pinned to ±1.36 points of mass at n=10k. Halving the error costs 4× the rows — sub-linear returns forever.
-
-### 3.2 Rare categories — the first casualty of a fixed `n`
-
-A category with true share `p` needs `n ≈ 3/p` to *appear at all* with 95% probability, and `n ≥ 100/p` for ≤10% relative error on its estimated frequency:
-
-![Rare category coverage](assets/rare-category-coverage.png)
-
-At n=10k: a 1% category is well estimated; a 0.1% category is merely present (~10 rows, ±30% error); a 0.01% category is a coin flip to exist in the sample — and therefore in **all** generated output. Good–Turing missing-mass (expected unseen probability ≈ singletons/n) is the cheap diagnostic: computable per column from the sample itself, it directly flags tables that need §7's per-table override.
+The Good–Turing estimate ([Good 1953](https://doi.org/10.1093/biomet/40.3-4.237)) shows the risk per column: the unseen mass is about the number of values seen once, divided by `n`.
 
 ### 3.3 Tails
 
-The sample holds `n·(1−q)` points beyond the q-quantile:
+A sample holds `n(1 − q)` rows beyond the quantile `q`.
 
-![Tail support](assets/tail-support.png)
+![The number of sample rows behind each tail quantile](assets/tail-support.png)
 
-At n=10k: p99 rests on 100 points (fine), p99.9 on 10 (fragile), p99.99 on 1 (meaningless). For finance-shaped columns (overdrafts, transaction amounts) whose extremes matter downstream, the options are a per-table bump to 50–100k, a parametric tail fit, or full-table profiling (§5) — not a global default change.
+At 10,000 rows, p99 rests on 100 rows, p99.9 on 10 and p99.99 on 1. When an extreme matters, use 50,000 to 100,000 rows, a parametric tail or a full-table profile.
 
-### 3.4 Conditional structure
+### 3.4 Segments
 
-A segment with 1% prevalence has effective n=100 inside a 10k sample; every within-segment estimate inherits §3.2. The standard remedy is **stratified deterministic sampling** with a per-stratum floor, one query in BigQuery:
+A segment with 1 % of the rows has 100 rows in the sample, and §3.2 applies to each estimate inside it. A stratified sample with a floor per segment is the usual answer:
 
 ```sql
 SELECT * FROM `src` AS ref
@@ -90,150 +73,93 @@ QUALIFY ROW_NUMBER() OVER (
 ) <= n_per_stratum
 ```
 
-## 4. Industry practice
+The launcher does not do this today.
 
-There is **no canonical row count** in the industry; the operative heuristics are *plateau by fidelity metric, stratify where it matters, cap by trainability*:
+## 4. What others do
 
-- **Statistical generators** (SDV family, CTGAN/TVAE, the sdgx lineage): applied work trains on samples in the tens of thousands (e.g., stratified subsamples of ~66k rows); [CTGAN-style models prefer larger sets but with diminishing returns and steeply rising fit cost](https://docs.synthetic.ydata.ai/latest/synthetic_data/single_table/ctgan_example/), while TVAE is favored for small data ([SDV overview](https://medium.com/towards-data-engineering/generating-comparing-and-evaluating-synthetic-tabular-data-with-sdv-1198e97c8603)). Practical protocol: fit on 10k → 25k → 50k, measure the fidelity delta, stop when it flattens.
-- **LLM/RAG-based generation** (GReaT-style serialization, few-shot elicitation — this engine's family): the literature uses *tens to hundreds* of in-context exemplars, and retrieval-corpus value saturates once the distribution's modes are covered. No practice scales a RAG corpus with output volume; what is scaled is retrieval **diversity** (MMR / k-center selection) and per-column exemplar targeting — which b1_rag already implements.
-- **Cautionary benchmark** for this domain: [synthetic tabular generators systematically fail to preserve behavioral patterns — temporal, velocity, multi-account signals](https://arxiv.org/pdf/2604.13125). That is a *model-class* limitation; no `n` fixes it (see §6.4).
+No published method gives one row count. The common practice is to raise `n` until a fidelity metric stops improving.
 
-## 5. The architectural move: decouple *profiling* from *sampling*
+- **Statistical generators** ([CTGAN](https://arxiv.org/abs/1907.00503) and its family) train on tens of thousands of rows. [More rows help less each time and cost more](https://docs.synthetic.ydata.ai/latest/synthetic_data/single_table/ctgan_example/). Fit on 10,000, 25,000 and 50,000 rows, and stop when the metric is flat.
+- **LLM generators** ([GReaT](https://arxiv.org/abs/2210.06280), [CLLM](https://arxiv.org/abs/2312.12112)) use tens to hundreds of examples in a prompt. Variety helps, a larger corpus does not.
+- **A limit of the method:** tabular generators [lose behaviour across rows](https://arxiv.org/pdf/2604.13125), such as sequences and velocity. No `n` corrects that.
 
-Most `n`-sensitivity lives in the profiles — and **BigQuery computes those over the full source table for cents, with zero sampling error**:
+## 5. Measure the full table, sample only for rows
 
-| Profile | Full-table BQ primitive |
-|---|---|
-| numeric quantiles | `APPROX_QUANTILES(col, 1000)` |
-| categorical frequencies | `GROUP BY` counts / `APPROX_TOP_COUNT` |
-| cardinality | `APPROX_COUNT_DISTINCT` — **crucial**: sample-based cardinality is truncated at ≤ n, precisely the b2 memorization/cardinality-cap failure territory |
-| null rates | `COUNTIF(col IS NULL)` |
-| temporal ranges | `MIN` / `MAX` |
+BigQuery measures most profiles over all rows in one scan. The results are approximate, with no sampling error:
 
-Push profiling into BigQuery over **all** rows; the pulled raw-row sample then serves only what genuinely needs rows — exemplar chunks, embeddings, LLM context, digest — where 10k is already generous and plateaued.
+| Profile | [Aggregate](https://cloud.google.com/bigquery/docs/reference/standard-sql/approximate_aggregate_functions) |
+| :-- | :-- |
+| quantiles | `APPROX_QUANTILES` |
+| frequencies | `GROUP BY` or `APPROX_TOP_COUNT` |
+| distinct values | `APPROX_COUNT_DISTINCT`; a sample can never show more than `n` |
+| NULL rate | `COUNTIF(col IS NULL)` |
+| range | `MIN`, `MAX` |
 
-> **Consequence**: the honest answer to "how should 10k grow as sources reach millions of rows" is — **mostly, it shouldn't; the profiles should stop depending on it.**
+Then the sample serves only what needs real rows: examples, embeddings, prompts and the digest. For those, 10,000 is enough.
 
-```mermaid
-flowchart TB
-    subgraph BQ["BigQuery (full table, in-place)"]
-        SRC[("source table")]
-        SRC --> APPROX["APPROX_* profiling query<br/>exact marginals, full cardinality,<br/>true min/max, cents per run"]
-        SRC --> SAMP["deterministic sample query<br/>(stratified QUALIFY / hash band)"]
-        SAMP --> REG[("sample registry<br/>synthetic_ref.&lt;table&gt;_sample<br/>+ digest, materialized per refresh")]
-        SRC -.->|"M2: digest computed in BQ<br/>(aggregate over FARM_FINGERPRINT)"| DIG2["digest without driver rows"]
-    end
+## 6. What a larger sample cannot correct
 
-    APPROX --> ART["profile artifact (GCS/BQ)"]
-    ART --> ENG["engines: b1 spine + b2 fit"]
-    REG --> EXE["exemplars / embeddings / LLM context<br/>(n = 10k stays sufficient)"]
-    ART --> VALGT["validation gate<br/>(ground truth = full-table profiles,<br/>noise floor eliminated)"]
-```
+### 6.1 Identifiers
 
-## 6. What sample scaling **cannot** fix at 50M rows
+A pool of 512 values repeats each value about 100,000 times over 50M rows. A unique column needs a keyspace `K`. The expected number of duplicate pairs is about `N²/2K`.
 
-### 6.1 High-cardinality / identifier columns
+![Expected duplicate pairs against the size of the keyspace](assets/identifier-collisions.png)
 
-A 512-value pool feeding 50M rows produces ~100k duplicates per value. Uniqueness-like columns must go through shape/keyspace generation (`text_shapes` / `sample_identifier`) with explicit collision budgets — expected duplicate pairs ≈ `N²/2K`:
+For 50M rows and less than one duplicate, `K` must be above **1.25·10¹⁵ (~2⁵⁰)**.
 
-![Identifier collisions](assets/identifier-collisions.png)
+### 6.2 The noise floor of a check
 
-N = 5·10⁷ with < 1 expected duplicate requires keyspace **K > 1.25·10¹⁵ (~2⁵⁰)**. This is per-column configuration arithmetic, not a sampling question.
+The sample itself is `1.36 %·√(10⁴/n)` away from the source. A fidelity threshold below about **twice that floor** tests the sample, not the generator. To prove 0.5 % you need about 74,000 rows, or full-table profiles.
 
-### 6.2 The validation noise floor
+Do not gate on p-values. With millions of rows, every difference is significant. Gate on the size of the effect.
 
-The reference sample itself sits ~`1.36/√(n/10⁴)`% (KS) from the true source distribution — 1.36% at n=10k. **Any fidelity threshold tighter than ~2× that floor tests sampling noise, not the generator.** Certifying 0.5% marginal fidelity needs n≈74k — or full-table BQ profiles as ground truth (§5), which eliminates the floor. And at N in the tens of millions, never gate on p-values (statistical power is effectively infinite; everything "fails"); gate on effect sizes, as the current thresholds gate does.
+### 6.3 Privacy
 
-### 6.3 Privacy posture — an argument *against* aggressive scaling
+A bounded sample with a digest can be audited: the copying probes compare the output with a known set of rows. A larger sample exposes more real rows.
 
-A bounded, digest-pinned sample is an **auditable leak surface**: the memorization probe compares generated output against a known 10k-row set. Conditioning on the full table makes leak auditing O(source) and enlarges raw exposure. After the 2026-07-10 exemplar-leak postmortem, bounded sampling is a feature to preserve, not a limitation to engineer away.
+### 6.4 Behaviour across rows and tables
 
-### 6.4 Cross-row / cross-table behavior
+Sequences and foreign keys are not a sampling question. The keys come from the parent's landed rows ([ADR 0036](../adr/0036-parent-driven-fanout-generation.md)).
 
-Velocities, event sequences, FK coherence — model-class limits (per the benchmark in §4), landing in M2 multi-table design. The industry pattern (SDV's hierarchical approach) is **FK-coherent sampling**: sample parents, then children *of sampled parents* — meaning child-table `n` becomes **induced, not chosen**. The per-table sampling config (§7) should anticipate an `n: derived-from-parent` mode.
+## 7. Limits of the launcher and of BigQuery
 
-## 7. Beam / Dataflow / BigQuery mechanics — the real ceilings
+1. **Memory and graph size.** The launcher holds the rows and puts them into the job graph. The practical ceiling is about **50,000 to 100,000 wide rows**, before launcher memory and the [job graph limit](https://cloud.google.com/dataflow/quotas). This is an estimate, not a measurement.
+2. **Query cost.** `ORDER BY FARM_FINGERPRINT(…) LIMIT n` scans and sorts the whole table on each launch. A filter on a hash band would avoid the sort, not the scan.
+3. **No `TABLESAMPLE SYSTEM`.** It [samples storage blocks](https://cloud.google.com/bigquery/docs/table-sampling). A plain `LIMIT` has the same defect: on 2026-07-15, 51 % of a sample came from one load batch.
+4. **The vector index** holds the first 1,024 rows of the hash order (`rag.rag_row_docs_limit`). They are a uniform sample, so rare modes are thin. `free_text.pool_seed_strategy=kcenter` picks varied examples from them.
+5. **Embedding time** grows with the rows embedded, not with `n` above that limit.
 
-1. **Driver-eager load + `beam.Create`**: reference rows live in driver memory and are embedded in the pipeline graph. Practical ceiling ≈ **50–100k wide rows** before driver memory and [job-graph size limits](https://cloud.google.com/dataflow/quotas) bite. Beyond that requires worker-side `ReadFromBigQuery` — which breaks digest-before-launch *unless* the digest is computed in BQ itself (an order-insensitive aggregate over `FARM_FINGERPRINT(TO_JSON_STRING(ref))` of the sampled set). That is the M2 unlock.
-2. **Sampling query cost**: `ORDER BY FARM_FINGERPRINT(...) LIMIT n` is a **full scan + global sort per run** — cents at GB scale, real money and minutes at TB scale × 30 tables × every run. Mitigations: (a) hash-band predicate `WHERE MOD(ABS(FARM_FINGERPRINT(TO_JSON_STRING(ref))), B) < b` plus a small in-band sort (full scan, no global sort, still deterministic); (b) the **sample registry** — materialize `synthetic_ref.<table>_sample` with its digest once per source refresh, shared by profiling/b1/b2/validation, drift detected by digest change.
-3. **Avoid `TABLESAMPLE SYSTEM`**: it is [block sampling](https://cloud.google.com/bigquery/docs/table-sampling) — a milder relapse of the storage-contiguity skew that motivated FARM_FINGERPRINT ordering in the first place (the 2026-07-15 run: 51% of a `LIMIT` sample from one load batch).
-4. **The 1024-row in-worker index** (`_MAX_EMBED_ROWS`, `engines/b1_rag/engine.py`): currently a prefix of the fingerprint order — uniform-random, so it under-covers rare modes by construction. A k-center / greedy-diversity selection over the 10k embeddings (cheap at this scale) buys more retrieval quality than any increase in `n`.
-5. **Embedding wall-clock scales linearly with `n`** on CPU workers — a reminder that `n` inflation is paid in the `rag_chunks` population stage on every full run that rebuilds the layer.
+## 8. Choose the sample per table
 
-## 8. Proposed per-table policy
+`reference_rows_limit` is one value per launch. Give a table with other needs its own launch.
 
-| Table situation | Sample policy |
-|---|---|
-| Source < 10k rows | **Census** (whole table); attention flips to memorization caps — small sources are the leak-risk zone |
-| Default | **10k**, documented as "ε ≈ 1.36% DKW at 95%" |
-| Heavy tails / rare categories that must survive (declared per table) | **50k**, or stay at 10k + BQ full-table profiles for the affected columns |
-| Declared strata | stratified deterministic sample, ≥ 500 rows/stratum floor |
-| Anything > 100k | **not via the current driver path** — requires digest-in-BQ + worker-side read (M2) |
-| All tables | BQ-side full-table `APPROX_*` profiling as the profile source of truth; raw-row sample only for exemplars/embedding/digest |
+| Table | Sample |
+| :-- | :-- |
+| Fewer than 10,000 rows | the whole table. Copying is the risk here, so read the memorization metrics |
+| Most tables | 10,000 |
+| Tails or rare categories that must survive | 50,000 |
+| Declared segments | at least 500 rows per segment (not built) |
+| More than 100,000 rows wanted | does not fit the launcher |
 
-Per-table knobs (`n`, strata columns, tail columns, identifier keyspaces) belong in the DDL-JSON override direction already established for the temporal policy — with 30+ heterogeneous tables, one global default is a policy, not a fit.
+## 9. Rules of thumb
 
-```mermaid
-flowchart TD
-    A{"source rows < 10k?"} -- yes --> CENSUS["census: sample = table<br/>tighten memorization caps"]
-    A -- no --> B{"declared strata?"}
-    B -- yes --> STRAT["stratified QUALIFY sample<br/>≥500/stratum floor"]
-    B -- no --> C{"tail- or rare-category-critical<br/>(declared per table)?"}
-    C -- yes --> D{"BQ full-table profiles<br/>available for those columns?"}
-    D -- yes --> KEEP10["n = 10k + full-table profiles"]
-    D -- no --> N50["n = 50k (≤100k ceiling)"]
-    C -- no --> DEF["n = 10k default<br/>(ε ≈ 1.36% at 95%)"]
-    CENSUS & STRAT & KEEP10 & N50 & DEF --> REGY["materialize to sample registry<br/>synthetic_ref.&lt;table&gt;_sample + digest"]
-```
+- Rows for a category with share `p`: `3/p` to see it, `100/p` to estimate it.
+- Rows behind a quantile you care about: at least about 20.
+- Thresholds: at least twice the noise floor.
+- Unique values: `K > N²/2`. A pool never gives identifiers.
 
-## 9. Rules of thumb (the one-screen version)
+## 10. What was built
 
-- `n` follows the **estimand**; `N` (output volume) never enters the formula — it only raises the price of estimation error.
-- 10k = ±1.36% on every marginal CDF. 4× rows per halving of error.
-- To *see* a share-`p` category: `n ≈ 3/p`. To *estimate* it within 10%: `n ≈ 100/p`.
-- Tail support = `n(1−q)`; want ≥ ~20 points past the deepest quantile you care about.
-- Validation thresholds ≥ 2× the `1.36%·√(10⁴/n)` noise floor — or use full-table profiles and delete the floor.
-- Uniqueness: keyspace `K > N²/2` per expected-collision budget; pools never emit identifiers.
-- Bounded sample = auditable privacy surface. Treat that as a feature.
+| Proposal | Today |
+| :-- | :-- |
+| Full-table profiles | `--source_stats=exact` ([ADR 0022](../adr/0022-stats-driven-generation.md)). Generation uses only its distinct counts; the profiles still come from the sample |
+| Stored sample with a digest | not built |
+| Sample size and segments per table | not built |
+| Threshold of twice the noise floor | a rule for the operator; no code enforces it |
 
-## 10. Decision points
+## Sources
 
-In order of leverage:
+Dvoretzky, Kiefer and Wolfowitz, [*Asymptotic minimax character of the sample distribution function*](https://doi.org/10.1214/aoms/1177728174) (1956). The others are linked where they are used. The figures were drawn on 2026-07-24 from the formulas above, and no script regenerates them.
 
-1. **Commit to BQ-side full-table profiling as the M2 direction?** (Obsoletes most reasons to grow `n`.)
-2. **Sample registry** — materialized, digest-versioned `synthetic_ref.<table>_sample` tables per source?
-3. **Per-table sampling config in DDL-JSON** (n / strata / tail columns / identifier keyspaces)?
-4. **Effect-size floor rule for the validation gate** (threshold ≥ 2× `1.36/√n` scaling)?
-
-Items 2–4 are cheap and could land in the current workstream; item 1 is the architectural fork.
-
----
-
-## References
-
-**Statistics**
-
-- Dvoretzky, A., Kiefer, J., Wolfowitz, J. (1956). *Asymptotic minimax character of the sample distribution function*. Ann. Math. Statist. 27(3). — the DKW inequality.
-- Massart, P. (1990). *The tight constant in the Dvoretzky–Kiefer–Wolfowitz inequality*. Ann. Probab. 18(3). — gives `n ≥ ln(2/δ)/(2ε²)`.
-- Good, I. J. (1953). *The population frequencies of species and the estimation of population parameters*. Biometrika 40. — Good–Turing missing mass, the per-column "unseen categories" diagnostic.
-
-**Synthetic tabular generation**
-
-- Xu, L. et al. (2019). *Modeling Tabular Data using Conditional GAN* (CTGAN). NeurIPS. [arXiv:1907.00503](https://arxiv.org/abs/1907.00503)
-- Borisov, V. et al. (2023). *Language Models are Realistic Tabular Data Generators* (GReaT). ICLR. [arXiv:2210.06280](https://arxiv.org/abs/2210.06280) — the row-serialization scheme `rag_chunks` reuses.
-- Seedat, N. et al. (2024). *Curated LLM: Synergy of LLMs and Data Curation for tabular augmentation in low-data regimes*. [arXiv:2312.12112](https://arxiv.org/abs/2312.12112) — few-shot LLM elicitation, the pool-inference family.
-- [Synthetic Tabular Generators Fail to Preserve Behavioral Fraud Patterns](https://arxiv.org/pdf/2604.13125) — temporal/velocity/multi-account limits no sample size fixes.
-- [ydata CTGAN guidance](https://docs.synthetic.ydata.ai/latest/synthetic_data/single_table/ctgan_example/) · [SDV evaluation overview](https://medium.com/towards-data-engineering/generating-comparing-and-evaluating-synthetic-tabular-data-with-sdv-1198e97c8603) · [privacy–utility tradeoffs in synthetic data (further reading)](https://arxiv.org/pdf/2506.11026)
-
-**Platform**
-
-- [BigQuery table sampling (`TABLESAMPLE` = block sampling)](https://cloud.google.com/bigquery/docs/table-sampling)
-- [BigQuery approximate aggregate functions](https://cloud.google.com/bigquery/docs/reference/standard-sql/approximate_aggregate_functions) (`APPROX_QUANTILES`, `APPROX_TOP_COUNT`, `APPROX_COUNT_DISTINCT`)
-- [Dataflow quotas & limits](https://cloud.google.com/dataflow/quotas) (job-graph size — the `beam.Create` ceiling)
-- [FAISS: guidelines on index choice](https://github.com/facebookresearch/faiss/wiki) (flat/exact below ~50k vectors)
-
-**Internal**
-
-- [ADR 0005 — live SELECT reference data](../adr/0005-live-select-reference-data.md) · [ADR 0013 — distribution-estimator spine](../adr/0013-distribution-estimator-spine.md) · [ADR 0017 — custom RAG layer](../adr/0017-custom-rag-layer-over-beam-ml-rag.md)
-- `packages/sdfb-beam/src/sdfb_beam/io/bq_sources.py` (sampling query + the 2026-07-15 contiguity-skew postmortem) · `packages/sdfb-beam/src/sdfb_beam/rag/population.py` (scope rationale) · `packages/sdfb-core/src/sdfb_core/engines/b1_rag/engine.py` (`_MAX_EMBED_ROWS`, pool caps)
-- Figures: generated 2026-07-24 (matplotlib; DKW/coverage/tail/collision formulas as titled), sources in `docs/designs/assets/`.
+Code: [`io/bq_sources.py::load_reference_rows`](../../packages/sdfb-beam/src/sdfb_beam/io/bq_sources.py).
+**Full text:** [this page at v0.14.0](https://github.com/albertols/synthetic-llm-dataflow-bigquery/blob/v0.14.0/docs/designs/2026-07-24-reference-sample-scaling.md).

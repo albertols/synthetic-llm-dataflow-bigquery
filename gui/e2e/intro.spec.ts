@@ -53,20 +53,21 @@ async function switchTheme(page: Page, projectName: string, to: "light" | "dark"
   await expect(page.locator("html")).toHaveAttribute("data-theme", to);
 }
 
-/** Brings every lazy piece (figures, both mermaid diagrams) into view so it renders, then returns to the top. */
+/** Resolves to true when the package map's image has decoded. */
+const packageMapLoaded = (page: Page) =>
+  page
+    .locator("#packages figure img")
+    .evaluate((img: HTMLImageElement) => img.decode().then(() => img.naturalWidth > 0));
+
+/** Brings every lazy piece (figures, the package map) into view so it renders, then returns to the top. */
 async function renderEverything(page: Page) {
   const height = await page.evaluate(() => document.body.scrollHeight);
   for (let y = 0; y < height; y += 500) {
     await page.evaluate((top) => window.scrollTo(0, top), y);
     await page.waitForTimeout(80);
   }
-  for (const [target, diagram] of [
-    ["article[data-section='12']", "#how-it-works svg[id^='mermaid']"],
-    ["#packages figure", "#packages svg[id^='mermaid']"],
-  ] as const) {
-    await page.locator(target).scrollIntoViewIfNeeded();
-    await expect(page.locator(diagram)).toHaveCount(1, { timeout: 30_000 });
-  }
+  await page.locator("#packages figure").scrollIntoViewIfNeeded();
+  await expect(packageMapLoaded(page)).resolves.toBe(true);
   await page.evaluate(() => window.scrollTo(0, 0));
 }
 
@@ -122,10 +123,10 @@ test("How it works quotes DESIGN.md with figures that load and carry provenance"
   const cards = page.getByRole("list", { name: "DESIGN.md sections" }).getByRole("article");
   await expect(cards).toHaveCount(12);
   await expect(cards.first()).toContainText(
-    "one Dataflow job reads a bounded sample, touches the GPU a bounded number of times, and writes validated rows; nothing leaves the project.",
+    "one Dataflow job reads a bounded sample, calls the GPU a bounded number of times and writes validated rows. Nothing leaves the project.",
   );
   await expect(page.locator("article[data-section='11']")).toContainText(
-    "evaluation is a separate CPU job, after generation, that scores each unit of the synthetic data against the full source",
+    "a separate CPU job scores the landed tables against the full source. It never fails the generation run.",
   );
 
   await renderEverything(page);
@@ -166,13 +167,8 @@ test("reduced motion gets the rail at rest, fully lit; otherwise it plays and pa
     .locator("li[data-stage]")
     .evaluateAll((items) => items.map((li) => li.getAttribute("data-lit")));
   expect(lit).toEqual(Array(9).fill("true"));
-  // Mermaid lays out at its natural size under reduced motion too (globals.css exempts mermaid's SVG).
   await page.locator("#packages figure").scrollIntoViewIfNeeded();
-  const diagram = page.locator("#packages svg[id^='mermaid']");
-  await expect(diagram).toHaveCount(1, { timeout: 30_000 });
-  const viewBoxWidth = Number(((await diagram.getAttribute("viewBox")) ?? "").split(" ")[2]);
-  expect(viewBoxWidth).toBeGreaterThan(0);
-  expect(viewBoxWidth).toBeLessThan(2000);
+  await expect(packageMapLoaded(page)).resolves.toBe(true);
 
   await page.emulateMedia({ reducedMotion: "no-preference" });
   await page.goto("/");

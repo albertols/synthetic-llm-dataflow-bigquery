@@ -19,7 +19,6 @@ import { EmptyState } from "@/components/EmptyState";
 import { Formula } from "@/components/Formula";
 import { InfoHint } from "@/components/InfoHint";
 import { LEVEL_ORDER, LevelChip } from "@/components/LevelChip";
-import { Mermaid } from "@/components/Mermaid";
 import { PageHeader } from "@/components/PageHeader";
 import { SourceLink } from "@/components/SourceLink";
 import { StatusPill } from "@/components/StatusPill";
@@ -329,12 +328,6 @@ function ChartEventsDemo() {
     />
   );
 }
-
-const GUI_FLOW = `flowchart LR
-  WEB["browser app<br/>holds no credentials"] -->|"query name + parameters"| BFF["local BFF<br/>named queries only"]
-  BFF -->|"DATA_SOURCE=bigquery"| CAP["dry run + bytes cap"]
-  CAP -->|"read-only SELECT"| BQ[("project tables")]
-  BFF -->|"DATA_SOURCE=mock"| MOCK[("seeded mock fixtures")]`;
 
 const ENGINES = [
   { value: "b1", label: "b1 — RAG", description: "retrieval-augmented engine" },
@@ -675,13 +668,6 @@ export function KitPage() {
         description="deck.gl OrbitView on one canvas, disposed on route leave, with a labelled fallback when WebGL2 is missing or lost."
       >
         <DeckDemo />
-      </Section>
-
-      <Section id="kit-mermaid" title="Mermaid">
-        <Mermaid
-          chart={GUI_FLOW}
-          ariaLabel="The browser names a query; the BFF runs it against BigQuery under a bytes cap, or serves mock fixtures."
-        />
       </Section>
 
       <Section id="kit-states" title="Empty and loading states">

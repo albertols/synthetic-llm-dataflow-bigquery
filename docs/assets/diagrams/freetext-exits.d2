@@ -1,0 +1,55 @@
+# Claim: a free-text column takes the first exit that fits, and only the
+# last one calls the model.
+# Code: sdfb_core/engines/b1_rag/engine.py::_route_one, _sample_free_text,
+#       _draws_from_expansion, _build_free_text_pools
+...@_style
+grid-rows: 5
+grid-columns: 2
+horizontal-gap: 90
+vertical-gap: 36
+
+q1: "Constraint, and\nbinary data?" {class: data}
+e1: "Byte template\nliteral prefix, random tail" {
+  class: [code; small-icon]
+  width: 370
+  icon: ../icons/dice.svg
+}
+q2: "Pattern that can\nbe sampled?" {class: data}
+e2: "Pattern sampler\nevery value matches" {
+  class: [code; small-icon]
+  width: 370
+  icon: ../icons/pattern.svg
+}
+q3: "Identifier shape?" {class: data}
+e3: "Identifier sampler\nmasks and position alphabets" {
+  class: [code; small-icon]
+  width: 370
+  icon: ../icons/fingerprint.svg
+}
+q4: "No constraint, and\nvalues fit templates?" {class: data}
+e4: "Shape mix\nobserved shapes, new content" {
+  class: [code; small-icon]
+  width: 370
+  icon: ../icons/shuffle.svg
+}
+q5: "Everything else" {class: data}
+e5: "LLM pool\nat most 512 values, built once" {
+  class: [vllm; small-icon]
+  width: 370
+  icon: ../icons/vLLM-Logo.png
+}
+q1 -> e1: "yes" {class: flow}
+q2 -> e2: "yes" {class: flow}
+q3 -> e3: "yes" {class: flow}
+q4 -> e4: "yes" {class: flow}
+q5 -> e5: {class: flow}
+q1 -> q2: "no" {class: flow}
+q2 -> q3: "no" {class: flow}
+q3 -> q4: "no" {class: flow}
+q4 -> q5: "no" {class: flow}
+legend: "" {
+  class: legend
+  near: bottom-center
+  a: "No model" {class: [code; key]}
+  b: "Calls the model" {class: [vllm; key]}
+}

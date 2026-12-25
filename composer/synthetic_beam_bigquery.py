@@ -21,7 +21,7 @@ folder: `sdfb_batches.py` (the launch helpers; Composer cannot import
 sdfb-core), `generator.yaml` (sdfb-core's defaults: the file
 `config/generator.yaml` links to, copied byte for byte) and `sdfb_env.yaml`
 (the env overlay: of these four files, the only one the workflow runs its
-`sed` over; docs/RUN_PLAYBOOK.md §0b is the recipe). At parse time
+`sed` over; docs/DEPLOY_WORKFLOWS.md is the recipe). At parse time
 `sdfb_batches.load_layers` reads the two YAML files from
 this file's folder: every param default is generator.yaml overlaid with
 `sdfb_env.yaml`'s `config:`, and the DAG's id
@@ -857,8 +857,9 @@ default_dag_params = {
             "(default) = code-like columns (no whitespace, >=2 "
             "varying positions) draw fresh values from their "
             "observed shape mix — distinct scales with rows, shape "
-            "precision stays 1.0 by construction. all = additionally "
-            "mutates digit runs inside texty pool draws. Zero LLM "
+            "precision stays 1.0 by construction. all = every "
+            "free-text column does: prose then repeats source "
+            "texts, so use it for codes only. Zero LLM "
             "calls added on every setting.",
         ),
     "prompt_constraints":
@@ -896,8 +897,8 @@ default_dag_params = {
             type="string",
             enum=["sample", "off"],
             description="Per-column source_table_stats from the reference "
-            "sample, computed driver-side before the graph (WS8 "
-            "spec WS-B; zero DAG cost). Ignored table-write-wise "
+            "sample, computed driver-side before the graph (ADR "
+            "0022; zero DAG cost). Ignored table-write-wise "
             "when the overlay leaves io.source_stats_table empty.",
         ),
     "fk_parent_landing":

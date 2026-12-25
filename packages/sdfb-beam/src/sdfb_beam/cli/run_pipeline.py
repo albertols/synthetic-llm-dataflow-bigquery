@@ -37,8 +37,9 @@ REFs:
 Design: docs/DESIGN.md §2 Engines; §3 Serving; §4 Relational generation;
 §5 Fidelity; §6 Throughput; §7 Validation and the dead-letter queue;
 §8 Configuration; §11 Evaluation (sdfb-evaluation)
-(ADR 0019, 0022, 0023, 0024, 0027, 0028, 0029, 0030, 0031, 0032, 0034, 0035,
-0036, 0037, 0038, 0039, 0043, 0044, 0045, 0046, 0047, 0050, 0051, 0054, 0055).
+(ADR 0019, 0022, 0023, 0024, 0026, 0027, 0028, 0029, 0030, 0031, 0032, 0034,
+0035, 0036, 0037, 0038, 0039, 0043, 0044, 0045, 0046, 0047, 0050, 0051, 0054,
+0055).
 """
 
 # Heavy or optional dependencies are imported lazily, where they are used.
@@ -599,11 +600,12 @@ def parse_args(  # noqa: PLR0915 — one flat list of flags; splitting it hides 
       "--freetext_expansion",
       choices=["off", "identifiers", "all"],
       help="Shape-preserving expander for free-text columns "
-      "(2026-08-05 spec C3). off = pool draws only "
+      "(ADR 0026). off = pool draws only "
       "(distinct capped at pool size). identifiers "
       "(default) = code-like columns expand from their "
-      "observed shape mix. all = also mutate digit runs "
-      "inside texty pool draws. Never adds an LLM call. "
+      "observed shape mix. all = every free-text column "
+      "does: prose then repeats source texts, so use it "
+      "for codes only. Never adds an LLM call. "
       "Mode-by-mode panels, guarantees and trade-offs: "
       "docs/designs/2026-08-05-freetext-expansion-modes.md")
   p.add_argument(

@@ -1,0 +1,38 @@
+# Claim: one image and one template run two jobs; the evaluation only reads
+# what the generation landed, and never fails it.
+# Code: docker/flex_entry.py; packages/sdfb-evaluation/src/sdfb_evaluation/
+...@_style
+direction: down
+
+template: "One Flex Template\nflex_entry.py reads sdfb_job" {class: gcp}
+gen: "Generation job\nGPU workers" {
+  class: [beam; with-icon]
+  width: 250
+  icon: ../icons/beam-firefly-mascot.png
+}
+eval: "Evaluation job\nCPU workers" {
+  class: [beam; with-icon]
+  width: 250
+  icon: ../icons/beam-firefly-mascot.png
+}
+landing: "Landing tables" {
+  class: [gcp; with-icon]
+  width: 230
+  icon: ../icons/BigQuery-512-color.svg
+}
+source: "Source tables" {
+  class: [gcp; with-icon]
+  width: 230
+  icon: ../icons/BigQuery-512-color.svg
+}
+out: "evaluation_* tables\nmetrics and verdicts" {
+  class: [gcp; with-icon]
+  width: 290
+  icon: ../icons/BigQuery-512-color.svg
+}
+template -> gen: "not set" {class: flow}
+template -> eval: "evaluation" {class: flow}
+gen -> landing: "rows" {class: flow}
+landing -> eval: {class: flow}
+source -> eval: {class: flow}
+eval -> out: {class: flow}

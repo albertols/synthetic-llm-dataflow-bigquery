@@ -1,0 +1,44 @@
+# Claim: a batch holds whole components; a table that fails takes its
+# component with it, the others land, and the DAG reports the failure.
+# Code: sdfb_core/launch/batches.py::plan_batches;
+#       sdfb_beam/cli/run_pipeline.py::_prep_relational_specs;
+#       composer/sdfb_batches.py::verdict_banner
+...@_style
+direction: down
+
+model: "Relationship model\ntables with enabled: true" {
+  class: [data; with-icon]
+  width: 310
+  icon: ../icons/file.svg
+}
+plan: "Plan batches\nat most K tables" {
+  class: [code; small-icon]
+  width: 230
+  icon: ../icons/cut.svg
+}
+b0: "Batch job 0" {
+  class: [beam; group]
+  a: "accounts, logins\nPASSED" {class: data}
+  b: "rates\nFAILED_BLOCKER, landed" {class: data}
+}
+b1: "Batch job 1" {
+  class: [beam; group]
+  a: "orders, items\nFAILED_PREFLIGHT, skipped" {class: data}
+  b: "events\nPASSED" {class: data}
+}
+runs: "validation_runs\none verdict per table" {
+  class: [gcp; with-icon]
+  width: 280
+  icon: ../icons/BigQuery-512-color.svg
+}
+report: "Airflow task\nfails and names each table" {
+  class: [gcp; small-icon]
+  width: 290
+  icon: ../icons/airflow-pinwheel.png
+}
+model -> plan: {class: flow}
+plan -> b0: {class: flow}
+plan -> b1: {class: flow}
+b0 -> runs: {class: flow}
+b1 -> runs: {class: flow}
+runs -> report: "after every batch" {class: wait}

@@ -62,6 +62,7 @@ _REPO_ROOT = _HERE.parents[1]
 # Anchored on `](` so the target behind a badge image is seen as well:
 # `[![License](https://img…)](LICENSE)` holds two targets.
 _LINK = re.compile(r"(\]\()([^)\s]+)(\))")
+_IMAGE_ALT = re.compile(r"!\[[^\[\]]*$")
 _SCRIPT_REF = re.compile(r'"scripts"((?:\s*/\s*"[^"]+")+)')
 _PLACEHOLDER = re.compile(r"\{(ref|sha|short_sha|prev_sha|compare_url|"
                           r"changelog|gates_table|cloud_status|source_repo|"
@@ -353,7 +354,8 @@ def rewrite_links(root: Path,
 
   A link resolves when its target exists in `root` or already in the DSG
   checkout. Otherwise a target inside the pipeline dir becomes a URL to
-  the golden source at `sha`; anything else is reported as broken.
+  the golden source at `sha`; anything else is reported as broken. So is
+  an image that does not ship: its URL would open a page, not show a figure.
 
   Only the DSG's own files count in the checkout. Links are rewritten before
   the owned paths are replaced, so whatever the previous sync shipped there
@@ -391,6 +393,10 @@ def rewrite_links(root: Path,
             posixpath.join(posixpath.dirname(rel_md), path))
         if not resolved.startswith("../") and ((root / resolved).exists() or
                                                in_dsg(resolved)):
+          return m.group(0)
+        if _IMAGE_ALT.search(m.string, 0, m.start()):
+          broken.append(f"{rel_md} -> {target} (a figure that does not ship: "
+                        "add it to dsg/manifest.yaml)")
           return m.group(0)
         source_rel = resolved[len(pipe_prefix):] if resolved.startswith(
             pipe_prefix) else None

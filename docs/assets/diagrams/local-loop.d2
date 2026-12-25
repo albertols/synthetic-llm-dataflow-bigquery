@@ -1,0 +1,38 @@
+# Claim: one loop run launches, evaluates offline and prints a scoreboard; the
+# ledger keeps the run, and the run history serves it to the GUI.
+# Code: scripts/local/loop.py, scripts/local/history.py, stack.sh gui
+...@_style
+direction: down
+
+launch: "Launch\nrun_local.py" {
+  class: [beam; with-icon]
+  icon: ../icons/beam-firefly-mascot.png
+}
+bq: "BigQuery emulator\nsource and landed rows" {
+  class: [gcp; with-icon]
+  icon: ../icons/BigQuery-512-color.svg
+}
+eval: "sdfb-eval, offline\nscores landed against source" {
+  class: [beam; with-icon]
+  icon: ../icons/beam-firefly-mascot.png
+}
+score: "Scoreboard\nruns/local_loop/" {
+  class: [data; with-icon]
+  icon: ../icons/file.svg
+  width: 290
+}
+ledger: "Ledger\nruns/local_history/" {
+  class: [data; with-icon]
+  icon: ../icons/folder.svg
+  width: 290
+}
+history: "Run history emulator\nthe GUI reads it" {
+  class: [gcp; with-icon]
+  icon: ../icons/BigQuery-512-color.svg
+  width: 290
+}
+launch -> bq: "lands rows" {class: flow}
+bq -> eval: "both tables" {class: flow}
+eval -> score: "prints" {class: flow}
+eval -> ledger: "keeps every run" {class: flow}
+ledger -> history: "publishes" {class: flow}

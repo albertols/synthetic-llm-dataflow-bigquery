@@ -92,10 +92,6 @@ describe("How it works cards", () => {
       if (card.visual.kind === "image" && card.visual.caption) {
         expect(source("docs/DESIGN.md"), `§${card.number} caption`).toContain(card.visual.caption);
       }
-      if (card.visual.kind === "mermaid") {
-        expect(DESIGN_RAW, `§${card.number} diagram`).toContain(card.visual.chart);
-        if (card.visual.caption) expect(source("docs/DESIGN.md")).toContain(card.visual.caption);
-      }
     }
   });
 

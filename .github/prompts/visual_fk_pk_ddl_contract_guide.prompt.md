@@ -1,19 +1,15 @@
 ---
 mode: agent
 description: >
-  Resolve the relational model from config/relationships/ (ADR 0032 —
-  PK, FK edges enforced vs documented, identity, enabled/disabled) and
-  the per-column llm_prompt_constraint clauses from the landing
-  dataset's COLUMN descriptions (default: synthetic_data), then produce
-  a timestamped VISUAL contract-guide snapshot:
-  the relationship card + mermaid diagram, per-table facts, and a
-  closing table of every table.field's description + constraint clause.
-  Written twice: runs/ddl_contract_guides/<STAMP>/real/
-  (verbatim names, local-only) and .../oss/ (aliases from the history
-  mappings registry, shareable, leak-scanned). ADC access to the target
-  GCP project is a PREREQUISITE and is verified first. Parsing and graph
-  resolution ALWAYS go through the repo's own tooling
-  (sdfb_core.contracts.*) — never hand-parse a model or a clause.
+  Produce a timestamped VISUAL snapshot of the contract layer: the relational
+  model from config/relationships/ (ADR 0032 — PK, FK edges enforced vs
+  documented, identity, enabled/disabled) and the per-column
+  llm_prompt_constraint clauses from the landing dataset's COLUMN descriptions.
+  Written twice: runs/ddl_contract_guides/<STAMP>/real/ (verbatim names,
+  local-only) and .../oss/ (registry aliases, shareable, leak-scanned). ADC
+  access to the target GCP project is a PREREQUISITE and is verified first.
+  Parsing and graph resolution ALWAYS go through sdfb_core.contracts.* — never
+  hand-parse a model or a clause.
 ---
 
 # /visual_fk_pk_ddl_contract_guide — Visual FK/PK DDL-contract snapshot
@@ -38,10 +34,9 @@ runs/ddl_contract_guides/<YYYY_MM_DD_HH_MM>/
 `runs/` is gitignored: `real/` is safe by construction and
 must NEVER be committed or shared; `oss/` is the hand-off artifact.
 
-This is a **repeated action** (re-run after every Terraform contract
-change). Be deterministic, show what the dataset actually declares,
-never invent an edge, and keep everything **generic** — no project,
-dataset, table, or column name is hard-coded.
+Re-run it after every Terraform contract change. Be deterministic, show what
+the dataset actually declares, never invent an edge, and keep everything
+**generic**.
 
 ---
 
@@ -71,7 +66,7 @@ against BigQuery metadata (INFORMATION_SCHEMA) — no table data is read.
 ## Step 1 — Scan ALL descriptions in the dataset (two queries, no loops)
 
 ```bash
-# Table descriptions are PROSE only now (ADR 0032) — collected for the
+# Table descriptions are PROSE only (ADR 0032) — collected for the
 # per-table sections, never parsed for relational structure.
 bq query --project_id="$PROJECT" --use_legacy_sql=false --format=json "
   SELECT table_name, option_value AS description
@@ -196,8 +191,8 @@ Document contract, in this order:
 4. **Components** — list each component's tables (`registry.component`):
    this is exactly what a scenario-2 launch of any member would
    generate. Flag any component containing near-duplicate table names
-   (e.g. legacy twins of renamed tables) — the 2026-08-22 run
-   double-generated because stale twins stayed in the dataset. Also flag
+   (e.g. legacy twins of renamed tables): a stale twin in the dataset is
+   generated twice. Also flag
    any table the MODEL declares that is missing from the dataset.
 5. **Closing field table** (MANDATORY, every table, every field —
    identical column set in `real/` and `oss/`):
