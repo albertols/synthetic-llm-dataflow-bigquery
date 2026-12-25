@@ -8,7 +8,6 @@ import { ArrowRight, CircleDashed, Maximize2 } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
 import { InfoHint } from "@/components/InfoHint";
-import { Mermaid } from "@/components/Mermaid";
 import {
   Dialog,
   DialogContent,
@@ -22,7 +21,6 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/cn";
 import { formatBytes } from "@/lib/format";
 import { repoBlobUrl } from "@/lib/links";
-import { useInViewOnce } from "@/lib/useInViewOnce";
 
 import { ADRS, adrUrl, adrsForSection, findAdr, plainTitle } from "../content/adrs";
 import {
@@ -154,8 +152,6 @@ function SectionVisualSlot({ section }: { section: DesignSection }) {
   switch (visual.kind) {
     case "image":
       return <FigureButton visual={visual} section={section} />;
-    case "mermaid":
-      return <MermaidSlot chart={visual.chart} ariaLabel={visual.ariaLabel} />;
     case "adr-map":
       return <AdrMapVisual />;
     case "figure-mosaic":
@@ -302,27 +298,6 @@ function ProvenanceDetails({
         ))}
       </dl>
       {entry.attribution ? <p className="text-xs text-text-3">{entry.attribution}</p> : null}
-    </div>
-  );
-}
-
-function MermaidSlot({ chart, ariaLabel }: { chart: string; ariaLabel: string }) {
-  const [ref, seen] = useInViewOnce<HTMLDivElement>();
-  return (
-    <div
-      ref={ref}
-      className="flex min-h-48 w-full items-center justify-center border-b border-border bg-surface-2 p-2 md:aspect-[16/10] md:overflow-hidden"
-    >
-      {seen ? (
-        <Mermaid
-          chart={chart}
-          narrowDirection="TB"
-          ariaLabel={ariaLabel}
-          className="w-full border-0 bg-transparent p-0"
-        />
-      ) : (
-        <Skeleton className="h-44 w-full" />
-      )}
     </div>
   );
 }

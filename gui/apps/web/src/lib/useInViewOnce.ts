@@ -6,7 +6,7 @@ import { useEffect, useRef, useState, type RefObject } from "react";
  * IntersectionObserver (tests, old browsers) it is true at once.
  *
  *   const [ref, seen] = useInViewOnce<HTMLDivElement>();
- *   return <div ref={ref}>{seen ? <Mermaid … /> : <Skeleton … />}</div>;
+ *   return <div ref={ref}>{seen ? <Chart … /> : <Skeleton … />}</div>;
  */
 export function useInViewOnce<T extends Element>(margin = "600px"): [RefObject<T | null>, boolean] {
   const ref = useRef<T>(null);

@@ -14,8 +14,8 @@ hypothesis, and what the smallest change is.
 ## Scope
 
 - **Inputs (only these):** `runs/evaluation_reports/<REPORT_ID>/oss/`
-  (`handoff.md` first, then `findings.json`, then `evaluation_digest.json`;
-  `evaluation_probes.json` and `row_review.json` when present), the
+  (`handoff.md` first, then `findings.json`, then `evaluation_digest.json`,
+  then `evaluation_probes.json` and `row_review.json` when present). Also the
   validation bundles `runs/<JOB_ID>/oss/` that `handoff.md` names, and this
   repository. Names are aliases (`A_TABLE`, `A_COL_007`, `MODEL_01`) shared
   with the validation bundles; never try to decode them.
@@ -23,54 +23,69 @@ hypothesis, and what the smallest change is.
   `Grep` it (`"scope": "systemic"`, `"engine": "b1_rag", "level": "pair"`,
   a finding's metric id) and `Read` the lines you need.
 - **Contract of the inputs:**
-  `.github/prompts/end_to_end_evaluation_report_generation.prompt.md` —
-  the rubric (Step 3), the premises P1 to P9 with their grep anchors
-  (Step 2), the lever map and the themes T1 to T6 (Step 7), the finding
-  schema (Step 8). Read those four parts before the bundle.
+  `.github/prompts/end_to_end_evaluation_report_generation.prompt.md`. Read
+  four parts of it before the bundle:
+  - Step 2: the premises P1 to P9 with their grep anchors
+  - Step 3: the rubric
+  - Step 7: the lever map and the themes T1 to T6
+  - Step 8: the finding schema
 
 ## What you do, in order
 
 1. **Premises.** Re-run each anchor of P1 to P9 with `Grep` in *this*
-   checkout. The data side ran another commit: `findings.json` lists its
+   checkout. The data side ran another commit. `findings.json` lists its
    `stale_premises`, and each evaluation's `generator_version` ends with the
-   generator's short sha. A premise present there and gone here (or the
-   reverse) is the first thing you report — a fix may already exist.
+   generator's short sha. **Report first a premise that is there and gone here,
+   or the reverse:** a fix may already exist.
 2. **Hypotheses**, most severe first. For each finding locate the code that
-   produces the behaviour and give a verdict: `confirmed` (file:line and the
-   symbol that does it), `refuted` (the code does something else: say what),
-   or `undetermined` (what you would need to read or measure). An
-   `alternatives` entry of the finding that the code rules out is worth one
+   produces the behaviour and give a verdict:
+   - `confirmed`: file:line and the symbol that does it;
+   - `refuted`: the code does something else, say what;
+   - `undetermined`: what you would need to read or measure.
+
+   An `alternatives` entry of the finding that the code rules out is worth one
    line.
-3. **Quick wins.** For each `knob`: the key path exists in
-   `config/generator.yaml`, the engine in the finding actually reads it
-   (a knob only one engine consumes is a common miss), and the `to` value is
-   legal. For each `constraint`: the key is one
-   `sdfb_core/contracts/prompt_constraint.py` parses and the column's route
-   lets it act. For each `model_contract` and `evaluation_setup` item: the
-   flag or field exists. Mark each `ready`, `needs a change` (which) or
+3. **Quick wins.** Check each item:
+   - `knob`: the key path exists in `config/generator.yaml` and the `to` value
+     is legal. The engine in the finding reads it: a knob that only one engine
+     consumes is a common miss.
+   - `constraint`: `sdfb_core/contracts/prompt_constraint.py` parses the key, and
+     the column's route lets it act.
+   - `model_contract`, `evaluation_setup`: the flag or field exists.
+
+   Mark each `ready`, `needs a change` (which) or
    `cannot work` (why).
 4. **Code-level backlog.** Group the `engine_code`, `source_stats` and
-   `evaluator` findings by theme. Per item: the seam (file and symbol), the
-   smallest change that would move the acceptance metric, what it must not
-   break (the hard constraints and anti-patterns of `CLAUDE.md`: engines stay
-   in `sdfb-core` without Beam; build in `setup()`, never per row; no new
-   flag for a hypothetical case), the privacy or throughput cost you can see
-   in the code, and the ADR that already decided or deferred it. Rank by
-   tables touched and severity over effort (`S`, `M`, `L`).
+   `evaluator` findings by theme. Per item, write:
+   - the seam (file and symbol);
+   - the smallest change that would move the acceptance metric;
+   - what it must not break: the hard constraints and anti-patterns of
+     `CLAUDE.md`. Engines stay in `sdfb-core` without Beam. Build in `setup()`,
+     never per row. No new flag for a hypothetical case;
+   - the privacy or throughput cost you can see in the code;
+   - the ADR that already decided or deferred it.
+
+   Rank by tables touched and severity over effort (`S`, `M`, `L`).
 5. **Blind spots.** For each `not_measured` entry that a probe or the row
-   review supports, sketch the catalogue metric that would own it (level,
-   family, direction, what its baseline would be), following the order of
+   review supports, sketch the catalogue metric that would own it: level,
+   family, direction and baseline. Follow the order of
    `.claude/skills/evaluation-framework/SKILL.md` § Extending the catalogue.
 6. **Questions back.** What the data side should measure next, each as an
    exact digest query, probe or re-evaluation — never "investigate further".
 
 ## Output
 
-`runs/evaluation_reports/<REPORT_ID>/oss/interpretation.md`, in alias space:
-the premise check, a verdict table (finding id, verdict, file:line), the
-quick wins with their status, the ranked backlog, the catalogue sketches, the
-questions back, and one closing line with the single change you would make
-first and the metric that would prove it.
+Write `runs/evaluation_reports/<REPORT_ID>/oss/interpretation.md`, in alias
+space, with these parts:
+
+1. the premise check
+2. a verdict table (finding id, verdict, file:line)
+3. the quick wins with their status
+4. the ranked backlog
+5. the catalogue sketches
+6. the questions back
+7. one closing line: the single change you would make first, and the metric that
+   would prove it
 
 ## Rules
 
@@ -82,8 +97,9 @@ first and the metric that would prove it.
 - **A hypothesis the code refutes is a result**, not a failure of the
   report. Say it plainly and early.
 - **Never "b2_library" without its backend**: the bundle labels runs
-  `b2_library[empirical]` or `b2_library[backend unverified]`; a finding on
-  the first says nothing about the sdgx model.
+  `b2_library[copula]`, `b2_library[empirical]`, `b2_library[sdgx_ctgan]` or
+  `b2_library[backend unverified]`; a finding on one says nothing about
+  another.
 
 ## NOT in scope
 

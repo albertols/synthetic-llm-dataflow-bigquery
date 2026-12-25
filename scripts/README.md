@@ -1,25 +1,39 @@
-# scripts/ — scoped script layout
+# scripts/
 
-Every script lives under `scripts/<scope>/`. New scripts NEVER land at the
-root. Current scopes:
+Every script lives in `scripts/<scope>/`. **New scripts never land at the root.** The docstring of a script, or its `--help`, is its manual.
 
-| Scope | Owns |
-|---|---|
-| `doc/` | figure/report generators for documentation (`make_<topic>_figures.py`; see `.claude/skills/visual-first-documentation/SKILL.md`), `probe_sdgx_compat.py` (a self-contained `uv run --script` probe with its own inline dependencies; prints the evidence table of the B.2 backend assessment) and `sync_design_refs.py` (the generated `Design:` docstring line that maps a module's ADR citations to `docs/DESIGN.md` sections, also in CI) |
-| `ci/` | `run_gates.py` runs the `run:` steps of `.github/workflows/ci.yml` on this machine, each with its own exit status, and ends in one verdict (`ALL N GATES PASSED`, `FAILED`, or `INCOMPLETE` when a gate could not run or only a subset ran); logs in `runs/gates/` |
-| `composer/` | the Composer DAGs under a real Airflow 2.10.5 (own Python 3.11 venv, recipe in the docstring): `check_dags.py` imports the DAG folder into a `DagBag`, runs `dag.test()` per scenario, each in its own process, with the Google calls patched and writes the Dataflow launch bodies (master's are the goldens `packages/sdfb-tests/tests/fixtures/config_parity/dag_bodies_master.json` and `dag_param_defaults_master.json`) |
-| `config/` | generator-config tools (master goldens capture: `capture_master_goldens.py`; `config_digest.py` prints a config file's digest — ADR 0044) |
-| `e2e/` | integration-test analysis, GCP probes, sample fetch, crosschecks, redaction; `evaluation_digest.py` (one or many stored evaluations → a deterministic digest whose `oss/` twin is aliased for every table, plus `show`, `scan` and `decode`) and `evaluation_probes.py` (opt-in, DEV-only probes of row coherence the metric catalogue does not measure), both driven by the evaluation report prompt |
-| `evaluation/` | tooling for the standalone `packages/sdfb-evaluation/` project: `make_parity_goldens.py` (root env; regenerates `packages/sdfb-evaluation/tests/fixtures/parity/goldens.json`, the two-sided golden file that pins the eval project's `sdfb_core`/`sdfb_beam` mirrors — `--check` verifies without writing) |
-| `launch/` | orchestrating launches from a checkout: `run_model.py` plans a whole relationships model into batch jobs exactly as the launcher does and runs them at most `launch.max_parallel_jobs` at a time (ADR 0045); `--dry_run` prints the plan |
-| `local/` | the Apple Silicon local stack (ADR 0047; commands in `docs/LOCAL_STACK.md`, setup in `MAC_SETUP_FROM_SCRATCH.md`): `bootstrap_macos.sh` (one-time installs, `--weights` for the model, `--data` for the public tables, `--open_data` for the open datasets), `stack.sh` (`up`/`status`/`logs`/`seed`/`reset`/`down` the BigQuery and GCS emulators of `compose.yaml`; `llm` runs the model server in the foreground), `public_data.py` (downloads the pinned `thelook_ecommerce` tables to `data/` and builds a referentially closed subset), `open_data.py` (five more open datasets, downloaded once with their terms on record: card payments, insurance claims, mortgage applications, and two Spanish public registers), `seed_emulators.py` (fixture tables, the public subset, the quality tables, an open dataset with `--open`), `relationships/` (relationship models over the public tables and over the three open pairs), `emulator_shims.py` (points this process's Google and Beam clients at the emulators; loopback only), `run_local.py` (the unchanged pipeline launcher on the local stack, single-table or `--relationships`), `serve_llm.py` (the server a launch would start, kept running), `peek.py` (read-only: tables, rows, runs, DLQ, key checks, bucket objects) and `bakeoff_servers.py` (measures a candidate local LLM server against the production request; raw results in `runs/local_bakeoff/`). Development only: nothing here ships in the image or the DSG copy |
-| `release/` | post-merge versioning + release reports (see `.github/workflows/release_tag_report.yaml`) |
-| `relationships/` | reading/rendering `config/relationships/` models offline (`card.py` prints exactly what a launch would plan — ADR 0032) |
-| `dsg/` | the Dataflow Solution Guides replica: `precheck.py` (sensitive-content gate, also in CI), `headers.py` (Apache-2.0 licence header on every source file, also in CI; the sync rewrites its holder line) and `sync.py` (golden source → DSG PR; ADR 0040, skill `.claude/skills/dsg-sync/`) |
+| Scope | For | Scripts |
+| :-- | :-- | :-- |
+| `ci/` | the gates of `ci.yml` on this machine, with one verdict | `run_gates.py`; logs in `runs/gates/` |
+| `composer/` | the Composer DAGs | `check_dags.py` runs them under Airflow 2.10.5; `sync_compatibility.py --fix` updates the DAG's copy of the compatibility registry (ADR 0055) |
+| `config/` | the generator config | `config_digest.py` prints a file's digest (ADR 0044); `capture_master_goldens.py` and `make_abbreviation_golden.py` write test goldens |
+| `doc/` | documents and figures (ADR 0057) | `render_diagrams.py`, `check_docs.py`, `sync_design_refs.py`; `render_generator_config.py` (ADR 0043) and `render_eval_catalogue.py`; one `make_<topic>_figures.py` per set of charts; `b1_rag_walkthrough.py`; `probe_sdgx_compat.py` |
+| `dsg/` | the Dataflow Solution Guides copy (ADR 0040) | `precheck.py` (sensitive content), `headers.py` (licence headers), `sync.py` (opens the pull request) |
+| `e2e/` | after a run on Dataflow: probe, analyse, bundle, redact | `e2e_gcp_probe.py`, `e2e_validation_analysis.py`, `e2e_bundle_export.py`, `e2e_fetch_samples.py`, `source_synthetic_stats_diff.py`, `freetext_crosscheck.py`, `build_full_report.py`; `evaluation_digest.py` and `evaluation_probes.py` for evaluations; `redaction.py`, `redact_doc.py` and `history_mappings.py` for private names |
+| `evaluation/` | the standalone evaluator | `make_parity_goldens.py` writes the file that keeps its copied modules equal to the generator's; `--check` only compares |
+| `gui/` | the GUI's contract with the Python code (ADR 0042) | `export_knobs.py`, `export_golden_fixtures.py`, `export_compare_golden.py`, `export_scoring_golden.py`, `export_sweep_golden.py` |
+| `launch/` | whole-model launches from a checkout (ADR 0045) | `run_model.py`; `--dry_run` prints the plan |
+| `local/` | the local stack on a Mac, for development only (ADR 0047) | see the next table |
+| `relationships/` | the relationship models, offline | `card.py` prints what a launch would plan (ADR 0032) |
+| `release/` | versions, release notes and release reports | `bump_generator_version.py`, `make_release_notes.py`, `make_release_report.py`, run by `.github/workflows/release_tag_report.yaml` |
+| `weights/` | the base models for `b5_nemo_safe_synthesizer` (ADR 0054) | `nemo_bases.py`: `list`, `probe`, `fetch`, `verify`; standard library only |
 
-Future scopes (`ddl/`, `gcp/`, `automation/`, …) are created on
-first need. Root-level scripts (`extract_ddl.py`, `deployment_prerequisites.py`,
-`derive_landing_schema.py`, `run_tableset.py`) are grandfathered and move to a scope when next touched.
+## `local/`
 
-Docs, prompts, agents and skills reference scripts by their scoped path.
-Tests load scripts via importlib from `packages/sdfb-tests/tests/unit/scripts/`.
+[`docs/LOCAL_STACK.md`](../docs/LOCAL_STACK.md) has the commands. Nothing here ships in the image or in the Dataflow Solution Guides copy, and nothing in `packages/` may import it.
+
+| For | Scripts |
+| :-- | :-- |
+| installation | `bootstrap_macos.sh` |
+| the emulators and the model server | `stack.sh`, `compose.yaml`, `emulator_shims.py`, `serve_llm.py` |
+| source tables | `seed_emulators.py`, `public_data.py`, `open_data.py`, `skew_scenarios.py`, `text_scenarios.py`, `relationships/` |
+| a launch, and what landed | `run_local.py`, `peek.py`, `on_emulators.py` |
+| the loop: launch, evaluate, compare | `loop.py`, `sweeps.py`, `history.py`, `row_checks.py`, `pools.py`, `runlock.py` |
+| measurements of the model server | `pool_ladder.py`, `guide_probe.py`, `bakeoff_servers.py` |
+
+## Rules
+
+- Create a new scope when you first need it.
+- Four older scripts are still at the root: `extract_ddl.py`, `deployment_prerequisites.py`, `derive_landing_schema.py` and `run_tableset.py`. Move one to a scope when you next change it.
+- Documents, prompts, agents and skills name a script by its scoped path.
+- Tests load scripts with `importlib`, from `packages/sdfb-tests/tests/unit/scripts/`.

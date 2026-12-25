@@ -1,40 +1,19 @@
-# 0016 — Personal-project images build on Cloud Build (ADR 0008 carve-out)
+# ADR 0016 — Personal-project images build on Cloud Build (ADR 0008 carve-out)
 
-Date: 2026-07-14
-Status: Accepted
+**Status:** ACCEPTED (2026-07-14). **Amends:** [ADR 0008](0008-ci-driven-builds.md), for the personal path only.
 
 ## Context
 
-ADR 0008 makes CI the only sanctioned image builder — its rationale is
-audited provenance, a shared layer cache and reproducible Linux runners. A
-personal, cost-capped GCP project (`public_cloud/deploy/gcp/`, see its
-[README](../../public_cloud/deploy/gcp/README.md)) now runs the T4 E2E
-matrix on its own. The dev laptop has no Docker (Intel Mac, macOS 12), the
-image is ~15–20 GB, and the organization's CI cannot push to a personal
-Artifact Registry.
+A personal, cost-capped GCP project runs the T4 end-to-end tests ([README](../../public_cloud/deploy/gcp/README.md)). ADR 0008 allows only CI to build images, for audited provenance, a shared layer cache and repeatable Linux runners. Here that rule has no builder: an organization's CI cannot push to a personal registry. A laptop is no way out either. The one in use had no Docker, and the image is about 15 to 20 GB.
 
 ## Decision
 
-For the **personal path only**, `gcloud builds submit` (Cloud Build) is the
-sanctioned builder (`public_cloud/deploy/gcp/06_build_image.sh` +
-`cloudbuild/build_image.yaml`). The mainline `docker/Dockerfile` is reused
-unmodified: it builds from public base images and bootstraps uv from PyPI,
-and `uv.lock` pins public `files.pythonhosted.org` URLs, so dependency
-resolution is unchanged. (An earlier revision retargeted a private
-package-index bootstrap line with a `sed` in the ephemeral Cloud Build
-workspace; the Dockerfile no longer needs it.) Local `docker build`/`push`
-remains forbidden on both paths.
+On the personal path, **Cloud Build is the builder** (`gcloud builds submit`, in `public_cloud/deploy/gcp/06_build_image.sh`). It uses `docker/Dockerfile` without changes, because the build needs only public base images, PyPI and the public URLs in `uv.lock`. An earlier revision replaced a private package index line with `sed` in the Cloud Build workspace. The Dockerfile no longer has that line. A local `docker build` or `docker push` stays forbidden on both paths.
 
 ## Consequences
 
-- ADR 0008's rule is unchanged for the CI path; zero mainline edits
-  (drift-guard test `test_tiers_matrix.py` protects the template contract
-  instead).
-- Personal images live only in the personal GAR repo (keep-newest-1 policy).
-- Two accepted deviations from the CI path's least-privilege defaults,
-  scoped to the personal path only: `run.googleapis.com` +
-  `eventarc.googleapis.com` are enabled (`01_bootstrap_project.sh`) because
-  the gen2 `billing-killswitch` Cloud Function requires them; and `BUILD_SA`
-  holds project-level `roles/storage.objectAdmin` (`02_iam.sh`) rather than
-  a bucket-scoped grant, because Cloud Build's auto-created source-staging
-  bucket doesn't exist yet when IAM is provisioned.
+- ADR 0008 stays the rule for the CI path. A test holds the launch tiers to the template's parameters (`test_tiers_matrix.py`).
+- Images live only in the personal Artifact Registry repository, which keeps the newest one.
+- The personal path accepts two wider permissions:
+  - `run.googleapis.com` and `eventarc.googleapis.com` are enabled, because the function that stops billing needs them.
+  - The build account holds `roles/storage.objectAdmin` on the project. The bucket that Cloud Build creates for sources does not exist yet when IAM is set.

@@ -13,7 +13,7 @@
 #  limitations under the License.
 """Per-column source-table stats from the reference sample.
 
-One computation, four consumers (2026-08-05 spec, WS-B): a compact
+One computation, four consumers (ADR 0022): a compact
 ``source_table_stats`` milestone, a GCS JSON artifact, BQ rows via
 ``stats_rows``, and human reports. Engines do NOT read these — they profile
 per worker from the same rows; this module is the driver/human view, so it

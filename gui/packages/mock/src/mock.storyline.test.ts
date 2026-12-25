@@ -42,6 +42,7 @@ import {
 
 import {
   ADJUSTED_EVALUATIONS,
+  SWEEP_SPECS,
   ADJUSTED_LAUNCH,
   ADJUSTED_MODEL,
   ADJUSTED_RELATIONSHIP_MODEL,
@@ -87,10 +88,16 @@ function profile(
   return found!.payload as Record<string, unknown>;
 }
 
+/** A sweeps-launch evaluation's own catalogue, when it names one. */
+const specCatalogue = (index: number) => {
+  const version = SWEEP_SPECS.find((s) => s.index === index)?.catalogueVersion;
+  return version ? { catalogueVersion: version } : {};
+};
+
 describe("the storyline", { timeout: 60_000 }, () => {
-  it("has 40 evaluations over 8 weeks, RUNNING then FINAL (plus the two of the adjusted-keys launch and the isolated-forest one)", () => {
+  it("has 40 evaluations over 8 weeks, RUNNING then FINAL (plus the two of the adjusted-keys launch, the isolated-forest one and the sweeps launches')", () => {
     expect(STORYLINE).toHaveLength(40);
-    expect(latest.size).toBe(STORYLINE.length + ADJUSTED_EVALUATIONS.length + 1);
+    expect(latest.size).toBe(STORYLINE.length + ADJUSTED_EVALUATIONS.length + 1 + SWEEP_SPECS.length);
     const dates = [...latest.values()].map((r) => r.evaluated_at).sort();
     expect(dates[0]!.slice(0, 10)).toBe("2026-08-03");
     expect(dates.at(-1)!.slice(0, 10)).toBe("2026-09-27");
@@ -145,11 +152,12 @@ describe("the storyline", { timeout: 60_000 }, () => {
   it("varies every generation parameter the GUI filters on", () => {
     const rows = [...latest.values()];
     const distinct = (f: (r: EvaluationDataHistoryRow) => unknown) => new Set(rows.map(f));
-    expect(distinct((r) => r.engine)).toEqual(new Set(["b1_rag", "b2_library"]));
+    // The sweeps launches add two engines of other branches (sweeps.ts): engine names come from the data.
+    expect(distinct((r) => r.engine)).toEqual(new Set(["b1_rag", "b2_library", "b3_diffusion", "b4_great"]));
     expect(distinct((r) => r.llm_model_uri).size).toBe(3);
     expect(distinct((r) => r.embedder_id)).toEqual(new Set(["hashing-384", "bge-small-en-v1.5"]));
     expect(distinct((r) => r.retrieval_method)).toEqual(new Set(["centroid", "kcenter", "kcenter_rotate"]));
-    expect(distinct((r) => r.seed)).toEqual(new Set(["derived", "42", "7"]));
+    expect(distinct((r) => r.seed)).toEqual(new Set(["derived", "42", "7", "1", "2", "3", "4", "5"]));
     expect(distinct((r) => r.similarity)).toEqual(new Set([0.3, 0.5, 0.8]));
     expect(distinct((r) => r.reference_rows_limit)).toEqual(new Set([10_000, 50_000]));
     expect(distinct((r) => r.num_rows_requested)).toEqual(new Set([1_000_000, 10_000_000, 90_000_000]));
@@ -171,7 +179,10 @@ describe("the storyline", { timeout: 60_000 }, () => {
         row.evaluation_id,
       ).toBe(true);
     }
-    const clean = finals().filter((r) => idx(r.evaluation_id) >= 21 && ![25, 35].includes(idx(r.evaluation_id)));
+    // The storyline's weeks 5–8 (the sweeps launches after eval-0043 stage a leaking branch of their own).
+    const clean = finals().filter(
+      (r) => idx(r.evaluation_id) >= 21 && idx(r.evaluation_id) <= 40 && ![25, 35].includes(idx(r.evaluation_id)),
+    );
     expect(clean.length).toBeGreaterThan(10);
     for (const row of clean) {
       const lifts = metricsOf(row.evaluation_id).filter((m) =>
@@ -279,7 +290,7 @@ describe("metrics recompute from the profiles with packages/stats", { timeout: 6
       // A stored NULL that detail.nonfinite marks was ±∞ when the scorer read it (json_safe).
       const inf = detail.nonfinite === "+inf" ? Infinity : detail.nonfinite === "-inf" ? -Infinity : null;
       const reading = {
-        value: m.value ?? (catalogueById[m.metric_id as MetricId].uses_ci_bound ? null : inf),
+        value: m.value ?? (metric.uses_ci_bound ? null : inf),
         ciLow: m.ci_low,
         ciHigh: m.ci_high,
         noiseFloor: m.noise_floor,
@@ -349,7 +360,8 @@ describe("the mock mirrors what the pipeline writes", { timeout: 60_000 }, () =>
         !(m.detail && typeof m.detail === "object" && typeof (m.detail as { reason?: unknown }).reason === "string"),
     );
     expect(missing.map((m) => `${m.evaluation_id} ${m.metric_id}`).slice(0, 5)).toEqual([]);
-    expect(data.metrics.filter((m) => m.metric_id.startsWith("pair.") && m.status === "not_evaluated").length).toBe(72);
+    // The storyline's and the forest's; eval-0060's standalone orders adds two (num_of_item has one level).
+    expect(data.metrics.filter((m) => m.metric_id.startsWith("pair.") && m.status === "not_evaluated").length).toBe(74);
   });
 
   it("interval-method rows carry their CI, never a scalar floor, as the producers do (Ruling R41)", () => {
@@ -519,8 +531,9 @@ describe("the mock mirrors what the pipeline writes", { timeout: 60_000 }, () =>
 
   it("the catalogue version changes once across the storyline", () => {
     const versions = [...latest.values()].map((r) => [idx(r.evaluation_id), r.catalogue_version] as const);
-    expect(new Set(versions.map(([, v]) => v))).toEqual(new Set(["0.9.0", "1.0.0"]));
-    for (const [i, v] of versions) expect(v).toBe(catalogueVersionOf({ index: i }));
+    // 0.9.0, then this build's catalogue (1.1.0: the rules within a row, rules.ts).
+    expect(new Set(versions.map(([, v]) => v))).toEqual(new Set(["0.9.0", "1.1.0"]));
+    for (const [i, v] of versions) expect(v).toBe(catalogueVersionOf({ index: i, ...specCatalogue(i) }));
   });
 
   it("one reference digest is profiled on both tiers; a legacy snapshot has a NULL tier", () => {

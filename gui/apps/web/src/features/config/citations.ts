@@ -9,30 +9,30 @@ export type Citation = { source: string; excerpt: string };
 const PIPELINE = "packages/sdfb-beam/src/sdfb_beam/pipeline.py";
 
 export const CITES = {
-  fkIntegrityLine: { source: `${PIPELINE}:421`, excerpt: "# Line 4 of defense (ADR 0031)" },
-  panderaBatch: { source: `${PIPELINE}:443`, excerpt: "beam.BatchElements(" },
-  uniquenessLine: { source: `${PIPELINE}:451`, excerpt: "# Line 3 of defense" },
-  gateAfterLoad: { source: `${PIPELINE}:557`, excerpt: "# Order the gate AFTER the FILE_LOADS load jobs commit" },
+  fkIntegrityLine: { source: `${PIPELINE}:536`, excerpt: "# Line 4 of defense (ADR 0031)" },
+  panderaBatch: { source: `${PIPELINE}:558`, excerpt: "beam.BatchElements(" },
+  uniquenessLine: { source: `${PIPELINE}:566`, excerpt: "# Line 3 of defense" },
+  gateAfterLoad: { source: `${PIPELINE}:685`, excerpt: "# Order the gate AFTER the FILE_LOADS load jobs commit" },
   loadSafety: {
     source: "packages/sdfb-beam/src/sdfb_beam/dofns/validate_record.py:66",
     excerpt: "# Load-safety bound",
   },
-  article1LineThree: {
+  article1LoadRefusal: {
     source: "docs/articles/01-building-banking-synthetic-data-intro.md:154",
     excerpt: "BigQuery itself refuses at load time",
   },
-  skillLineThree: { source: ".claude/skills/validation-mode-a.md:37", excerpt: "## Line 3 — BigQueryIO `FailedRows`" },
-  readmeUniqueness: { source: "README.md:204", excerpt: "3. **Uniqueness**" },
+  skillLoadNoDlq: { source: ".claude/skills/validation-mode-a.md:44", excerpt: "## The load itself has no DLQ" },
+  designUniqueness: { source: "docs/DESIGN.md:307", excerpt: "4. **Uniqueness.**" },
   gateRatio: {
-    source: "packages/sdfb-core/src/sdfb_core/validation/summary.py:206",
+    source: "packages/sdfb-core/src/sdfb_core/validation/summary.py:227",
     excerpt: "observed = (blocker_count / total)",
   },
   adr0033D2: {
-    source: "docs/adr/0033-pool-ladder-integrity-at-scale.md:58",
+    source: "docs/adr/0033-pool-ladder-integrity-at-scale.md:24",
     excerpt: "**D2 — The source filter's cardinality sizes the pool target",
   },
   poolTarget: {
-    source: "packages/sdfb-core/src/sdfb_core/engines/b1_rag/engine.py:1746",
+    source: "packages/sdfb-core/src/sdfb_core/engines/b1_rag/engine.py:1803",
     excerpt: "def _pool_target(",
   },
   article2Honest: {
@@ -40,8 +40,8 @@ export const CITES = {
     excerpt: "**Pros and cons, honestly.**",
   },
   ws5PoolLlm: {
-    source: "docs/designs/2026-07-26-ws5-generation-throughput.md:40",
-    excerpt: "`freetext_pool_built` (LLM service time)",
+    source: "docs/adr/0020-freetext-pools-as-persisted-artifact.md:14",
+    excerpt: "| LLM service time | 68,805 s, about 19.1 GPU-hours |",
   },
 } as const satisfies Record<string, Citation>;
 

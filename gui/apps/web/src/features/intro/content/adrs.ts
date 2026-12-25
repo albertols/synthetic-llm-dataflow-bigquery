@@ -203,7 +203,7 @@ export const ADRS: readonly AdrRef[] = [
   {
     number: "0039",
     section: 4,
-    title: "Row projection before the graph (proposed)",
+    title: "Row projection before the graph",
     file: "0039-row-projection-before-the-graph.md",
   },
   {
@@ -263,8 +263,41 @@ export const ADRS: readonly AdrRef[] = [
   {
     number: "0049",
     section: 2,
-    title: "`b2_library` fits an `sdgx` model for how the columns of a row go together; the profiles keep the values",
+    title: "`b2_library` ties the columns of a row together with its own copula; the profiles keep the values",
     file: "0049-b2-sdgx-joint-model.md",
+  },
+  {
+    number: "0050",
+    section: 5,
+    title:
+      "What `b1_rag` asks the model is measurable, a pool round is sized from what the pool misses, and the server takes flags from the config",
+    file: "0050-llm-requests-sized-and-observable.md",
+  },
+  {
+    number: "0051",
+    section: 11,
+    title: "A generation records how it produced each column, and the evaluation reads it",
+    file: "0051-column-routes-on-record.md",
+  },
+  {
+    number: "0054",
+    section: 2,
+    title:
+      "NeMo Safe Synthesizer fine-tunes a base model once per table, inside the job, and the job's vLLM server writes the rows (`b5_nemo_safe_synthesizer`)",
+    file: "0054-b5-nemo-safe-synthesizer.md",
+  },
+  {
+    number: "0055",
+    section: 3,
+    title:
+      "One compatibility registry decides what a launch serves with: the model stays, and the dtype, the context and the GPU give way",
+    file: "0055-serving-compatibility-registry.md",
+  },
+  {
+    number: "0057",
+    section: 10,
+    title: "Diagrams are draw.io or D2 with official icons, and documents are short plain English",
+    file: "0057-diagrams-and-plain-english.md",
   },
 ];
 

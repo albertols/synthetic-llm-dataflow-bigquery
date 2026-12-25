@@ -10,11 +10,11 @@ description: Recipe for writing and testing Beam DoFns in this project — lifec
 | Hook | Called | Use for |
 |---|---|---|
 | `__init__` | Pipeline build time (driver) | Args only. Must be picklable. **No model loading.** |
-| `setup` | Once per worker | Loading models, embedding indexes, BQ clients. Heavy init. |
+| `setup` | Once per DoFn instance, several times in one process | Loading models, embedding indexes, BQ clients. Heavy init. `GenerateRecordsDoFn` shares one engine per process (`_acquire_shared_engine`). |
 | `start_bundle` | Once per bundle | Light per-bundle state. Usually a no-op. |
 | `process` | Per element | Pure per-element work. **NO heavy init here.** |
 | `finish_bundle` | Once per bundle | Flushing buffers. |
-| `teardown` | Once per worker | Releasing GPU memory, closing connections. |
+| `teardown` | Once per DoFn instance, best effort | Releasing GPU memory, closing connections. |
 
 **Anti-pattern:** building the LLM client in `process()`. Always `setup()`.
 
@@ -32,7 +32,7 @@ class ValidateRecordDoFn(beam.DoFn):
                 "raw_record": record,
                 "error_type": "pydantic",
                 "error_detail": e.errors(),
-                "rule_id": "schema.types",
+                "rule_id": "schema.types",     # the key the BLOCKER gate counts by
                 "stage": "pre_write",
             })
 ```
@@ -43,28 +43,35 @@ result = pcoll | beam.ParDo(ValidateRecordDoFn()).with_outputs("invalid", main="
 valid, invalid = result.main, result.invalid
 ```
 
-Three tagged streams in this project: `invalid` (validation failures), `failed` (engine generation failures), `dropped` (deduplication on PK). All flatten into the DLQ table.
+Three tags in this project, and all of them flatten into the DLQ table:
+
+| Tag | Emitted by |
+|---|---|
+| `invalid` | `ValidateRecordDoFn`, `PanderaValidateBatchDoFn`, `EnforceFkIntegrityDoFn` |
+| `failed` | `GenerateRecordsDoFn`: an engine failure, or a child without a parent key |
+| `duplicates` | `EnforceUniqueness`: repeated rows, identity values and primary keys |
 
 REF: https://beam.apache.org/documentation/programming-guide/#additional-outputs
 
 ## Side inputs
 
-The DAG uses two side inputs across all generation DoFns:
-- `ddl_side`: `beam.pvalue.AsSingleton(ddl_pcoll)` — single dict with the parsed `_ddl.json`.
-- `ref_side`: `beam.pvalue.AsList(reference_rows_pcoll)` — full reference sample materialized per worker.
+The schema and the reference rows are **not** side inputs. The launcher reads them and hands them to the DoFn in `GenerationContext`. Side inputs do two jobs here:
 
-Treat side inputs as broadcast read-only. They're loaded into worker memory once.
+- **Data:** the landed parent keys (`fk_side`, `AsSingleton`) and the duplicate groups of `EnforceUniqueness` (`AsDict`).
+- **Order:** an `AsList` or `AsIter` input that the DoFn never reads. It makes generation wait for the pools or the fitted adapters, and the BLOCKER gate wait for the load jobs.
+
+Treat a side input as broadcast and read-only.
 
 ## Metrics
 
 ```python
 from apache_beam.metrics import Metrics
 
-class GenerateBatchDoFn(beam.DoFn):
+class GenerateRecordsDoFn(beam.DoFn):
     def __init__(self, ...):
-        self.valid_counter = Metrics.counter("generation", "valid")
-        self.invalid_counter = Metrics.counter("generation", "invalid")
-        self.latency_dist = Metrics.distribution("generation", "batch_latency_ms")
+        self.yielded = Metrics.counter("generation", "yielded")
+        self.failed = Metrics.counter("generation", "failed")
+        self.latency_dist = Metrics.distribution("generation", "batch_msec")
 ```
 
 These surface in Cloud Monitoring with no extra wiring.
@@ -96,17 +103,19 @@ Mark integration tests `@pytest.mark.integration`. They run with `DirectRunner` 
 
 | DoFn | File | Tests |
 |---|---|---|
-| `GenerateRecordsDoFn` | `packages/sdfb-beam/src/sdfb_beam/dofns/generate.py` | covered via integration test |
+| `GenerateRecordsDoFn` | `packages/sdfb-beam/src/sdfb_beam/dofns/generate.py` | `tests/unit/dofns/test_generate*.py` |
 | `ValidateRecordDoFn` | `packages/sdfb-beam/src/sdfb_beam/dofns/validate_record.py` | `tests/unit/dofns/test_validate_record.py` |
 | `PanderaValidateBatchDoFn` | `packages/sdfb-beam/src/sdfb_beam/dofns/pandera_batch.py` | `tests/unit/dofns/test_pandera_batch.py` |
-| `WhylogsProfileDoFn` + `MergeProfilesFn` | — | ✂️ dropped with `whylogs` (ADR 0040 A6) |
+| `EnforceUniqueness` (transform) | `packages/sdfb-beam/src/sdfb_beam/dofns/uniqueness.py` | `tests/unit/dofns/test_uniqueness_*.py` |
+| `EnforceFkIntegrityDoFn` | `packages/sdfb-beam/src/sdfb_beam/dofns/fk_integrity.py` | `tests/unit/dofns/test_fk_integrity.py` |
+| `BuildFreeTextPoolsDoFn` | `packages/sdfb-beam/src/sdfb_beam/dofns/pools.py` | `tests/unit/pools/` |
+| `FitAdapterDoFn` (b5 only) | `packages/sdfb-beam/src/sdfb_beam/dofns/adapters.py` | `tests/unit/nemo/` |
+| `TruncateEmptyLandingDoFn` | `packages/sdfb-beam/src/sdfb_beam/dofns/empty_landing.py` | `tests/unit/test_no_rows_gate.py` |
 
 Pipeline composition: `packages/sdfb-beam/src/sdfb_beam/pipeline.py`. End-to-end DirectRunner test: `packages/sdfb-tests/tests/integration/test_pipeline_end_to_end.py`.
 
 ## References
 
 - Beam programming guide: https://beam.apache.org/documentation/programming-guide/
-- Tagged outputs: https://beam.apache.org/documentation/programming-guide/#additional-outputs
 - DLQ pattern: https://beam.apache.org/documentation/patterns/bigqueryio/
-- Metrics: https://beam.apache.org/documentation/programming-guide/#metrics
 - Testing: https://beam.apache.org/documentation/pipelines/test-your-pipeline/

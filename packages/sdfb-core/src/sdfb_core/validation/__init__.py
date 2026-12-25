@@ -17,12 +17,15 @@ normalization. Pure-Python — no Beam, no GCP (M1 §12)."""
 from sdfb_core.validation.dlq import normalize_dlq_record
 from sdfb_core.validation.summary import (
     BLOCKER_RULE_IDS,
+    GATE_FAILED_STATUSES,
     STATUS_FAILED_BLOCKER,
+    STATUS_FAILED_NO_ROWS,
     STATUS_FAILED_PREFLIGHT,
     STATUS_PASSED,
     STATUS_REASON_MAX,
     BlockerThresholdExceeded,
     RunSummary,
+    TableLandedNoRows,
     blocker_gate_reason,
     build_run_summary,
     evaluate_blocker_gate,
@@ -32,12 +35,15 @@ from sdfb_core.validation.thresholds import Thresholds, load_thresholds
 
 __all__ = [
     "BLOCKER_RULE_IDS",
+    "GATE_FAILED_STATUSES",
     "STATUS_FAILED_BLOCKER",
+    "STATUS_FAILED_NO_ROWS",
     "STATUS_FAILED_PREFLIGHT",
     "STATUS_PASSED",
     "STATUS_REASON_MAX",
     "BlockerThresholdExceeded",
     "RunSummary",
+    "TableLandedNoRows",
     "Thresholds",
     "blocker_gate_reason",
     "build_run_summary",

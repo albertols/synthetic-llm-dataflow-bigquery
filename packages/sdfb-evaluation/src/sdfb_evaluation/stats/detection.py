@@ -27,13 +27,20 @@ columns taken from the evaluation plan, never from the rows themselves:
   numeric, temporal     the SOURCE grid's mid-CDF PIT `u` in `[0, 1]`
                         (`stats.privacy.pit_mid_cdf`, Rulings R16/R24)
   categorical, boolean  the `hash64` code's index in the top-254 source
-                        dictionary, 254 for any other value (categorical)
+                        dictionary, 254 for any other value (categorical*)
   text, identifier      length; head-mask index (`shapes.shape_of` in
-                        `head_masks`, else `len(head_masks)`, categorical);
+                        `head_masks`, else `len(head_masks)`, categorical*);
                         five character-class presence flags
   key, nested           none: a key differs between the tables by
                         construction, so it would detect them trivially
   ====================  ===============================================
+
+  * in `c2st_auc` only, a categorical feature holding exactly one distinct
+    code in a fold's training rows (a one-code dictionary: a constant plus
+    NULLs) is fitted as a numeric code/NaN feature. scikit-learn learns a
+    split on a categorical feature with one known category but its fitted
+    predictor drops the split's category set, so the column's NULLs would
+    be invisible to the test. `featurize` and the pMSE design are unchanged.
 
 `c2st_auc` is the classifier two-sample test of Lopez-Paz & Oquab (2017): a
 gradient-boosted classifier (`HistGradientBoostingClassifier`, native
@@ -124,6 +131,9 @@ _TEXT_WIDTH = 2 + len(_TEXT_CLASSES)
 _MASK_OFFSET = 1
 
 _HGB_MAX_ITER = 200
+# A categorical feature with this many distinct codes in a fold's training
+# rows is fitted as a numeric feature (`_fitted_categorical`).
+_ONE_CODE = 1
 _MIN_FOLDS = 2
 # Rows per class below which the test does not run. Beyond `2 * folds`
 # (two rows of each class per fold), 20 keeps every training fold at >= 20
@@ -396,6 +406,25 @@ def delong_ci(y: np.ndarray,
   return _normal_ci(*_delong(labels, scores), alpha)
 
 
+def _fitted_categorical(x: np.ndarray, categorical: Sequence[int]) -> list[int]:
+  """The `categorical` features `c2st_auc` fits as categorical on training
+  rows `x`: all but those holding exactly one distinct code.
+
+  scikit-learn's gradient boosting (1.9.1) learns a split on a categorical
+  feature with one known category, but its fitted predictor takes that
+  split for a split on NaNs and stores no category set, so at prediction
+  every row takes one branch (or reads another split's set), and a one-code
+  column's NULL shift (a constant plus NULLs) would be invisible. Fitted as
+  a numeric code/NaN feature it loses nothing (one value against NULL) and
+  the trees learn the missing direction. A feature with no code at all
+  stays categorical: an all-NaN numeric feature fails the fit.
+  """
+  return [
+      j for j in categorical
+      if np.unique(x[:, j][~np.isnan(x[:, j])]).size != _ONE_CODE
+  ]
+
+
 def c2st_auc(x: np.ndarray,
              y: np.ndarray,
              cat_idx: Sequence[int],
@@ -407,11 +436,15 @@ def c2st_auc(x: np.ndarray,
   DeLong interval, and the out-of-fold P(synthetic) of every row.
 
   Folds are `StratifiedKFold(folds, shuffle=True, random_state=seed)`; each
-  fits `HistGradientBoostingClassifier(categorical_features=cat_idx,
+  fits `HistGradientBoostingClassifier(categorical_features=...,
   max_iter=200, early_stopping=True, random_state=seed)`, so a fixed seed
-  gives identical output. Raises `ValueError` for fewer than 2 folds, a
-  single class, fewer than `max(2 * folds, 20)` rows in either class, no
-  features, or a categorical feature not holding codes 0..254.
+  gives identical output. Its categorical features are those of `cat_idx`
+  except any holding exactly one distinct code in the fold's training rows,
+  which go in as numeric code/NaN features (`_fitted_categorical`: a
+  one-category split is lost at prediction). Raises `ValueError` for fewer
+  than 2 folds, a single class, fewer than `max(2 * folds, 20)` rows in
+  either class, no features, or a categorical feature not holding codes
+  0..254.
 
   The AUC pools the scores of `folds` separately fitted models, so
   calibration differences between them can depress it slightly below the
@@ -438,7 +471,8 @@ def c2st_auc(x: np.ndarray,
   splitter = StratifiedKFold(n_splits=folds, shuffle=True, random_state=seed)
   for train, test in splitter.split(features, labels):
     model = HistGradientBoostingClassifier(
-        categorical_features=categorical or None,
+        categorical_features=_fitted_categorical(features[train], categorical)
+        or None,
         max_iter=_HGB_MAX_ITER,
         early_stopping=True,
         random_state=seed)

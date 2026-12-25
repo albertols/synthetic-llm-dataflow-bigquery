@@ -42,7 +42,7 @@ Master's file is still never edited.
 
 Design: docs/DESIGN.md §2 Engines; §3 Serving; §4 Relational generation;
 §8 Configuration
-(ADR 0043, 0045, 0047, 0049).
+(ADR 0043, 0045, 0047, 0049, 0055).
 """
 from __future__ import annotations
 
@@ -72,8 +72,11 @@ MODEL_LAUNCH_ATTRS = frozenset({
 # it; tests/unit/config/test_b2_backend_key.py pins its value on every master
 # argv instead.
 NEW_FLAG_ATTRS = frozenset({"b2_backend"})
-EXCLUDED_ATTRS = frozenset({"config_uri", "config_resolution"
-                           }) | MODEL_LAUNCH_ATTRS | NEW_FLAG_ATTRS
+# `serving_resolution` is what the compatibility registry decided (ADR 0055):
+# an object beside the namespace's values, like the resolution itself.
+EXCLUDED_ATTRS = frozenset({
+    "config_uri", "config_resolution", "serving_resolution"
+}) | MODEL_LAUNCH_ATTRS | NEW_FLAG_ATTRS
 
 # A key master's CLI did not have: a Composer-only DAG parameter then.
 ABSENT = "<absent on master>"
@@ -615,6 +618,8 @@ MASTERS_VALUES: dict[str, object] = {
     "free_text.closed_vocabulary_unseen_mass": None,
     # A key since 2026-12-03 (ADR 0049); every release drew b2 this way.
     "generation.b2_backend": "empirical",
+    "free_text.pool_max_sequences": None,
+    "free_text.code_max_mean_len": 0,
 }
 
 

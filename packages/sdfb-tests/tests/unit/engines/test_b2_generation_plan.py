@@ -505,7 +505,7 @@ def test_b2_generate_for_keys_keeps_external_key_pool_tuples():
 
 
 class TestGenerateForKeysConditional:
-  """ADR 0037 (design 2026-09-11 §4): B.2 twin of the B.1 conditional-edge
+  """ADR 0037: B.2 twin of the B.1 conditional-edge
     coverage in `test_b1_rag.py::TestGenerateForKeysConditional` — a
     non-driving FK edge resolved per key from a co-parent's matches."""
 

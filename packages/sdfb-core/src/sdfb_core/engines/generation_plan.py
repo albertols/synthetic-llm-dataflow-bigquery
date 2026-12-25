@@ -21,8 +21,9 @@ needs: ``.kind`` (a StrEnum sharing the five values) and
 ``.identifier_shape``. One definition of the label mapping and the
 once-guard, every engine (the 2026-07-28 R1 lesson: inline copies drift).
 
-Design: docs/DESIGN.md §4 Relational generation; §5 Fidelity; §8 Configuration
-(ADR 0024, 0028, 0031, 0032, 0035, 0037).
+Design: docs/DESIGN.md §4 Relational generation; §5 Fidelity; §8 Configuration;
+§11 Evaluation (sdfb-evaluation)
+(ADR 0022, 0024, 0028, 0031, 0032, 0035, 0037, 0051).
 """
 
 from __future__ import annotations
@@ -63,7 +64,7 @@ def should_log_plan(engine: str, reference_digest: str, table_fqn: str) -> bool:
 def build_plan_detail(profiles: dict[str, Any]) -> dict[str, dict]:
   """column → compact fidelity detail for the generation_plan milestone.
 
-    The 2026-08-05 spec (WS-B): the plan line should answer "what will this
+    ADR 0022: the plan line should answer "what will this
     column's sparsity and shape handling be" without a postmortem re-derive.
     Duck-typed like :func:`build_plan`; fields absent on an engine's profile
     default safely (b1/b2 parity guaranteed by the shared tests).
@@ -126,6 +127,24 @@ def build_constraints_detail(profiles: dict[str, Any]) -> dict[str, dict]:
   return dict(sorted(detail.items()))
 
 
+# The routes a column's plan can name (ADR 0051). The first five are the
+# profile kinds `build_plan` labels with; a free-text column is one of the
+# others, by where its values come from.
+MODEL_POOL = "freetext_llm_pool"
+SHAPED_IDENTIFIER = "shaped_identifier"
+SHAPE_EXPANSION = "shape_expansion"
+CONSTRAINT_PREFIX = "constraint_"
+FOREIGN_KEY = "foreign_key"
+
+
+def plan_labels(profiles: dict[str, Any]) -> dict[str, str]:
+  """column → its `build_plan` label."""
+  return {
+      column: label for label, columns in build_plan(profiles).items()
+      for column in columns
+  }
+
+
 def build_plan(profiles: dict[str, Any]) -> dict[str, list[str]]:
   """column-profile map → {generation_type: sorted [columns]}.
 
@@ -158,8 +177,8 @@ def log_plan_pretty(
     milestone, under the same once-guard: ONE single-line
     ``relational_e2e`` (landing table, PK, identity, edge and clause
     counts) and ONE single-line ``relational_fk_edge`` per edge (its
-    parent landing table, key-tuple count, activation and — ADR 0037,
-    design 2026-09-11 §8 — the DAG path it took: ``mode=fanout|implied|
+    parent landing table, key-tuple count, activation and — ADR 0037
+    D7 — the DAG path it took: ``mode=fanout|implied|
     side_input|conditional``, plus ``overlap=`` for a conditional edge's
     shared columns). One glance answers "did the whole relational
     contract reach this run", which the 2026-08-21 job could not (its FK

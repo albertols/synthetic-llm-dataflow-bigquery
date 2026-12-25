@@ -15,14 +15,15 @@ type ProseField = "purpose" | "up" | "down";
  * only the source_table_stats rows (A1 final review F4). client_type named a value that no
  * longer exists: the in-process MLX client is retired and vllm_local added (ADR 0047). engine
  * promised an sdgx fit on every b2_library launch: the engine draws from column profiles, and a
- * model is fitted only when b2_backend asks for one (ADR 0049). Exactly these ids and fields;
+ * model is fitted only when b2_backend asks for one (ADR 0049). ADR 0054 adds b5 to that list. Exactly these ids and fields;
  * each reads as master's in the snapshot only while it equals the text here.
  */
 const REWRITTEN_PROSE: Record<string, Partial<Record<ProseField, string>>> = {
   engine: {
     purpose:
-      "Which GenerationEngine runs, by its ENGINE_REGISTRY name: b1_rag (retrieval plus bounded LLM pools) or " +
-      "b2_library (column profiles).",
+      "Which GenerationEngine runs, by its ENGINE_REGISTRY name: b1_rag (retrieval plus bounded LLM pools), " +
+      "b2_library (column profiles) or b5_nemo_safe_synthesizer (a base model fine-tuned once per table " +
+      "writes the rows, opt-in; the nemo section).",
     up:
       "b2_library draws each column from its profile, numbers and instants through their whole sorted sample; " +
       "b2_backend can pair them.",
@@ -61,15 +62,20 @@ const REWRITTEN_PROSE: Record<string, Partial<Record<ProseField, string>>> = {
   build_rag_layer: {
     up: "true: chunks and vectors persist, and later runs read them instead of re-embedding; a no-op without rag_chunks_table.",
   },
+  // ADR 0054 adds the a100 profile, for the engine that fine-tunes on the workers.
   gpu: {
     purpose: "The workers' GPU; a null vllm_dtype follows it.",
-    up: "l4: bfloat16, more VRAM.",
+    up: "l4: bfloat16, more VRAM. a100: 40 GB, the GPU fine-tuning is written for.",
     down: "t4: cheaper; float16 only, no Gemma.",
   },
   sdk_containers: {
     purpose: "SDK processes per worker.",
     up: "multi: one per vCPU, past the GIL ceiling.",
     down: "single: one per worker.",
+  },
+  // ADR 0055: float16 for Gemma is no longer refused, it is replaced.
+  vllm_dtype: {
+    down: "float16 is required on T4 for bf16 checkpoints like Qwen; Gemma writes empty output in it.",
   },
 };
 
@@ -82,11 +88,26 @@ const REWRITTEN_PROSE: Record<string, Partial<Record<ProseField, string>>> = {
 const REWRITTEN_TIPS: Record<string, string | undefined> = {
   build_pool_layer: undefined,
   build_rag_layer: undefined,
-  vllm_dtype: undefined,
+  // ADR 0054 D14: the key also governs the samples b5 logs of the records it refused.
+  prompt_debug:
+    "With b5_nemo_safe_synthesizer it also logs a few of the records the engine refused " +
+    "(nemo_refused_sample), at most three per kind of reason, table and worker process. redacted " +
+    "writes every letter as a and every digit as 9 and keeps the quotes, commas and line breaks; " +
+    "full is the model's text, which can be the source's.",
+  // ADR 0055: a value the model cannot run with is replaced, and the three keys say so.
+  vllm_dtype:
+    "A dtype the model or the GPU cannot run is replaced by the one they can, and the launch says so " +
+    "(serving_adjusted) - float16 for Gemma runs in bfloat16, bfloat16 on a T4 runs in float16.",
+  vllm_max_model_len:
+    "A cap, never a raise - a checkpoint whose own context is shorter (TinyLlama has 2,048 tokens) is " +
+    "served with its own, since vLLM refuses a longer one. It is part of a b5_nemo_safe_synthesizer " +
+    "adapter's key, so another value fits every table again.",
   gpu:
-    "The Composer DAG picks the worker machine and accelerator from it (l4 or t4); the launcher derives a " +
-    "null vllm_dtype from it (t4 → float16, l4 → bfloat16) and records it. Gemma cannot run on a T4, and " +
-    "models too large for its VRAM fit only an L4.",
+    "The Composer DAG picks the worker machine and accelerator from it (l4, t4 or a100); the launcher " +
+    "derives a null vllm_dtype from it (t4 → float16, l4 and a100 → bfloat16) and records it. Gemma cannot " +
+    "run on a T4, and models too large for its VRAM fit only an L4 or an A100. An A100 attaches to an A2 " +
+    "machine, where the region has one. A model the compatibility registry knows not to run on the profile " +
+    "asked for is launched on the cheapest one it runs on, and the launch says so (serving_adjusted).",
   sdk_containers:
     "The worker topology of a vLLM launch: the Composer DAG turns single into the " +
     "no_use_multiple_sdk_containers experiment. multi lets generation escape the one-interpreter GIL " +

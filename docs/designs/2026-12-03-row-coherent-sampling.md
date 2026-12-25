@@ -1,36 +1,39 @@
 # Row-coherent sampling: the columns of a row drawn together
 
-**Status:** ACCEPTED on the local loop; the default since 2026-12-04 ([ADR 0048](../adr/0048-row-coherent-sampling.md) owns the decision, its revision and its consequences; this document owns the evidence and the mechanism). Not yet run on Dataflow.
-Depends on [the baseline](2026-12-03-local-inner-loop-baseline.md) (what both engines score before any change), [ADR 0025](../adr/0025-marginal-fidelity-by-construction.md) (the marginals this keeps) and [ADR 0047](../adr/0047-local-macos-inference-and-emulators.md) D12 (the loop the numbers come from). Commands: [`docs/LOCAL_STACK.md`](../LOCAL_STACK.md) §8.
+**Status:** Evidence for [ADR 0048](../adr/0048-row-coherent-sampling.md), measured on the local loop. `coupled` is the default since 2026-12-04. Not run on Dataflow yet.
+**Compared with:** [the baseline](2026-12-03-local-inner-loop-baseline.md). **Commands:** [`LOCAL_STACK.md`](../LOCAL_STACK.md) §8.
 
 ## 1. Evidence
 
-Every number below is a reading of `scripts/local/loop.py` on public data: 24,000 real NYC taxi trips per scenario, 5,000 rows generated, the evaluator of [ADR 0041](../adr/0041-evaluation-standalone-package.md) run offline on what landed. *Before* is `b1_rag` at the defaults of the day it was measured (every column on its own; [`config/generator.local.independent.example.yaml`](../../config/generator.local.independent.example.yaml) since those defaults moved), the five-seed sweep that is the baseline of each scenario; *after* is a sweep of the same engine over the same five seeds with [`config/generator.local.coupled.example.yaml`](../../config/generator.local.coupled.example.yaml) (`row_structure: coupled`, `closed_vocabulary_unseen_mass: 0.01`, `min_value_count: 10`), judged against that baseline when it ends.
+Each scenario is 24,000 real NYC taxi trips, with 5,000 rows generated and scored by the evaluator offline. Both sides are sweeps of `b1_rag` over the same five seeds:
+
+| | Settings |
+|---|---|
+| before | [`generator.local.independent.example.yaml`](../../config/generator.local.independent.example.yaml): each column on its own |
+| after | [`generator.local.coupled.example.yaml`](../../config/generator.local.coupled.example.yaml): `row_structure: coupled`, `closed_vocabulary_unseen_mass: 0.01`, `min_value_count: 10` |
 
 ```bash
 uv run python scripts/local/loop.py sweep --table trips --source_dataset nyc_taxi --num_rows 5000 --seeds 5 \
     --label coupled --fresh --config config/generator.local.coupled.example.yaml --against baseline -- --client_type=fake
 ```
 
-On `trips` that prints `23 of 26 readings moved by more than the seed-to-seed spread`; the baseline against a second sweep of itself prints `0 of 26` ([the baseline](2026-12-03-local-inner-loop-baseline.md) §3). The three readings that do not move are the copying tests: the change mends the structure of a row and leaves the distance to the source's rows where it was.
-
 ### What it restores
 
 ![Before and after on four scenarios: the share of rank-dependent pairs lost, the share of rows with a pickup after its drop-off, and the largest day partition's share next to the source's](assets/row-structure-before-after.png)
 
-*Claim: coupled, `b1_rag` keeps the pairs and the rules it lost, and a hot partition stays hot.*
-Left: of the column pairs that are rank-dependent in the source, how many the landed rows lost (`pair.spearman_delta` through the digest). Middle: the share of landed rows that put the pickup after the drop-off, a rule the source breaks on 0.1 % of its rows. Right: in the scenario where one day holds four source rows in ten, how much of what landed is on that day.
+*Coupled, `b1_rag` keeps the pairs and the rules it lost, and a hot partition stays hot.* The source itself breaks the pickup order on 0.1 % of its rows.
 
 ### What each mechanism buys
 
 ![On the trips scenario, four stages from independent draws to the full row plan: pairs lost fall at the copula, the order rule is only fixed by relations, detection only moves with the code lists](assets/row-structure-ladder.png)
 
-*Claim: no single mechanism does it; each fixes what the one before it cannot.*
-The copula alone restores the rank-dependent pairs and leaves the order of the two instants wrong on three rows in ten: their gap is minutes in a range of months, and no correlation carries that. Computing the drop-off as pickup plus a drawn gap fixes the order and changes nothing a classifier sees. The classifier (`table.detection_auc`) only moves when the two zone columns stop landing codes the source does not have, which is the closed-code-list key, not the copula.
+*No single mechanism does it: each fixes what the one before it cannot.*
+
+1. **The copula** restores the rank-dependent pairs. The two instants stay in the wrong order on 31 % of the rows, because their gap is minutes in a range of months.
+2. **The relations** compute the drop-off as pickup plus a drawn gap. That fixes the order, and the classifier sees no change.
+3. **The closed code list** stops invented zone codes. Only then does `table.detection_auc` move.
 
 ### The numbers
-
-Generated by `scripts/doc/make_local_loop_figures.py --table-coupled`, from the block the figures read:
 
 <!-- coupled-table:begin -->
 | scenario | rank-dependent pairs lost | association pairs lost | `table.detection_auc` | pickup after drop-off | NULL block broken | largest partition, landed / source |
@@ -39,123 +42,76 @@ Generated by `scripts/doc/make_local_loop_figures.py --table-coupled`, from the 
 | `trips_hot_days` | 17.8 → **1.8** of 18 | 40.2 → **14.6** of 42 | 0.9997 → **0.9664** | 49.3% → **0.01%** | 13.3% → **0.0%** | 3.3% → **42.6%** / 42.6% |
 | `trips_heavy_zone` | 17 → **1** of 17 | 34.8 → **9.6** of 35 | 0.9997 → **0.9039** | 49.8% → **0.03%** | 10.1% → **0.0%** | 3.4% → **2.6%** / 2.2% |
 | `trips_regime` | 37 → **5** of 37 | 57.2 → **20** of 58 | 0.9998 → **0.9177** | 49.8% → **0.00%** | n/a → **n/a** | 3.4% → **2.4%** / 2.1% |
-
-Before → **after**, each the mean of five seeds. Rank-dependent pairs invented, summed over the four scenarios: 1.4 (mean of the seeds). In every *after* run `table.pmse_ratio`, `row.null_pattern_tvd` and the copying tests pass.
-
-Readings that moved by more than the seed-to-seed spread, of the readings judged (`loop.py compare`, 95 % for the comparison as a whole): `trips` 23 of 26; `trips_hot_days` 23 of 26; `trips_heavy_zone` 23 of 26; `trips_regime` 26 of 31. The copying tests are among the ones that did not, in every scenario.
-
-At a million generated rows (every public trip as the source; the evaluator on a uniform sample of 100,000 per side), default → **coupled**: rank-dependent pairs lost 18 of 18 → **1 of 18**; pickup after drop-off 49.9% → **0.06%**; NULL block broken 12.2% → **0.0%**; `table.detection_auc` 1.0000 → **0.9685**; partition share distance over the whole tables 0.236 → **0.031**. The launch takes 153 s → **247 s** and the pipeline's process peaks at 4.5 → **4.9 GiB**.
-
-The relational launch (three `thelook_ecommerce` tables, one job): rank-dependent pairs lost 12 of 12 → **0 of 12**. Its `orders` table fails `row.near_match_rate` before and after; with a holdout, as many landed rows are near held-out rows (125) as near reference rows (125), and `row.near_match_lift` passes: chance on a narrow table.
 <!-- coupled-table:end -->
 
-What did not move, or moved the wrong way, and why:
+Before → **after**, each the mean of five seeds.
 
-- **`table.detection_auc` stays above the evaluator's baseline of about 0.5.** A classifier still tells the sides apart, far less surely than before. What it has left to find is in the limits of §4.
-- **The two-regime scenario keeps the most pairs lost** (5 of 37). All five tie the calendar to an amount: in that scenario every trip before the middle day is short and paid in cash, and every one after is long and paid by card. That is a step, and one correlation coefficient holds a step only in part; what the scoreboard lists as that scenario's broken rules are the same step read as a rule (a distance that "fixes" the payment type).
-- **A linear correlation appears where the source has none** (`pair.pearson_delta`, four pairs with `trip_distance`, on `trips`). The source holds trips of tens of thousands of miles with an ordinary fare, data errors that reduce its Pearson correlation of distance and fare to 0.01 while the rank correlation is 0.9. A Gaussian copula pairs the extremes of two rank-correlated columns, so the landed outliers carry large fares and the linear correlation returns. The rank correlation is right; the tail is not the source's.
-- **With the value floor, the zone columns have fewer distinct codes than the source** (`column.distinct_ratio`). That is the floor doing its job: a zone fewer than ten source trips start from is not emitted. Without `min_value_count` the two columns pass.
-- **Ranges are still the sample's** (`column.range_coverage`): the reference sample is 10,000 rows whatever the key.
+- **Readings that moved** beyond the seed-to-seed spread, at 95 % for the whole comparison: 23 of 26 on `trips`, `trips_hot_days` and `trips_heavy_zone`, and 26 of 31 on `trips_regime`. The copying tests did not move in any scenario. The baseline against a second sweep of itself moves 0 of 26.
+- **Passing in every *after* run:** `table.pmse_ratio`, `row.null_pattern_tvd` and the copying tests.
+- **Rank-dependent pairs invented,** summed over the four scenarios: 1.4, the mean of the seeds.
+- **The relational launch** of three `thelook_ecommerce` tables loses 0 of 12 rank-dependent pairs, where it lost 12. Its `orders` table fails `row.near_match_rate` before and after. That is chance on a narrow table: 125 landed rows are near held-out rows and 125 near reference rows, so `row.near_match_lift` passes.
 
-## 2. Architecture
+At a million generated rows, with every public trip as the source and an evaluation sample of 100,000 per side:
 
-```mermaid
-flowchart LR
-  classDef cpu   fill:#1baf7a,color:#fff,stroke:#127a55
-  classDef gpu   fill:#7a3fd1,color:#fff,stroke:#5a2f9d
-  classDef store fill:#2a78d6,color:#fff,stroke:#1d5599
-  classDef data  fill:#6b7280,color:#fff,stroke:#4b5563
-  subgraph SETUP["❄️ setup, once per engine"]
-    R[("🗄️ reference<br/>sample")]:::store --> PR["⚙️ profile<br/>one marginal per column"]:::cpu
-    PR --> SC["⚙️ normal scores<br/>value, NULL, spike"]:::cpu
-    SC --> OR["⚙️ order nominal<br/>categories"]:::cpu
-    OR --> CO["⚙️ correlation<br/>repaired, factored"]:::cpu
-    R --> RE["⚙️ relations<br/>lag, sum, part, lookup"]:::cpu
-    LL["🧠 model proposals<br/>optional"]:::gpu -.-> RE
-    CO --> PL["⚪ row plan"]:::data
-    RE --> PL
-  end
-  subgraph BATCH["🔥 every batch"]
-    PL --> UN["🎲 coupled uniforms"]:::cpu
-    UN --> IN["🎲 inverse CDF<br/>per column"]:::cpu
-    IN --> DE["⚙️ derive<br/>computed columns"]:::cpu
-  end
-```
+| | Independent | Coupled |
+|---|---:|---:|
+| rank-dependent pairs lost | 18 of 18 | 1 of 18 |
+| pickup after drop-off | 49.9% | 0.06% |
+| NULL block broken | 12.2% | 0.0% |
+| `table.detection_auc` | 1.0000 | 0.9685 |
+| partition share distance, whole tables | 0.236 | 0.031 |
+| launch | 153 s | 247 s |
+| pipeline process, peak memory | 4.5 GiB | 4.9 GiB |
 
-Code: `sdfb_core/engines/joint/` (`coupling.py`, `relations.py`, `propose.py`, `normal.py`; no engine import), `sdfb_core/engines/b1_rag/_coupled.py` (`build_row_plan`, `RowPlan.draw`, `RowPlan.derive`), `ColumnSampler.sample_coupled` in `b1_rag/_fidelity.py`, and `B1RagEngine._fit_row_plan` / `_sample_columns` in `b1_rag/engine.py`.
+### What did not move, or moved the wrong way
 
-The plan is fitted in `setup()` and never written afterwards; a batch's uniforms come from a generator seeded by the batch seed alone, on a stream of their own, so a column the plan does not cover draws exactly what it drew without a plan and a retried batch repeats its rows.
+- **`table.detection_auc` stays above the baseline of about 0.5.** A classifier still tells the sides apart, but less surely.
+- **`trips_regime` loses the most pairs,** 5 of 37. All five tie the calendar to an amount. In that scenario trips change from short and cash to long and card on one day. One correlation coefficient holds such a step only in part.
+- **A linear correlation appears that the source lacks** (`pair.pearson_delta`, four pairs with `trip_distance` on `trips`). The source has data errors: trips of tens of thousands of miles with an ordinary fare. They cut its Pearson correlation of distance and fare to 0.01, while the rank correlation is 0.9. The copula pairs the extremes, so the linear correlation returns.
+- **The zone columns have fewer distinct codes than the source** (`column.distinct_ratio`). The value floor drops a zone that fewer than ten source trips use. Without `min_value_count` both columns pass.
+- **Ranges are still the sample's** (`column.range_coverage`): the reference sample is 10,000 rows with either setting.
 
-## 3. The keys, one panel per mode
+## 2. How it works
 
-### `generation.row_structure`: `independent` | `coupled`
+ADR 0048 D2 to D6 owns the mechanism and the keys. The code is `sdfb_core/engines/joint/` (`coupling.py`, `relations.py`, `propose.py`, `normal.py`) and `sdfb_core/engines/b1_rag/_coupled.py`.
 
-![Three scatter plots of the same two columns: the source, each column sampled on its own, and a Gaussian copula](assets/b2-library-dependence.png)
+- `B1RagEngine._fit_row_plan` fits the plan once, in `setup()`. A batch draws coupled uniforms, sends each through its column's inverse CDF, then computes the derived columns.
+- The batch seed alone seeds the uniforms, on a stream of their own. So a column outside the plan draws what it drew without one, and a retried batch repeats its rows.
 
-*Claim: sampling each column on its own keeps every marginal and loses the dependence between columns; a Gaussian copula keeps both.*
-The middle panel is `independent`, the right one `coupled`: the same two inverse CDFs, fed by uniforms that are independent in one and correlated in the other. Formally, by Sklar's theorem a joint distribution factors into its marginals and a copula on the unit cube ([Nelsen 2006](https://doi.org/10.1007/0-387-28678-0)); `independent` uses the independence copula, `coupled` a Gaussian copula whose correlation is estimated from the reference rows' normal scores ([Patki, Wedge and Veeramachaneni 2016](https://doi.org/10.1109/DSAA.2016.49)). The figure is a seeded concept draw shared with [the `b2_library` assessment](2026-11-16-b2-library-backend-assessment.md), which proposed this mechanism; the code is `sdfb_core/engines/joint/coupling.py::fit` and `Coupling.uniforms`.
-
-What `coupled` adds to a plain copula, and the reading that made each necessary:
+These readings made each addition to a plain Gaussian copula necessary:
 
 | Addition | Without it |
 |---|---|
-| a discrete column scores the mean of a normal over each category's interval, and the fit divides out what that loses | a column that is a function of another agreed with it on four rows in five |
-| columns NULL on the same reference rows share one latent | a NULL block was only correlated: split on some rows |
-| a numeric column's dominant value has its own latent | a tip of zero followed cash on three rows in four, not on all |
-| a category column with no order is ordered along the latent it explains best | an airport fee lost its link to the pickup zone, and through it to distance and fare |
-| columns that are a function of others are computed (lag, sum of parts, calendar part, lookup) | the order of two instants was wrong on 31 % of the rows under the copula alone |
+| a category scores the mean of its interval, and the fit corrects the loss | a column that is a function of another agreed with it on four rows in five |
+| columns NULL on the same rows share one latent | a NULL block split on some rows |
+| a number's dominant value has its own latent | a tip of zero followed cash on three rows in four, not on all |
+| an unordered category is ordered along the latent it explains best | an airport fee lost its link to the pickup zone, and so to distance and fare |
+| columns that are a function of others are computed | the order of two instants was wrong on 31 % of the rows |
 
-### `generation.row_structure_llm`: `off` | `on`
+## 3. Two more measurements
 
-With `on`, the pool branch asks the model once per table for relations, in a JSON schema that holds only the table's column names, and stores the candidates with the pools. Every worker verifies the same candidates on its reference rows; one that holds fills a column the search found nothing for. The mode changes rows only when a candidate is accepted.
-
-Measured on the taxi table with the local stack's model: 4 answers, 2 distinct candidates (the file month from the pickup, and from the drop-off), both true, both already found; the rows of the run are identical to the run without the key. The search found three relations on that table. The key is for what a search cannot afford on a wide table (which seven of two hundred amounts add up; which two distant dates are an opening and a closing), and that case is not in the loop's data.
-
-### `free_text.closed_vocabulary_unseen_mass`: off | a share
-
-Off, a string column with more than 50 distinct values is free text and its values are grown from their shape: for a list of zone codes, one new code per row. With a share, the column stays categorical when at most that share of the sample's rows hold a value seen once, the Good-Turing estimate of the probability that the next row shows a new value ([Good 1953](https://doi.org/10.1093/biomet/40.3-4.237)). On the taxi table's two zone columns the estimate is below 0.01 and both become categorical; an identifier column scores near 1 and keeps its route.
-
-### `generation.min_value_count`: 0 | k
-
-At 0 every observed value can be emitted as it is. At k, a category fewer than k source rows share is dropped, and a non-integer amount the sample holds twice but fewer than k source rows share is moved a step of its scale. The source is asked through the store ADR 0026 already uses; without one, only what the sample holds once is dropped.
+- **`generation.row_structure_llm: on` changed no row.** On the taxi table the local model gave 4 answers with 2 distinct candidates: the file month from the pickup, and from the drop-off. Both were true, and the search had found both. The search found three relations there. A second table gave the same result ([the requests document](2026-12-04-llm-requests-b1.md) §8). A wide table, where a search cannot afford every combination, is not measured.
+- **`free_text.closed_vocabulary_unseen_mass` separates codes from identifiers.** The [Good-Turing estimate](https://doi.org/10.1093/biomet/40.3-4.237) is below 0.01 on the two zone columns, which become categorical. An identifier scores near 1 and keeps its route.
 
 ## 4. Limits
 
-- **Tails.** A Gaussian copula has one parameter per pair. It ties extremes together and cannot say "the extreme of this column goes with an ordinary value of that one".
-- **Loose orders.** An order whose gap is as wide as its columns is correlation to the search. A proposal can vouch for it.
-- **Unordered categories against each other.** A category column takes one order, along the latent it explains best; its dependence on a second, unrelated column is kept only as far as that order serves it. The association metrics (`pair.cramers_v_delta`, `pair.nmi_delta`) are where this shows.
-- **Wide tables.** The fit is a k-by-k correlation and its factor, and the nominal ordering is a pass over the latents per category column. Measured at 20 columns only.
-- **Cost.** At a million rows the coupled launch takes about 60 % longer than the default one on the local runner, and holds a little more memory (the table of §1). Still not measured on Dataflow.
-- **`b2_library`** has none of this yet; `sdfb_core/engines/joint/` imports no engine so that it can.
+ADR 0048 lists the limits on tails, loose orders and the sample. Three more:
 
-## 5. Acceptance
+- **Two unordered categories.** A category column takes one order, along the latent it explains best. Its tie to a second, unrelated column survives only as far as that order serves it. `pair.cramers_v_delta` and `pair.nmi_delta` show the loss.
+- **Wide tables.** The fit is a k-by-k correlation and its factor. It was measured at 20 columns only.
+- **Cost.** At a million rows the coupled launch takes about 60 % longer on the local runner. Dataflow is not measured.
 
-The falsifiable list is ADR 0048's. Its laptop part, with the numbers of §1:
+`b2_library` has none of this in this tree. Its own copula is an open pull request ([#38](https://github.com/albertols/synthetic-llm-dataflow-bigquery/pull/38)).
 
-| Criterion | Reading |
-|---|---|
-| fewer than one in four rank-dependent pairs lost, none invented by rank | the left panel of the first figure |
-| every rule broken on no more rows than the source breaks it, plus half a point | the middle panel, and the rules block of each scoreboard |
-| `row.null_pattern_tvd` passes; the copying tests still pass | the table of §1 |
-| no `column.*` metric that passed in the baseline fails | the table of §1, with the value floor's `distinct_ratio` named above |
-
-## 6. Figure and evidence provenance
-
-| item | file | generated by |
-|---|---|---|
-| before and after | `docs/designs/assets/row-structure-before-after.png` | `scripts/doc/make_local_loop_figures.py` (`MEASURED` and `COUPLED`: eight sweeps of five seeds, the means) |
-| what each mechanism buys | `docs/designs/assets/row-structure-ladder.png` | the same script (`LADDER`: four runs on `trips`) |
-| independent against a copula | `docs/designs/assets/b2-library-dependence.png` | `scripts/doc/make_b2_library_figures.py` (CONCEPT, reused) |
-| the table of §1 | pasted from `make_local_loop_figures.py --table-coupled` | the same `COUPLED` block |
-| the plan and the batch | inline mermaid above | — |
-
-Regenerate:
+## 5. Provenance
 
 ```bash
 uv run --no-sync python3 scripts/doc/make_local_loop_figures.py                  # every figure
 uv run --no-sync python3 scripts/doc/make_local_loop_figures.py --table-coupled  # the table of §1
 ```
 
-Raw evidence: `runs/local_loop/_sweeps/<SWEEP>/sweep.json` of the sweeps named in the script and the scoreboards of their runs (local, gitignored). Before and after are sweeps over the same five seeds, 1,000,003 apart; they were made before the pipeline's batch seeds were fixed ([the baseline](2026-12-03-local-inner-loop-baseline.md) §3), and seeds that far apart shared no batch then either. The ladder is the exception: its four stages are single runs, the two middle ones of intermediate builds of this change (the copula alone; the copula with relations), recorded when they were made, and its first and last are the single runs of the first pass.
+Each number is typed once in that script: `MEASURED` and `COUPLED` hold the sweeps, `LADDER` four runs on `trips`. The raw files are local (`runs/local_loop/_sweeps/<SWEEP>/sweep.json`). The seeds are 1,000,003 apart, so no two shared a batch.
 
-Palette: BLUE = the source, ORANGE = a defect, AQUA = healthy, as in the rest of the asset set; the script prints their OKLab separation on every run. External sources are linked where they are used and listed in ADR 0048, retrieved 2026-12-02.
+**The ladder is weaker evidence:** its four stages are single runs. The two in the middle ran intermediate builds, with the copula alone and with the copula plus relations.
+
+**Full text:** [this document at v0.14.0](https://github.com/albertols/synthetic-llm-dataflow-bigquery/blob/v0.14.0/docs/designs/2026-12-03-row-coherent-sampling.md).

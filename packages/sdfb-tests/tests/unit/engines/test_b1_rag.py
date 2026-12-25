@@ -909,7 +909,7 @@ class TestGenerateForKeys:
 
 
 class TestGenerateForKeysConditional:
-  """ADR 0037 (design 2026-09-11 §4): a non-driving FK edge resolved per
+  """ADR 0037: a non-driving FK edge resolved per
     key from a co-parent's matched candidates, riding alongside the driven
     child's `generate_for_keys` call."""
 

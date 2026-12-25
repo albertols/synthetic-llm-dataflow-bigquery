@@ -10,31 +10,16 @@ This pipeline is part of the [Dataflow synthetic data generation solution guide]
 
 ## Deploy and run on Google Cloud
 
-The job reads the DDL and a bounded sample of each source table, runs an
-open-weight LLM with vLLM on NVIDIA L4 (or T4) Dataflow workers, and writes validated
-synthetic rows to BigQuery. The demo generates three related tables from the
-fictitious [`thelook_ecommerce`](https://console.cloud.google.com/marketplace/product/bigquery-public-data/thelook-ecommerce)
-public dataset, keeping every foreign key valid.
+**One Dataflow job generates three related tables with an open-weight LLM on
+your own GPU workers, and keeps every foreign key valid.** It reads the DDL and a
+bounded sample of each source table and serves the model with vLLM on NVIDIA L4
+(or T4) workers. The demo uses the fictitious
+[`thelook_ecommerce`](https://console.cloud.google.com/marketplace/product/bigquery-public-data/thelook-ecommerce)
+public dataset.
 
-```mermaid
-flowchart LR
-  pub[(bigquery-public-data<br/>thelook_ecommerce)] -->|terraform: snapshot| src[(synthetic_source<br/>users · orders · order_items)]
-  pub -->|terraform: catalog| cat[(synthetic_data.products)]
-  hf[(Hugging Face<br/>open weights)] -->|02: once| gcs[(GCS models)]
-  gcs --> job
-  src --> job
-  subgraph job [Dataflow Flex Template job · one GPU per worker]
-    direction TB
-    u[users<br/>NUM_ROWS rows] --> o[orders<br/>from landed user keys] --> i[order_items<br/>from landed order keys]
-  end
-  cat -.->|product_id| i
-  job --> land[(synthetic_data<br/>users · orders · order_items)]
-  job --> dq[(synthetic_data_quality<br/>dlq · validation_runs · fk_fanout_stats)]
-  job --> rag[(synthetic_rag<br/>rag_chunks · freetext_pools · source_table_stats)]
-  land --> eval[Evaluation job · same template<br/>CPU workers · step 6]
-  src --> eval
-  eval --> evq[(synthetic_data_quality<br/>evaluation_* · two views)]
-```
+![Terraform copies the public thelook tables into source snapshots and a products table; one generation job reads them and writes users, orders and order_items](docs/assets/diagrams/thelook-tables.svg)
+
+The job also writes its dead-letter rows and verdicts to `synthetic_data_quality`, and its embeddings, pools and source statistics to `synthetic_rag`. Step 6 starts a second job from the same template. It runs on CPU workers and writes the `evaluation_*` tables.
 
 | Step | Command (from this directory) | What it does |
 | :-- | :-- | :-- |
@@ -44,18 +29,14 @@ flowchart LR
 | 3 | `./scripts/03_build_flex_template.sh` | Publishes the Flex Template spec |
 | 4 | `./scripts/04_run_dataflow.sh [NUM_ROWS]` | Launches users → orders → order_items in one job with `config/relationships/gcp_public_fk_example.yaml` and prints `RUN_ID`; or `terraform apply -var launch_job=true` |
 | 5 | `./scripts/05_verify_run.sh RUN_ID` | Row counts, PK duplicates, FK orphans and the `validation_runs` verdicts |
-| 6 | `./scripts/06_run_evaluation.sh RUN_ID` | Launches the evaluator from the same template (`sdfb_job=evaluation`) on CPU workers once the generation job is done: it scores the landed tables against their sources into `synthetic_data_quality.evaluation_*`. See the [evaluator's README](packages/sdfb-evaluation/README.md) |
+| 6 | `./scripts/06_run_evaluation.sh RUN_ID` | Scores the landed tables against their sources, in a CPU-only job from the same template (`sdfb_job=evaluation`). Run it when the generation job is done. See the [evaluator's README](packages/sdfb-evaluation/README.md) |
 
-The model repositories are public, so step 2 needs no credentials. The
-[Terraform README](../../terraform/synthetic-llm-dataflow-bigquery/README.md)
-shows which tables come from `thelook_ecommerce`, the configuration files the
-job reads, how the weights reach the workers, and which GPU, machine type and
-vLLM dtype go together: an L4 on G2 runs either model in `bfloat16`; a T4 on
-N1 runs only `qwen3-4b`, in `float16`. The launch passes `gpu`, and the launcher
-derives the dtype from it. Workers use private IPs only
-and run as the dedicated service account created by Terraform.
+- The model repositories are public, so step 2 needs no credentials.
+- **An L4 on G2 runs either model in `bfloat16`. A T4 on N1 runs only `qwen3-4b`, in `float16`.** The launch passes `gpu`, and the launcher derives the dtype from it.
+- Workers use private IPs only and run as the service account that Terraform creates.
+- The [Terraform README](../../terraform/synthetic-llm-dataflow-bigquery/README.md) describes the tables, the configuration files and the way of the weights to the workers.
 
-Local checks, the same ones the repository CI runs:
+Run the CI's checks locally:
 
 ```sh
 uv sync --group dev                                  # or: pip install -r requirements.txt -r requirements-dev.txt

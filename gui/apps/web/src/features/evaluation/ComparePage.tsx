@@ -7,7 +7,10 @@
  * which parameters go with which scores (parallel coordinates)? and metric
  * by metric, A against B, with every delta the two rows' own sampling noise
  * explains shown as "≈" and never judged better or worse (the rule of
- * `sdfb-eval compare`, lib/compare.ts).
+ * `sdfb-eval compare`, lib/compare.ts). Two seed sweeps compare reading by
+ * reading against their seed-to-seed spread (`?sweeps=[A, B]`), and a preset
+ * lays the latest evaluation (or sweep) of each engine side by side per
+ * family (`?engines=true`).
  */
 import { getRouteApi, Link } from "@tanstack/react-router";
 import { ArrowLeftRight, GitCompareArrows, X } from "lucide-react";
@@ -29,7 +32,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableContainer, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { useCompare, useEvaluationRecords, useEvaluations } from "@/lib/api";
+import { useCompare, useEvaluationRecords, useEvaluations, useSweeps } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { formatCompact, formatDateTime, MISSING } from "@/lib/format";
 
@@ -57,6 +60,9 @@ import { statusRank } from "./lib/model";
 import { useChartTokens } from "./lib/tokens";
 import type { EvaluationCompareSearch } from "./route";
 import { ConfigDiff } from "./components/ConfigDiff";
+import { EnginesPreset, EnginesTable } from "./components/EnginesSideBySide";
+import { SweepCompare } from "./components/SweepCompare";
+import { engineGroups } from "./lib/engines";
 import { RelatedKnobsProvider } from "./components/RelatedKnobs";
 
 const route = getRouteApi("/evaluation/compare");
@@ -687,6 +693,27 @@ function ComparePageContent() {
     [navigate],
   );
   const comparison = compare.data?.data;
+  // Seed sweeps and the engines preset read the registry alone; when /api/sweeps fails, both say less, nothing breaks.
+  const sweepsQuery = useSweeps();
+  const sweeps = useMemo(() => sweepsQuery.data?.data.sweeps ?? [], [sweepsQuery.data]);
+  const groups = useMemo(() => engineGroups(history.data?.data.items ?? [], sweeps), [history.data, sweeps]);
+  const [groupKey, setGroupKey] = useState<string | null>(null);
+  const sweepTools = (
+    <>
+      <SweepCompare
+        sweeps={sweeps}
+        value={search.sweeps ?? []}
+        onChange={(next) => setSearch({ sweeps: next.length ? next : undefined })}
+        onShowRuns={(next) => setSearch({ ids: next, a: undefined, b: undefined, engines: undefined })}
+      />
+      <EnginesPreset
+        groups={groups}
+        value={groupKey}
+        onChange={setGroupKey}
+        onApply={(next) => setSearch({ ids: next, a: undefined, b: undefined, engines: true })}
+      />
+    </>
+  );
   // Only the evaluations the registry holds have a record to ask for (an unknown id would 404).
   const comparedIds = useMemo(() => comparison?.evaluations.map((e) => e.evaluation_id) ?? [], [comparison]);
   const records = useEvaluationRecords(comparedIds);
@@ -734,6 +761,7 @@ function ComparePageContent() {
       <div className="flex flex-col gap-6">
         {header}
         <Picker ids={ids} onChange={(next) => setSearch({ ids: next })} />
+        {sweepTools}
         <EmptyState
           icon={GitCompareArrows}
           title={ids.length ? "Add one more evaluation" : "Pick two or more evaluations"}
@@ -831,6 +859,7 @@ function ComparePageContent() {
         </Callout>
       ) : null}
 
+      {search.engines ? <EnginesTable comparison={comparison} sweeps={sweeps} /> : null}
       <RunsTable comparison={comparison} />
       {compare.data?.warnings.length ? (
         <Callout tone="info" title="Values newer than this GUI's contract">
@@ -948,6 +977,7 @@ function ComparePageContent() {
         errored={records.map((q) => q.isError)}
       />
       <ParamsDiff comparison={comparison} />
+      {sweepTools}
     </div>
   );
 }

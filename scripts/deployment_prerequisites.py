@@ -54,8 +54,8 @@ in `docs/DEPLOYMENT_PREREQUISITES.md` → "Preflight checklist". Keep them in sy
                        ACTION, when the table is missing — it is a performance
                        opt-in, not a prerequisite. Pass --freetext-pools-table
                        "" to omit the check entirely.
- 11. Source stats     — {project}.synthetic_rag.source_table_stats (WS8,
-                       2026-08-05 spec WS-B). OPTIONAL BY DESIGN like step 10:
+ 11. Source stats     — {project}.synthetic_rag.source_table_stats (ADR
+                       0022). OPTIONAL BY DESIGN like step 10:
                        absent, per-column stats still land as a milestone +
                        JSON artifact, only the BQ persistence is skipped
                        (SKIP, never ACTION). A PRESENT-but-drifted table IS
@@ -102,10 +102,9 @@ Usage:
     #   --require-evaluation \\
     #   --evaluation-label-key-uri projects/my-proj/secrets/eval-key/versions/1
 
-Design: docs/DESIGN.md §4 Relational generation; §5 Fidelity;
-§7 Validation and the dead-letter queue; §8 Configuration;
-§11 Evaluation (sdfb-evaluation)
-(ADR 0020, 0021, 0032, 0041, 0044).
+Design: docs/DESIGN.md §5 Fidelity; §7 Validation and the dead-letter queue;
+§8 Configuration; §11 Evaluation (sdfb-evaluation)
+(ADR 0020, 0022, 0032, 0041, 0044).
 """
 
 # Heavy or optional dependencies are imported lazily, where they are used.
@@ -196,7 +195,7 @@ FREETEXT_POOLS_MIN_COLUMNS = [
     "attempts",
 ]
 
-# source_table_stats contract (WS8 / ADR 0021 sibling, 2026-08-05 spec WS-B).
+# source_table_stats contract (ADR 0022).
 # One row per (table_fqn, reference_digest, column); headline numerics are
 # real columns, the full entry rides in `stats` as JSON. Fallback when the
 # committed schema file is missing; the committed file wins when present.
@@ -748,7 +747,7 @@ def step10_freetext_pools(ctx: Ctx) -> None:
 
 
 def step11_source_stats(ctx: Ctx) -> None:
-  """WS8 / 2026-08-05 spec WS-B — the persisted source_table_stats store.
+  """ADR 0022 — the persisted source_table_stats store.
 
     Same posture as step 10: a missing table is **SKIP, not ACTION** —
     stats persistence is optional (`--source_stats_table ''` at launch
@@ -1027,8 +1026,8 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
   p.add_argument(
       "--source-stats-table",
       default=None,
-      help="FQN of the source_table_stats store (WS8, 2026-08-05 "
-      "spec WS-B). Default {project}.synthetic_rag."
+      help="FQN of the source_table_stats store (ADR "
+      "0022). Default {project}.synthetic_rag."
       "source_table_stats; pass '' to omit the check. "
       "Optional by design — absent, stats land as milestone "
       "+ JSON artifact only.")

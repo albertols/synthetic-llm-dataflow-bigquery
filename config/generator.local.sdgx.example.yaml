@@ -14,8 +14,8 @@
 
 # Generator config for the local stack with b2_library's SDGX BACKEND on
 # (ADR 0049): generator.local.example.yaml plus the one key that makes
-# b2_library fit sdgx's CTGAN on the reference sample. It has no flag, which
-# is why it needs a file:
+# b2_library fit sdgx's CTGAN on the reference sample (the same as
+# `--b2_backend=sdgx_ctgan`):
 #
 #   uv sync --all-packages --group dev --extra local --extra library
 #   uv run python scripts/local/loop.py run --table trips --engine b2_library \

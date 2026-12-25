@@ -15,7 +15,10 @@
 
 Pure sdfb-core: no Beam, no GCP. The Beam driver computes these from the
 eager reference read it already pays for and persists them via
-``sdfb_beam.io.stats_store`` (2026-08-05 spec, WS-B).
+``sdfb_beam.io.stats_store`` (ADR 0022).
+
+Design: docs/DESIGN.md §5 Fidelity
+(ADR 0022).
 """
 
 from sdfb_core.stats.source_stats import (

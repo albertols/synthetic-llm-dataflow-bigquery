@@ -42,6 +42,10 @@ IMAGE_NAME="sdfb-python"
 # — falls back to deriving from HEAD only if nothing was ever persisted.
 IMAGE_TAG="${IMAGE_TAG:-$( [ -f "${_GCP_DIR}/journal/image_tag" ] && cat "${_GCP_DIR}/journal/image_tag" || echo "personal-$(git rev-parse --short HEAD 2>/dev/null || echo dev)" )}"
 IMAGE_URI="${REGION}-docker.pkg.dev/${PROJECT_ID}/${GAR_REPO}/${IMAGE_NAME}:${IMAGE_TAG}"
+# The worker image of b5_nemo_safe_synthesizer (ADR 0054): another image NAME
+# at the same tag, so the keep-newest-1 cleanup policy keeps one of each.
+NEMO_IMAGE_NAME="${IMAGE_NAME}-nemo"
+NEMO_IMAGE_URI="${REGION}-docker.pkg.dev/${PROJECT_ID}/${GAR_REPO}/${NEMO_IMAGE_NAME}:${IMAGE_TAG}"
 
 WORKER_SA_NAME="sdfb-dataflow-worker"
 WORKER_SA="${WORKER_SA_NAME}@${PROJECT_ID}.iam.gserviceaccount.com"
@@ -64,3 +68,7 @@ TEMPLATE_PATH="gs://${DATAFLOW_BUCKET}/templates/sdfb-${IMAGE_TAG}-template.json
 # Model layout per docs/MODEL_LAYOUT.md — the only two staged models (spec §Models).
 MODEL_URI="gs://${MODELS_BUCKET}/synthetic/models/qwen3/4b-instruct-2507/v1/"
 EMBEDDER_URI="gs://${MODELS_BUCKET}/synthetic/models/embedders/bge-small-en-v1.5/v1/"
+# The base model b5_nemo_safe_synthesizer fine-tunes (ADR 0054), staged by
+# 05b_stage_nemo_model.sh. NeMo picks its prompt template from the family
+# named in the path.
+NEMO_MODEL_URI="gs://${MODELS_BUCKET}/synthetic/models/smollm3/3b/v1/"

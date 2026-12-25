@@ -1,398 +1,115 @@
-# source_table_stats as a generation input — the mathematics, the tiers, the consumers
+# Source statistics: what is measured and what uses it
 
-> **Status: ACCEPTED** · decision record: [ADR 0022](../adr/0022-stats-driven-generation.md)
-> · sibling contract: [ADR 0021](../adr/0021-relational-contract-in-descriptions.md)
-> · evidence: five-run postmortem §11 of
-> [`2026-07-27-ws6-pipeline-shape.md`](2026-07-27-ws6-pipeline-shape.md) and the
-> 2026-08-04 freetext crosscheck (`scripts/e2e/freetext_crosscheck.py`).
->
-> This doc doubles as learning material: each concept carries an entry-level
-> reading (the figure), a research-level formulation (the formula + primary
-> source), and the exact code site that implements it. Figures regenerate via
-> `uv run --no-sync python3 scripts/doc/make_source_stats_figures.py`.
+**Status:** Evidence for [ADR 0022](../adr/0022-stats-driven-generation.md), which holds the decision and the values of `--source_stats` (2026-08-05).
+**Default:** `sample`. **Figures:** concept figures with invented data, drawn by `scripts/doc/make_source_stats_figures.py`.
 
-## Evidence (measured elsewhere, cited here)
+![The sample gives the stored profile and the worker's own profile; only the exact tier adds distinct counts to generation](../assets/diagrams/source-stats-tiers.svg)
 
-Two measured findings drive this design — both live in their own evidence
-docs, neither is re-typed here (visual-first rule: a number is typed once):
+Generation never reads `source_table_stats`. The engine profiles the same sample on the worker. The launcher adds one input: the exact distinct count of each column. The table is for people, the GUI and drift checks.
 
-- **Synthetic free-text `distinct == pool size`** while source columns held
-  4k–146k distinct values — the 10k reference sample caps what any profiler
-  can see (postmortem §11).
-- **11/13 columns had an empty-parity gap** and synthetic prose ran short —
-  the crosscheck's trimmed-empty and length findings.
+Two measurements led to this design (10M rows, 2026-08-04):
 
-## The mathematics, visually
+- Each text column had as many distinct values as its pool: 95 to 512, where the source had 4,000 to 146,000.
+- 11 of 13 text columns had the wrong share of empty values, and the synthetic prose was too short.
 
-### 1 — Entropy and `top1_share`: what distinct-count cannot see
+## 1. Entropy and `top1_share`
 
-**Claim: distinct count cannot tell a balanced enum from a collapsed one;
-entropy and top1_share can.**
+**A distinct count cannot tell an even column from a collapsed one.**
 
-![Entropy and skew: balanced vs collapsed enums with identical distinct counts](assets/stats-entropy-skew.png)
+![Two columns with four categories each: one even, one with 85 % of its rows on one value](assets/stats-entropy-skew.png)
 
-*Entry level:* both columns have exactly 4 categories, so `distinct=4`
-reports them as identical — but one spreads its rows evenly and the other
-puts 85% on a single value. The right panel shows the two stats are two
-views of one skew: as the top value absorbs mass, normalized entropy falls
-along a single curve.
+[Shannon entropy](https://doi.org/10.1002/j.1538-7305.1948.tb01338.x) is `H = −Σ p·log₂ p`. `entropy_norm = H / log₂(distinct)` lies between 0 and 1, so you can compare columns of different size. A synthetic column with far less entropy than its source has collapsed, even with the right distinct count.
 
-*Research level:* Shannon entropy
-`H(X) = −Σᵢ pᵢ log₂ pᵢ` bits
-([Shannon 1948](https://ieeexplore.ieee.org/document/6773024));
-`entropy_norm = H / log₂(distinct) ∈ [0,1]` is the ratio to the uniform
-maximum, so it is cardinality-independent — comparable across columns.
+The profiler reads both from the counter that gives `distinct`, so the extra cost is one pass over the distinct values.
+Code: `source_stats.py::_add_value_mix`.
 
-*Code:* `sdfb_core/stats/source_stats.py::_add_value_mix` — computed from
-the same `Counter` that produces `distinct`, so the marginal cost is
-O(distinct). *Consumers:* the "skewed copy pattern" trigger for ADR 0021's
-frequency-weighted FK sampling, and validation's mode-collapse detector —
-a synthetic column whose entropy sits far below source has collapsed even
-when its distinct count looks healthy (the shape-level analogue of
-[SDMetrics TVComplement](https://docs.sdv.dev/sdmetrics/metrics/quality-metrics/tvcomplement)).
+## 2. Deciles and inverse transform sampling
 
-### 2 — The quantile vector and inverse transform sampling
+**A uniform draw between minimum and maximum flattens a skewed column. A draw through its quantiles keeps the shape.**
 
-**Claim: uniform-in-range flattens a skewed marginal; inverse transform
-through 11 deciles preserves it.**
+![A skewed source, its inverse CDF through 11 points, and the two ways to draw from it](assets/stats-inverse-cdf.png)
 
-![Inverse transform sampling through the 11-point decile vector](assets/stats-inverse-cdf.png)
+If `U` is uniform on (0, 1), then `F⁻¹(U)` has the distribution `F` ([Devroye 1986](http://luc.devroye.org/rnbookindex.html), chapter II). `b2_library` stores 11 quantiles, p0 to p100, and interpolates between them in a straight line. `b1_rag` interpolates over all the sorted sample values.
 
-*Entry level:* read the middle panel like a machine — draw a uniform number
-`u` on the vertical axis, walk right until you hit the CDF, drop down to
-read the value. Steep CDF regions (dense data) catch most of the walks, so
-most draws land where the source is dense. The right panel is the payoff:
-orange (what B.2 shipped before ADR 0022) spreads draws evenly over
-`[min, max]`; green tracks the source.
+The limit of 11 points is the tail: the mass from p90 to p100 is spread evenly over that range.
+Code: `b2_library/fidelity.py::_decile_points`, `backends.py::sample_column`.
 
-*Research level:* if `U ~ Uniform(0,1)` then `X = F⁻¹(U)` has distribution
-`F` — the inverse transform / Smirnov method
-([Devroye 1986, ch. II](http://luc.devroye.org/rnbookindex.html)). We store
-the 11-point empirical quantile vector `(q₀, q₁₀, …, q₁₀₀)` and interpolate
-piecewise-linearly (`np.interp`), i.e. we sample from the piecewise-linear
-approximation of `F⁻¹`. The annotated p90→p100 segment shows the honest
-cost: the top decile's mass is linearized across the tail — the resolution
-limit of 11 points (more points = more fidelity, same O(1) sampling).
+## 3. Deciles of dates
 
-*Code:* profile side `b2_library/fidelity.py::_decile_points` (one sort,
-shared with min/max); sampler side `b2_library/backends.py::sample_column`
-(NUMERIC branch). Every draw remains novel and in-range — no source value
-is copied.
+**Deciles sit close together where events are dense, so a burst stays a burst.**
 
-### 3 — Epoch deciles: burst density on the time axis
+![The deciles of a year of timestamps crowd into a burst in June](assets/stats-epoch-deciles.png)
 
-**Claim: decile spacing adapts to burst density, so sampled instants land
-where the source's did.**
+This is the method of §2 on seconds since the epoch. The `b2_library` profile first takes out the sentinel years 1 and 9999, and puts them back at their observed share. Then it moves every quantile older than the age limit (10 years by default) up to that limit.
 
-![Epoch decile vector adapting to bursty timestamps](assets/stats-epoch-deciles.png)
+**Limit:** one CDF over time says nothing about weekdays or hours. `dow_mix`, `hour_mix` and `month_mix` are measured, and no sampler uses them.
+Code: `b2_library/temporal.py::sample_temporal`, `fidelity.py::_temporal_profile`.
 
-*Entry level:* the aqua vertical lines are the decile vector drawn on the
-calendar. Where events cluster (June), consecutive deciles crowd together;
-quiet months get wide gaps. Sampling walks the same inverse-CDF machine as
-figure 2, so the June burst survives — uniform jitter (orange, the
-pre-ADR-0022 sampler) spreads it flat across the year.
+## 4. Null patterns
 
-*Research level:* identical mathematics to §2 on the epoch-seconds axis;
-the profile's vector is computed *after* sentinel-year extraction
-(year 1 / 9999 re-injected at observed frequency) and after the now−10y
-clamp, with sub-floor quantile points collapsed onto the floor — the CDF
-analogue of the `[minimum, maximum]` clamp. Weekday/hour structure is NOT
-preserved by a global CDF (a June-heavy vector says nothing about Mondays);
-`dow_mix`/`hour_mix`/`month_mix` are measured for the M2 bucket-preserving
-sampler.
+**Independent NULL draws create patterns that the source does not have.**
 
-*Code:* `b2_library/temporal.py::sample_temporal` (quantile branch),
-vector built in `b2_library/fidelity.py::_temporal_profile`.
+![Observed NULL patterns of three columns against the patterns of independent draws](assets/stats-null-patterns.png)
 
-### 4 — Null patterns: the one joint statistic in M1
+In the figure, columns B and C are NULL on the same rows, 50 % of the time. Independent draws keep each rate, but they also give rows where only one of them is NULL.
 
-**Claim: independent per-column null draws invent ghost patterns and starve
-real joint sparsity.**
+The entry `__table__` stores the 8 most frequent patterns of a table with at most 64 columns. No engine reads it. `b1_rag` reaches the same goal from the sample: columns that are NULL together share one draw ([ADR 0048](../adr/0048-row-coherent-sampling.md)). `b2_library` still draws each column alone.
+Code: `source_stats.py::_null_pattern_entry`.
 
-![Observed row null-patterns vs the independence model](assets/stats-null-patterns.png)
+## Why two tiers
 
-*Entry level:* real tables have optional *blocks* — columns B and C are
-filled together or empty together. Per-column null rates (50% each) are
-satisfied equally well by rows that null B and C together (the truth) or
-independently (the model) — but independence invents `001`/`010` rows that
-never occur in source and starves the real `011` pattern.
+**A sample bounds shares and quantiles. It does not bound distinct counts.**
 
-*Research level:* the observed pattern distribution is the joint
-`P(null_A, null_B, null_C)`; per-column rates are its marginals; both
-engines currently sample the *product measure* `∏ P(null_i)`. The
-`__table__` pseudo-column records the top-k of the true joint (an O(rows)
-pass over is-null bitstrings) — measured, not yet consumed: sampling row
-patterns instead of per-column coin flips is the designed M2 consumer.
-Correlations/copulas beyond null structure stay with `SdgxBackend`
-(see appendix).
+- **Shares and quantiles.** With 10,000 rows, each is within about ±1.4 points at 95 % confidence, whatever the table size ([sampling design, §3.1](2026-07-24-reference-sample-scaling.md#31-distributions-dkw-bound)).
+- **Distinct counts.** A sample of 10,000 rows can show at most 10,000 of 146,000 values. One sparse column showed 95. No formula corrects that.
 
-*Code:* `sdfb_core/stats/source_stats.py::_null_pattern_entry`; capped at
-64 columns (`_NULL_PATTERN_MAX_COLS`), top-8 patterns.
+So `exact` adds one aggregate query over the full table. `APPROX_COUNT_DISTINCT` uses [HyperLogLog++](https://research.google.com/pubs/archive/40671.pdf), with a typical error of about 0.5 % in constant memory ([BigQuery](https://cloud.google.com/bigquery/docs/reference/standard-sql/approximate_aggregate_functions)).
 
-## Why two tiers: what a 10k sample can and cannot estimate
+The query skips `STRUCT`, repeated, `JSON`, `GEOGRAPHY` and `BYTES` columns. They keep their sample entry, so read `stats_tier` per row. It reads the top values of a column only when the **sample** shows at most 50 distinct values.
 
-The mathematical rationale for `sample` vs `exact` is a one-liner: **the
-sample bounds *fractions* tightly and *cardinality* not at all.**
+## Which statistic feeds which column
 
-- **Fractions and quantiles are DKW-bounded.** The
-  Dvoretzky–Kiefer–Wolfowitz inequality,
-  `P(supₓ |F̂ₙ(x) − F(x)| > ε) ≤ 2·exp(−2nε²)`, puts every
-  `null_fraction`, `empty_fraction`, and decile from an n=10k sample within
-  ≈±1.4 pp of truth at 95% confidence — regardless of table size. The repo
-  already owns this figure: see
-  [DKW sampling error vs n](assets/sampling-error-dkw.png) in
-  [`2026-07-24-reference-sample-scaling.md`](2026-07-24-reference-sample-scaling.md)
-  (reused, not redrawn — concept figures are shared assets).
-- **Distinct counts have no such bound.** A 10k sample of a 146k-distinct
-  column can report at most 10k — and reported 95 in the five-run
-  postmortem. No inequality rescues you; you must look at the whole table.
-  That is Tier 2's single job, and why it is the *only* stat wired into
-  pool sizing.
+| Column | Used by generation | From | Stored only |
+| :-- | :-- | :-- | :-- |
+| Constant, category, boolean | frequencies | sample | entropy, `top1_share`, `top_values` |
+| Number | quantiles | sample | exact deciles, mean, deviation |
+| Date, timestamp | quantiles, sentinels | sample | calendar mixes, share in the future |
+| Text pool | length range p05 to p95 | sample | exact share of empty values |
+| Text pool in `b1_rag` | distinct count, for the pool size | `exact`; else the source values, else the sample ([ADR 0033](../adr/0033-pool-ladder-integrity-at-scale.md)) | |
+| Identifier | shapes | sample | shape mix |
+| Any column | NULL and empty shares | sample | null patterns |
 
-Tier 2 pays one table scan for it, using sketches instead of exact
-`COUNT(DISTINCT)`:
+**Exact counts size a pool, but they do not raise its cap.** A pool stops at 512 values, because its cost grows with its size.
 
-```mermaid
-flowchart LR
-  classDef cpu   fill:#1baf7a,color:#fff,stroke:#127a55
-  classDef data  fill:#6b7280,color:#fff,stroke:#4b5563
-  V["⚪ column values"]:::data --> H["⚙️ 64-bit hash h(v)"]:::cpu
-  H --> R["⚙️ 2^p registers<br/>keep max leading-zero run"]:::cpu
-  R --> E["⚙️ bias-corrected<br/>harmonic mean → distinct"]:::cpu
-```
+## Length hints and the prefix cache
 
-*Research level:* `APPROX_COUNT_DISTINCT` is HyperLogLog++ — 64-bit hashing,
-sparse low-cardinality representation, empirical bias correction
-([Heule, Nunkesser & Hall 2013](https://research.google.com/pubs/archive/40671.pdf);
-[BigQuery HLL functions](https://docs.cloud.google.com/bigquery/docs/reference/standard-sql/hll_functions)) —
-typical error ~0.5% at fixed small memory, mergeable across shards (that
-is what makes the one-scan
-[approximate aggregation](https://cloud.google.com/bigquery/docs/reference/standard-sql/approximate_aggregate_functions)
-pattern cheap). *Code:* `sdfb_beam/io/exact_stats.py::build_exact_stats_sql`.
-
-## Architecture — one profiling pass, tiered, workers stats-table-agnostic
-
-Claim: *every stats consumer sits driver-side or reads a worker-local
-profile; no worker ever queries the stats table.*
-
-```mermaid
-flowchart LR
-  classDef beam  fill:#eb6834,color:#fff,stroke:#b44f26
-  classDef cpu   fill:#1baf7a,color:#fff,stroke:#127a55
-  classDef gpu   fill:#7a3fd1,color:#fff,stroke:#5a2f9d
-  classDef store fill:#2a78d6,color:#fff,stroke:#1d5599
-  classDef data  fill:#6b7280,color:#fff,stroke:#4b5563
-
-  SRC[("🗄️ source table")]:::store
-  REF["⚙️ load_reference_rows<br/>10k sample"]:::cpu
-  PROF["⚙️ profile_source_table<br/>Tier 1, driver-side"]:::cpu
-  EXACT["⚙️ compute_exact_stats<br/>ONE aggregate SELECT"]:::cpu
-  BQT[("🗄️ synthetic_rag.<br/>source_table_stats")]:::store
-  JSON["📄 GCS stats JSON<br/>+ milestone"]:::store
-  CTX["⚪ GenerationContext<br/>source_distinct"]:::data
-  DAG["🔀 Beam DAG<br/>GenerateRecordsDoFn"]:::beam
-  ENG["⚙️ worker ColumnProfile<br/>deciles · length band"]:::cpu
-  LLM["🧠 vLLM pool build<br/>prefix-cached prompts"]:::gpu
-
-  SRC --> REF --> PROF
-  SRC -. "--source_stats=exact" .-> EXACT --> PROF
-  PROF --> BQT
-  PROF --> JSON
-  EXACT --> CTX --> DAG
-  DAG --> ENG --> LLM
-```
-
-The stats *table* stays a human/drift artifact; the stats *values* reach
-generation through exactly two seams: the worker-local `ColumnProfile`
-(recomputed from the same reference rows) and `GenerationContext`
-(driver-populated). That is the WS-B invariant, unchanged.
-
-## `--source_stats` — one panel per mode
-
-### `off`
-
-```mermaid
-flowchart LR
-  classDef cpu  fill:#1baf7a,color:#fff,stroke:#127a55
-  classDef data fill:#6b7280,color:#fff,stroke:#4b5563
-  REF["⚙️ reference sample"]:::cpu --> ENG["⚙️ worker profiles only"]:::cpu
-  X["∅ no stats rows<br/>∅ no JSON<br/>∅ no pool hints"]:::data
-```
-
-Nothing is profiled driver-side. Engines still profile per worker (they
-always do); there is simply no persisted record and no exact pool sizing.
-
-### `sample` (default)
-
-```mermaid
-flowchart LR
-  classDef cpu   fill:#1baf7a,color:#fff,stroke:#127a55
-  classDef store fill:#2a78d6,color:#fff,stroke:#1d5599
-  classDef data  fill:#6b7280,color:#fff,stroke:#4b5563
-  REF["⚙️ reference sample<br/>10k rows"]:::cpu --> PROF["⚙️ Tier-1 profile<br/>entropy · deciles · mixes"]:::cpu
-  PROF --> BQT[("🗄️ stats rows<br/>stats_tier=sample")]:::store
-  PROF --> JSON["📄 JSON artifact"]:::store
-  CAP["⚪ distinct capped at<br/>sample size"]:::data
-```
-
-Zero extra BigQuery cost (the sample is already paid for). Fractions and
-deciles are DKW-tight; `distinct` is sample-bound — precisely the
-pool-starvation trap.
-
-### `exact`
-
-```mermaid
-flowchart LR
-  classDef cpu   fill:#1baf7a,color:#fff,stroke:#127a55
-  classDef store fill:#2a78d6,color:#fff,stroke:#1d5599
-  classDef gpu   fill:#7a3fd1,color:#fff,stroke:#5a2f9d
-  classDef data  fill:#6b7280,color:#fff,stroke:#4b5563
-  SRC[("🗄️ live table")]:::store --> AGG["⚙️ ONE SELECT<br/>HLL distinct · deciles<br/>top-k (enum only)"]:::cpu
-  AGG --> MERGE["⚙️ merge into Tier 1<br/>stats_tier=exact"]:::cpu
-  MERGE --> BQT[("🗄️ stats rows")]:::store
-  MERGE --> HINT["⚪ source_distinct<br/>per column"]:::data
-  HINT --> POOL["🧠 b1 pool target<br/>lifted to true cardinality"]:::gpu
-```
-
-On failure the run degrades loudly to `sample` behavior
-(`source_stats_exact_failed` milestone) and stays retryable — the skip key
-records the tier actually achieved.
-
-## Consumer map — which stat feeds which generation kind
-
-Honesty column included: a stat that is measured but not yet consumed says
-so. Measured-but-unconsumed is the M2 seed, not silent coverage.
-
-| Generation kind | Stat consumed today | Consumer (code) | Figure | Not yet consumed (measured for M2) |
-|---|---|---|---|---|
-| constant | `is_constant` (route) | both profilers | — | — |
-| categorical / BOOL | empirical frequency table (worker-side) | `_sample_categorical` | fig 1 | `entropy`/`top1_share` → WS-A skewed-FK weighting; `top_values` drift checks |
-| integer / float / NUMERIC | **decile vector → inverse-CDF** | `b2 backends.sample_column`; b1 anchors empirically already | fig 2 | exact Tier-2 deciles as B.1 anchor supplement |
-| dates / timestamps | **epoch decile vector → inverse-CDF** (+ sentinels, now−10y clamp) | `b2 temporal.sample_temporal` | fig 3 | `dow_mix`/`hour_mix`/`month_mix` bucket-preserving sampler |
-| free text (LLM pool) | **`source_distinct` → pool target** (Tier 2); **`length_hint` p05–p95 band → prompt suffix** | `b1 engine._pool_target`, `_column_constraint`; `b2 freetext._generate_pool` | §HLL | char-class/entropy prompt steering |
-| shaped identifiers | shape templates (existing); never LLM | `text_shapes` | — | `gap_ratio` for sequential-PK realism |
-| row nulls | per-column `null_fraction` (existing) | both engines | fig 4 | `__table__` null-pattern mix → joint null sampling |
-
-## vLLM efficiency contract for prompt-side consumers
-
-Every prompt-side stat lands as a **per-column constant suffix**. The pool
-prompt's anatomy, in cache terms:
+A statistic that goes into a prompt is a constant per column, and it goes last:
 
 ```text
-[shared instruction prefix — byte-identical across all calls]   ← KV blocks cached once
-[exemplars — stable per column (centroid seeding)]              ← cached per column
-[Column constraint: …]  [Most values are 12-48 characters …]    ← constant suffixes, appended last
+[shared instructions, the same bytes in every call]      cached once
+[examples of the column, stable per column]              cached per column
+[column constraint] [Most values are 12-48 characters]   appended last
 ```
 
-[vLLM automatic prefix caching](https://docs.vllm.ai/en/stable/design/prefix_caching/)
-hashes KV blocks and reuses any shared prefix across requests; a suffix
-change never invalidates the prefix, but a prefix change invalidates
-everything after it — hence the append-only rule (ADR 0018's
-byte-identical-prefix discipline, extended to `length_hint`). Pool-size
-lifts stay under `_FREE_TEXT_POOL_MAX=512`: pool build cost is linear in
-target size (batched 32-value array completions), so `exact` improves
-*sizing accuracy*, not cost ceilings.
+[vLLM reuses the work for a shared prefix](https://docs.vllm.ai/en/stable/design/prefix_caching/). A change at the end keeps the cache, and a change at the start loses it ([ADR 0018](../adr/0018-parallel-batched-freetext-pools.md)).
 
-## Appendix — alternatives considered, redrawn
+## Check what ran
 
-Canonical external architectures are *redrawn* here (visual-first rule:
-never hotlink an unattributable image; a redrawn schematic is license-safe
-and palette-consistent).
+| Milestone | Meaning |
+| :-- | :-- |
+| `source_stats_written` | rows stored in `--source_stats_table`, with `sample_rows`, `stats_tier` and `profiler_version` |
+| `source_stats_skipped` | the same sample, tier and profiler version are already stored |
+| `source_stats_exact` | the full-table query ran, with its number of columns |
+| `source_stats_exact_failed` | the query failed; the run continues with the sample tier |
 
-### GReaT — LLM as the joint sampler (rejected for the serving path)
+## Alternatives
 
-[Borisov et al., ICLR 2023](https://arxiv.org/abs/2210.06280): encode each
-row as text, fine-tune, sample rows autoregressively.
+| Method | Why not |
+| :-- | :-- |
+| [GReaT](https://arxiv.org/abs/2210.06280): a fine-tuned LLM writes each row | One model call per row. The 10M-row run took 26 minutes at 6,300 rows per second because it samples on the CPU. `b5_nemo_safe_synthesizer` offers that method as an option ([ADR 0054](../adr/0054-b5-nemo-safe-synthesizer.md)) |
+| [CTGAN](https://arxiv.org/abs/1907.00503): a trained generator for the joint distribution | Needs training per table. The `sdgx` backend of `b2_library` fits it as an option (`sdgx_ctgan`). Both engines use a copula by default (ADR 0048, ADR 0049) |
 
-```mermaid
-flowchart LR
-  classDef gpu  fill:#7a3fd1,color:#fff,stroke:#5a2f9d
-  classDef cpu  fill:#1baf7a,color:#fff,stroke:#127a55
-  classDef data fill:#6b7280,color:#fff,stroke:#4b5563
-  ROW["⚪ row (age=42, city=Paris)"]:::data --> ENC["⚙️ textual encoding<br/>'age is 42, city is Paris'"]:::cpu
-  ENC --> FT["🧠 LLM fine-tune<br/>permuted feature order"]:::gpu
-  FT --> SAMP["🧠 autoregressive sampling<br/>one LLM call PER ROW"]:::gpu
-  SAMP --> DEC["⚙️ parse back to row"]:::cpu
-```
+How `b1_rag` picks the examples of a prompt: [retrieval geometry](https://github.com/albertols/synthetic-llm-dataflow-bigquery/blob/v0.14.0/docs/designs/2026-07-25-rag-retrieval-geometry-roadmap.md).
 
-Captures the full joint distribution — at one GPU call per generated row.
-Our ADR 0013 spine inverts that: the LLM infers *distributions once* (and
-fills bounded free-text pools); the bulk is vectorized CPU sampling. At 10M
-rows / 6.3k rows/s that inversion is the difference between a 26-minute run
-and a GPU-bound one.
-
-### CTGAN — learned joint structure (deferred to `SdgxBackend`)
-
-[Xu et al., NeurIPS 2019](https://arxiv.org/abs/1907.00503): mode-specific
-normalization + conditional generator trained against a WGAN-GP critic.
-
-```mermaid
-flowchart LR
-  classDef gpu  fill:#7a3fd1,color:#fff,stroke:#5a2f9d
-  classDef cpu  fill:#1baf7a,color:#fff,stroke:#127a55
-  classDef data fill:#6b7280,color:#fff,stroke:#4b5563
-  TAB["⚪ table"]:::data --> MSN["⚙️ mode-specific normalization<br/>VGM per continuous column"]:::cpu
-  MSN --> CV["⚪ conditional vector<br/>rare categories oversampled"]:::data
-  CV --> G["🧠 generator"]:::gpu --> D["🧠 critic (WGAN-GP)"]:::gpu
-  D -. gradient .-> G
-```
-
-This is what `sdgx`'s CTGAN-family models do when the B.2 `SdgxBackend` is
-enabled — learned column *dependence* at training cost. The empirical
-backend's decile vectors deliberately stop at marginals: measured, free,
-and deterministic. The dividing line is the null-pattern finding (fig 4) —
-joint *nulls* are cheap to measure, so M1 measures them; joint *values*
-need a model, so they stay with sdgx/M2.
-
-### RAG retrieval geometry (B.1 pool seeding) — owned elsewhere, reused
-
-How B.1 picks the exemplars that seed each pool (centroid top-k cones,
-k-center coverage, prefix rotation) has its own visual doc with four
-concept figures — see
-[`2026-07-25-rag-retrieval-geometry-roadmap.md`](2026-07-25-rag-retrieval-geometry-roadmap.md)
-([retrieval geometry](assets/embedding-geometry-topk.png),
-[centroid vs per-query](assets/centroid-vs-perquery.png)). Reused per the
-concept-figure rule; this doc adds only the prompt-suffix contract above.
-
-## Acceptance criteria (falsifiable, keyed to existing milestones)
-
-1. `--source_stats=sample` run: `source_stats_written` milestone; every row
-   carries `sample_rows`, `stats_tier='sample'`, `profiler_version='2'`.
-2. Same digest re-run: `source_stats_skipped`; bumping `PROFILER_VERSION`
-   re-writes (versioned skip key).
-3. `--source_stats=exact` run: `source_stats_exact` milestone with column
-   count; b1 logs pool targets ≥ sample-tier targets for starved columns.
-4. Exact pass hard-failure (quota, missing table): job continues;
-   `source_stats_exact_failed` at WARNING; rows land as `sample` tier.
-5. B.2 synthetic numeric column vs skewed source: decile overlap beats the
-   pre-ADR-0022 uniform baseline (KS-style check, see
-   [SDMetrics KSComplement](https://docs.sdv.dev/sdmetrics/metrics/quality-metrics/kscomplement)).
-6. No literal source values in stats rows for columns with distinct > 50
-   (privacy gate — [Carlini et al. 2021](https://arxiv.org/abs/2012.07805)).
-
-## Figure provenance
-
-Regenerate: `uv run --no-sync python3 scripts/doc/make_source_stats_figures.py`
-(prints OKLab palette separation on every run — all pairs ≥ the CVD floor).
-Concept figures: seeded, deterministic, parameters in the script's
-`CONCEPT` block; no measured run numbers.
-
-| Figure | File | Claim |
-|---|---|---|
-| 1 | `assets/stats-entropy-skew.png` | distinct can't tell balanced from collapsed; entropy/top1_share can |
-| 2 | `assets/stats-inverse-cdf.png` | uniform-in-range flattens a skewed marginal; 11 deciles preserve it |
-| 3 | `assets/stats-epoch-deciles.png` | decile spacing adapts to burst density |
-| 4 | `assets/stats-null-patterns.png` | independent null draws invent ghost patterns |
-| reused | `assets/sampling-error-dkw.png` | DKW bounds sample fractions (owned by [`2026-07-24-reference-sample-scaling.md`](2026-07-24-reference-sample-scaling.md)) |
-| reused | `assets/embedding-geometry-topk.png` et al. | retrieval geometry (owned by [`2026-07-25-rag-retrieval-geometry-roadmap.md`](2026-07-25-rag-retrieval-geometry-roadmap.md)) |
-| inline | mermaid (house classes) | architecture, flag modes, HLL++, GReaT, CTGAN |
-
-External references: [GReaT](https://arxiv.org/abs/2210.06280) ·
-[CTGAN](https://arxiv.org/abs/1907.00503) ·
-[Shannon 1948](https://ieeexplore.ieee.org/document/6773024) ·
-[Devroye 1986](http://luc.devroye.org/rnbookindex.html) ·
-[HLL++ 2013](https://research.google.com/pubs/archive/40671.pdf) ·
-[Carlini et al. 2021](https://arxiv.org/abs/2012.07805) ·
-[vLLM APC](https://docs.vllm.ai/en/stable/design/prefix_caching/) ·
-[SDMetrics](https://docs.sdv.dev/sdmetrics/metrics/quality-metrics/kscomplement) —
-retrieval date for all URLs: 2026-08-05.
+Code: [`stats/source_stats.py`](../../packages/sdfb-core/src/sdfb_core/stats/source_stats.py), [`io/exact_stats.py`](../../packages/sdfb-beam/src/sdfb_beam/io/exact_stats.py).
+**Full text:** [this page at v0.14.0](https://github.com/albertols/synthetic-llm-dataflow-bigquery/blob/v0.14.0/docs/designs/2026-08-05-source-table-stats.md).

@@ -71,7 +71,26 @@ export const ADRS: Readonly<Record<string, { file: string; title: string }>> = {
     title: "A local Apple Silicon stack: the production client over vllm-metal, BigQuery and GCS emulators",
   },
   "0048": { file: "0048-row-coherent-sampling.md", title: "The columns of a row are drawn together" },
-  "0049": { file: "0049-b2-sdgx-joint-model.md", title: "b2_library fits an sdgx model for how columns go together" },
+  "0049": {
+    file: "0049-b2-sdgx-joint-model.md",
+    title: "b2_library ties a row's columns together with its own copula",
+  },
+  "0050": {
+    file: "0050-llm-requests-sized-and-observable.md",
+    title: "Pool rounds sized from what is missing; server flags",
+  },
+  "0051": {
+    file: "0051-column-routes-on-record.md",
+    title: "A generation records how it produced each column, and the evaluation reads it",
+  },
+  "0054": {
+    file: "0054-b5-nemo-safe-synthesizer.md",
+    title: "b5_nemo_safe_synthesizer: a base model fine-tuned once per table writes the rows",
+  },
+  "0055": {
+    file: "0055-serving-compatibility-registry.md",
+    title: "One compatibility registry decides what a launch serves with",
+  },
 };
 
 export const adrLink = (number: string): ConceptLink | null => {
@@ -360,10 +379,10 @@ const statsConcepts: Concept[] = [
       adr("0022"),
       {
         label: "ADR 0033 D2 — the pool target's distinct count",
-        url: blob("docs/adr/0033-pool-ladder-integrity-at-scale.md", 58),
+        url: blob("docs/adr/0033-pool-ladder-integrity-at-scale.md", 24),
         kind: "adr",
       },
-      code("_pool_target (b1 engine)", "packages/sdfb-core/src/sdfb_core/engines/b1_rag/engine.py", 1746),
+      code("_pool_target (b1 engine)", "packages/sdfb-core/src/sdfb_core/engines/b1_rag/engine.py", 1803),
       P.hurlbert,
       doc("Source-table stats — why two tiers", STATS_DOC),
     ],
@@ -539,7 +558,7 @@ const configConcepts: Concept[] = [
     interpretation: {
       tip: "The scenario shows the LLM service time the measured 1M-row run spent on its pool builds.",
     },
-    links: [adr("0020"), doc("WS5 generation throughput", "docs/designs/2026-07-26-ws5-generation-throughput.md", 40)],
+    links: [adr("0020")],
   },
   {
     id: "config:three-lines",
@@ -551,7 +570,7 @@ const configConcepts: Concept[] = [
       P.pydantic,
       P.pandera,
       P.beamDlq,
-      code("sdfb_beam/pipeline.py", "packages/sdfb-beam/src/sdfb_beam/pipeline.py", 421),
+      code("sdfb_beam/pipeline.py", "packages/sdfb-beam/src/sdfb_beam/pipeline.py", 536),
     ],
   },
   {
@@ -580,7 +599,7 @@ const configConcepts: Concept[] = [
       tip: "An ADR 0038 adjusted table excludes pk.duplicate from both sides of the ratio.",
     },
     links: [
-      code("sdfb_core/validation/summary.py", "packages/sdfb-core/src/sdfb_core/validation/summary.py", 206),
+      code("sdfb_core/validation/summary.py", "packages/sdfb-core/src/sdfb_core/validation/summary.py", 227),
       adr("0038"),
     ],
   },

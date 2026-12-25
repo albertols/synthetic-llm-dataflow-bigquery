@@ -1,0 +1,37 @@
+# Claim: types flow one way, from Python to TypeScript, and CI fails when they
+# differ.
+# Code: gui/packages/contracts/gen.mjs; scripts/gui/export_knobs.py;
+#       scripts/gui/export_golden_fixtures.py
+...@_style
+direction: down
+
+schemas: "Table schemas\nand metric catalogue" {
+  class: [data; with-icon]
+  width: 290
+  icon: ../icons/table.svg
+}
+exporters: "Python exporters\nknobs, rules, test cases" {
+  class: [code; with-icon]
+  width: 310
+  icon: ../icons/settings.svg
+}
+gen: "gen.mjs\nnpm run contracts:sync" {
+  class: [code; with-icon]
+  width: 310
+  icon: ../icons/terminal.svg
+}
+contracts: "packages/contracts\ngenerated types and JSON" {
+  class: [data; with-icon]
+  width: 320
+  icon: ../icons/file.svg
+}
+web: "Browser app\napps/web" {class: code}
+bff: "Backend\napps/server" {class: code}
+mock: "Mock data\npackages/mock" {class: code}
+
+schemas -> gen: "reads" {class: flow}
+exporters -> gen: "JSON" {class: flow}
+gen -> contracts: "writes" {class: flow}
+contracts -> web: "types" {class: flow}
+contracts -> bff: "types, checks" {class: flow}
+contracts -> mock: "types" {class: flow}

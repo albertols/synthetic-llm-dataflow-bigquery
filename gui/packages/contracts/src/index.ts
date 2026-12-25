@@ -12,13 +12,14 @@
  * - `applicability`: a key check with no key declared (the evaluator's "no … declared" reasons).
  * - `record`: ADR 0044 generation record — the snapshot, `buildGenerationRecord` and `configDiff` (zod-free);
  *   ADR 0045's declared tables and batch jobs (`parseDeclaredTables`, `parseBatch`).
+ * - `routes`: ADR 0051 — how the engine produced each column (`derived.generation_plan`), zod-free.
  * - `api`: the BFF's request/response contract; `payloads`: profile payload shapes;
  *   `sourceStats`: the profiler entry; `knobs`, `knobs.schema`: the knob file; `vectors`:
  *   the binary chunk envelope.
  *
  * The web app does NOT import this barrel (it would pull classic zod into the shell):
  * it imports types from `@contracts/<module>` and values only from dependency-free
- * modules (`vectors`, `concept`, `relational`, `adjustments`, `applicability`, `record`, `timestamps`,
+ * modules (`vectors`, `concept`, `relational`, `adjustments`, `applicability`, `record`, `routes`, `timestamps`,
  * `generated/catalogue`, `generated/knobs`, `generated/relationships`, `generated/dlqRules`).
  */
 export * from "./concept";
@@ -34,6 +35,7 @@ export * from "./adjustments";
 export * from "./applicability";
 export * from "./timestamps";
 export * from "./record";
+export * from "./routes";
 export * from "../generated/schemas";
 export { catalogue, catalogueById, catalogueFamilies, catalogueLevels, catalogueVersion } from "../generated/catalogue";
 export type {

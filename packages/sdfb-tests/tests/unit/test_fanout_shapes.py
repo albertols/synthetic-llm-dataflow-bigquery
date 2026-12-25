@@ -12,7 +12,7 @@
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
 """ADR 0037 acceptance on the laptop: one DirectRunner run per multi-parent
-shape (design 2026-09-11 §10).
+shape.
 
 Before ADR 0037 an edge that was neither driving nor implied was a
 `RelationshipError` — the star-schema fact and the true diamond STOPPED the

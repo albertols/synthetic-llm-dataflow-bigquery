@@ -16,7 +16,7 @@
     uv run --no-sync python3 scripts/doc/make_multi_parent_figures.py
 
 Writes docs/designs/assets/multi-parent-candidate-cap.png. ONE claim
-(design `2026-09-11-multi-parent-children.md` §4):
+(ADR 0037):
 
   with the default cap, wrapping starts only where the fan-out per
   shared value exceeds 64 children AND the parent offers more than 64

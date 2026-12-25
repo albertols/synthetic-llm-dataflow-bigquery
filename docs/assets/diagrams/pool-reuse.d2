@@ -1,0 +1,55 @@
+# Claim: retrieval only seeds the pool prompt; the stored pools let the next
+# run skip vLLM, and b2_library uses neither.
+# Code: sdfb_core/engines/b1_rag/engine.py::_build_free_text_pools,
+#       _resolve_stored_pools; sdfb_core/config/salt.py::pool_store_model_key;
+#       engines/b2_library/freetext.py
+...@_style
+grid-columns: 1
+grid-gap: 28
+
+first: "b1_rag, first run of a sample" {
+  class: group
+  grid-rows: 1
+  grid-gap: 74
+  a: "Retrieve\n8 examples" {class: code}
+  b: "Build pools\nonce per column" {
+    class: [vllm; with-icon]
+    width: 225
+    icon: ../icons/vLLM-Logo.png
+  }
+  c: "freetext_pools" {
+    class: [gcp; with-icon]
+    width: 200
+    icon: ../icons/BigQuery-512-color.svg
+  }
+  d: "Sample rows\nNumPy" {class: code}
+  a -> b: "prompt" {class: flow}
+  b -> c: "store" {class: flow}
+  c -> d: "values" {class: flow}
+}
+next: "b1_rag, next run with the same sample, model and settings: vLLM never starts" {
+  class: group
+  grid-rows: 1
+  grid-gap: 74
+  c: "freetext_pools" {
+    class: [gcp; with-icon]
+    width: 200
+    icon: ../icons/BigQuery-512-color.svg
+  }
+  d: "Sample rows\nNumPy" {class: code}
+  c -> d: "values" {class: flow}
+}
+b2: "b2_library, every run" {
+  class: group
+  grid-rows: 1
+  grid-gap: 74
+  a: "First 32\nobserved values" {class: code}
+  b: "Build 32 values\nin each process" {
+    class: [vllm; with-icon]
+    width: 225
+    icon: ../icons/vLLM-Logo.png
+  }
+  d: "Sample rows\nNumPy" {class: code}
+  a -> b: "prompt" {class: flow}
+  b -> d: "values" {class: flow}
+}

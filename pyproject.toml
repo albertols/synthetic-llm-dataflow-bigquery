@@ -49,7 +49,10 @@ override-dependencies = ["numpy>=2.3.3,<2.5.0"]
 
 [tool.uv.workspace]
 members = ["packages/sdfb-core", "packages/sdfb-beam", "packages/sdfb-tests"]
-exclude = ["packages/sdfb-evaluation"]   # standalone project, own lock (ADR 0041)
+exclude = [
+    "packages/sdfb-evaluation",   # standalone project, own lock (ADR 0041)
+    "packages/sdfb-nemo",         # standalone project, own lock (ADR 0054)
+]
 
 [tool.uv.sources]
 sdfb-core = { workspace = true }

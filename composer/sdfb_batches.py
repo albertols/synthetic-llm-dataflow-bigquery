@@ -35,6 +35,12 @@ PyYAML only, what the DAG needs:
     with_file_hardware the file's serving.client_type / gpu /
                        sdk_containers / launcher_machine_type over the
                        params, for the hardware the DAG itself builds
+    with_compatible_gpu  the GPU the launch's model can be served on: the
+                       cheapest one the compatibility registry's mirror
+                       lists for it, when that is not the one asked for
+    check_nemo_base    a b5_nemo_safe_synthesizer launch's base model names
+                       a family NeMo Safe Synthesizer has (sdfb-core's
+                       BASE_FAMILIES, mirrored), before any launch
     plan_batches       the batches of sdfb_core.launch.batches
                        (first-fit-decreasing over whole components)
     planning_inputs    the model file and K the batch launchers will plan
@@ -73,7 +79,10 @@ Parity tests pin `cli_text` to sdfb-core's text of every yaml value, the
 digest to `defaults_digest`, an explicit launch to master's recorded launch
 (packages/sdfb-tests/tests/unit/composer/test_launch_helpers.py), and
 `plan_batches` to sdfb-core's on every committed model and on generated
-forests of up to 120 tables (test_sdfb_batches.py).
+forests of up to 120 tables, and `NEMO_BASE_FAMILIES` to sdfb-core's
+`BASE_FAMILIES` (test_sdfb_batches.py); the compatibility mirror to the
+registry it is generated from, and `with_compatible_gpu` to sdfb-core's
+resolver on every model and GPU (test_compatibility_mirror.py).
 
 The launcher stays authoritative: every batch job plans again from the same
 model and K and stops when its count differs from `batch_count`. The planner
@@ -94,6 +103,7 @@ Design: docs/DESIGN.md §4 Relational generation; §8 Configuration
 # @dataclass look this module up in sys.modules, where a loader from the
 # file (the tests, an exporter) has not put it.
 import hashlib
+import json
 import os
 import re
 from collections.abc import Iterable, Mapping, Sequence
@@ -103,23 +113,24 @@ from typing import Any, Literal
 import yaml
 
 __all__ = [
-    "BUNDLE_GROUP", "BUNDLE_LAUNCH", "BUNDLE_WAIT",
-    "CAPACITY_FIRST_BACKOFF_SECONDS", "DEFAULT_MAX_TABLES_PER_JOB",
-    "FILE_HARDWARE_KEYS", "GENERATION_TASKS", "L4_ACCELERATOR",
-    "MISSING_REASON_COLUMN", "T4_ACCELERATOR", "TERMINAL_TI_STATES",
+    "A100_ACCELERATOR", "BUNDLE_GROUP", "BUNDLE_LAUNCH", "BUNDLE_WAIT",
+    "CAPACITY_FIRST_BACKOFF_SECONDS", "COMPATIBILITY",
+    "DEFAULT_MAX_TABLES_PER_JOB", "FILE_HARDWARE_KEYS", "GENERATION_TASKS",
+    "GPU_PROFILES", "L4_ACCELERATOR", "MISSING_REASON_COLUMN",
+    "NEMO_BASE_FAMILIES", "NEMO_ENGINE", "T4_ACCELERATOR", "TERMINAL_TI_STATES",
     "VERDICT_FAILED_BLOCKER", "VERDICT_FAILED_PREFLIGHT", "VERDICT_NO_ROW",
     "VERDICT_PASSED", "ConfigInput", "Layers", "PlanError", "TablesMode",
     "batch_failure_message", "batch_job_name", "batch_parameters",
     "bundle_failures", "capacity_backoff_seconds", "capacity_reason",
-    "cli_text", "common_parameters", "dag_constants", "decode_object",
-    "evaluation_body", "explicit_body", "failed_tables", "gate_wait_line",
-    "is_capacity_failure", "is_missing_reason_column", "launch_blocker",
-    "launch_environment", "launch_overrides", "launch_plan", "load_layers",
-    "may_launch", "model_slug", "never_started", "parallel_cap",
+    "check_nemo_base", "cli_text", "common_parameters", "dag_constants",
+    "decode_object", "evaluation_body", "explicit_body", "failed_tables",
+    "gate_wait_line", "is_capacity_failure", "is_missing_reason_column",
+    "launch_blocker", "launch_environment", "launch_overrides", "launch_plan",
+    "load_layers", "may_launch", "model_slug", "never_started", "parallel_cap",
     "param_defaults", "parse_config", "plan_banner", "plan_batches",
     "planning_inputs", "ran_work", "relaunch_body", "resolve_tables_mode",
     "table_verdicts", "ti_states", "verdict_banner", "verdicts_query",
-    "whole_model_params", "with_file_hardware"
+    "whole_model_params", "with_compatible_gpu", "with_file_hardware"
 ]
 
 DEFAULT_MAX_TABLES_PER_JOB = 10
@@ -129,11 +140,277 @@ _MODEL_SUFFIXES = (".yaml", ".yml")
 # applies to `enabled:`.
 _BOOL_TRUE = frozenset({"true", "yes", "on", "y", "t", "1"})
 _BOOL_FALSE = frozenset({"false", "no", "off", "n", "f", "0"})
-# The generation DAG's GPU experiments (its `additionalExperiments`).
-L4_ACCELERATOR = (
-    "worker_accelerator=type:nvidia-l4;count:1;install-nvidia-driver")
-T4_ACCELERATOR = ("worker_accelerator=type:nvidia-tesla-t4;count:1;"
-                  "install-nvidia-driver:5xx")
+# The compatibility registry, as far as the DAG needs it (ADR 0055): each
+# GPU profile's machine and accelerator, and for each model family and each
+# staged checkpoint the profiles it runs on, cheapest first, and why not the
+# others. The registry is sdfb-core's
+# (packages/sdfb-core/src/sdfb_core/compatibility/registry.yaml), which the
+# DAG folder cannot import: scripts/composer/sync_compatibility.py --fix
+# writes this block from it, and a test fails when it is stale.
+# >>> compatibility mirror (generated; do not edit)
+_COMPATIBILITY_JSON = """
+{
+ "gpus": {
+  "l4": {
+   "machine_type": "g2-standard-8",
+   "accelerator": "nvidia-l4",
+   "driver": ""
+  },
+  "t4": {
+   "machine_type": "n1-standard-8",
+   "accelerator": "nvidia-tesla-t4",
+   "driver": "5xx"
+  },
+  "a100": {
+   "machine_type": "a2-highgpu-1g",
+   "accelerator": "nvidia-tesla-a100",
+   "driver": ""
+  }
+ },
+ "families": [
+  {
+   "name": "gemma",
+   "match": "gemma",
+   "nemo": false,
+   "gpus": [
+    "l4",
+    "a100"
+   ],
+   "why": {
+    "t4": "dtype"
+   }
+  },
+  {
+   "name": "tinyllama",
+   "match": "tinyllama",
+   "nemo": true,
+   "gpus": [
+    "t4",
+    "l4",
+    "a100"
+   ],
+   "why": {}
+  },
+  {
+   "name": "qwen",
+   "match": "qwen",
+   "nemo": true,
+   "gpus": [
+    "t4",
+    "l4",
+    "a100"
+   ],
+   "why": {}
+  },
+  {
+   "name": "llama32",
+   "match": "llama32",
+   "nemo": true,
+   "gpus": [
+    "t4",
+    "l4",
+    "a100"
+   ],
+   "why": {}
+  },
+  {
+   "name": "smollm2",
+   "match": "smollm2",
+   "nemo": true,
+   "gpus": [
+    "t4",
+    "l4",
+    "a100"
+   ],
+   "why": {}
+  },
+  {
+   "name": "smollm3",
+   "match": "smollm3",
+   "nemo": true,
+   "gpus": [
+    "t4",
+    "l4",
+    "a100"
+   ],
+   "why": {}
+  },
+  {
+   "name": "mistral",
+   "match": "mistral",
+   "nemo": true,
+   "gpus": [
+    "t4",
+    "l4",
+    "a100"
+   ],
+   "why": {}
+  },
+  {
+   "name": "nemotron",
+   "match": "nemotron",
+   "nemo": true,
+   "gpus": [
+    "t4",
+    "l4",
+    "a100"
+   ],
+   "why": {}
+  },
+  {
+   "name": "granite",
+   "match": "granite",
+   "nemo": true,
+   "gpus": [
+    "t4",
+    "l4",
+    "a100"
+   ],
+   "why": {}
+  }
+ ],
+ "models": {
+  "gemma4e4bit": {
+   "name": "gemma4_e4b",
+   "context": 131072,
+   "gpus": [
+    "l4",
+    "a100"
+   ],
+   "why": {
+    "t4": "dtype"
+   }
+  },
+  "qwen34binstruct2507": {
+   "name": "qwen3_4b_instruct_2507",
+   "context": 262144,
+   "gpus": [
+    "t4",
+    "l4",
+    "a100"
+   ],
+   "why": {}
+  },
+  "qwen257binstruct": {
+   "name": "qwen2_5_7b_instruct",
+   "context": 32768,
+   "gpus": [
+    "l4",
+    "a100"
+   ],
+   "why": {
+    "t4": "memory"
+   }
+  },
+  "qwen2515binstruct": {
+   "name": "qwen2_5_1_5b_instruct",
+   "context": 32768,
+   "gpus": [
+    "t4",
+    "l4",
+    "a100"
+   ],
+   "why": {}
+  },
+  "smollm33b": {
+   "name": "smollm3_3b",
+   "context": 65536,
+   "gpus": [
+    "t4",
+    "l4",
+    "a100"
+   ],
+   "why": {}
+  },
+  "smollm217binstruct": {
+   "name": "smollm2_1_7b_instruct",
+   "context": 8192,
+   "gpus": [
+    "t4",
+    "l4",
+    "a100"
+   ],
+   "why": {}
+  },
+  "tinyllama11bchat": {
+   "name": "tinyllama_1_1b_chat",
+   "context": 2048,
+   "gpus": [
+    "t4",
+    "l4",
+    "a100"
+   ],
+   "why": {}
+  },
+  "granite332binstruct": {
+   "name": "granite_3_3_2b_instruct",
+   "context": 131072,
+   "gpus": [
+    "t4",
+    "l4",
+    "a100"
+   ],
+   "why": {}
+  },
+  "llama323binstruct": {
+   "name": "llama32_3b_instruct",
+   "context": 131072,
+   "gpus": [
+    "t4",
+    "l4",
+    "a100"
+   ],
+   "why": {}
+  },
+  "mistral7binstructv03": {
+   "name": "mistral_7b_instruct_v0_3",
+   "context": 32768,
+   "gpus": [
+    "l4",
+    "a100"
+   ],
+   "why": {
+    "t4": "memory"
+   }
+  }
+ }
+}
+"""
+# <<< compatibility mirror
+COMPATIBILITY: dict[str, Any] = json.loads(_COMPATIBILITY_JSON)
+
+
+def _accelerator(gpu: Mapping[str, str]) -> str:
+  """A profile's `worker_accelerator` experiment (the DAG's
+  `additionalExperiments`): one card, its driver installed by Dataflow."""
+  kind, driver = gpu["accelerator"], gpu["driver"]
+  suffix = f":{driver}" if driver else ""
+  return (f"worker_accelerator=type:{kind};count:1;"
+          f"install-nvidia-driver{suffix}")
+
+
+# A GPU profile's worker machine and accelerator experiment. An A100 (40 GB)
+# attaches to an A2 machine only; it is the GPU NeMo Safe Synthesizer's own
+# fine-tuning recipe is written for (ADR 0054).
+GPU_PROFILES: dict[str, tuple[str, str]] = {
+    name: (gpu["machine_type"], _accelerator(gpu))
+    for name, gpu in COMPATIBILITY["gpus"].items()
+}
+L4_ACCELERATOR = GPU_PROFILES["l4"][1]
+T4_ACCELERATOR = GPU_PROFILES["t4"][1]
+A100_ACCELERATOR = GPU_PROFILES["a100"][1]
+# b5_nemo_safe_synthesizer fine-tunes serving.model_uri, and NeMo Safe
+# Synthesizer picks the model's family from the first of these names found in
+# the whole URI (sdfb-core's engine name and BASE_FAMILIES, in their order;
+# a parity test pins both). ADR 0054.
+NEMO_ENGINE = "b5_nemo_safe_synthesizer"
+NEMO_BASE_FAMILIES = tuple(
+    family["match"] for family in COMPATIBILITY["families"] if family["nemo"])
+# Why a model does not run on a GPU profile (the mirror's `why` codes).
+_GPU_PROBLEMS = {
+    "dtype": "it runs in bfloat16 only, which a {gpu} does not accelerate",
+    "memory": "its weights and a minimal context do not fit a {gpu}",
+}
 # The DAG folder's files (deploy workflow 3 copies generator.yaml beside the
 # DAG and fills the overlay's markers).
 GENERATOR_YAML = "generator.yaml"
@@ -387,7 +664,7 @@ def parse_config(config: ConfigInput) -> dict[str, Any]:
 # accepts, None for any non-empty text.
 FILE_HARDWARE_KEYS: dict[str, tuple[str, ...] | None] = {
     "client_type": ("vllm", "fake"),
-    "gpu": ("l4", "t4"),
+    "gpu": tuple(GPU_PROFILES),
     "sdk_containers": ("multi", "single"),
     "launcher_machine_type": None,
 }
@@ -426,6 +703,110 @@ def with_file_hardware(params: Mapping[str, Any],
                       f"{value!r}")
     out[key] = value
   return out
+
+
+def _served_model(config: ConfigInput, layers: Layers) -> str:
+  """The launch's serving.model_uri as the launcher reads it: the config
+  file's, else the overlay's."""
+  model_uri = _file_value(config, "serving", "model_uri")
+  if model_uri is None:
+    model_uri = _overlaid(layers).get("model_uri")
+  return cli_text(model_uri)
+
+
+def _verdicts(model_uri: str) -> tuple[str, Mapping[str, Any]] | None:
+  """What the compatibility mirror holds for ``model_uri``, with a name to
+  call it by: its own entry (found by its path, with case, dashes, dots and
+  slashes ignored; the longest when several are), else its family's (the
+  first whose name is in the path). The bucket of a gs:// URI is left out.
+  None for a model the mirror knows nothing of."""
+  path = (model_uri[len("gs://"):].partition("/")[2]
+          if model_uri.startswith("gs://") else model_uri).lower()
+  key = re.sub(r"[^a-z0-9]", "", path)
+  found = [k for k in COMPATIBILITY["models"] if k in key]
+  if found:
+    entry = COMPATIBILITY["models"][max(found, key=len)]
+    return entry["name"], entry
+  family = next((f for f in COMPATIBILITY["families"] if f["match"] in path),
+                None)
+  if family is None:
+    return None
+  name = family["name"]
+  return f"a {name}-family model", family
+
+
+def with_compatible_gpu(params: Mapping[str, Any], config: ConfigInput,
+                        layers: Layers) -> tuple[dict[str, Any], list[str]]:
+  """`params` with a GPU the launch's model can be served on, and a line
+  for the log when that is not the one asked for (ADR 0055).
+
+  The model is what the launch is about; the machine gives way: a model the
+  compatibility registry knows not to run on the GPU asked for (Gemma on a
+  T4, a 7B model on 16 GB) is launched on the cheapest profile it does run
+  on. The launcher reaches the same decision from the same registry and
+  derives the dtype from it; the DAG decides too because the worker machine
+  and its accelerator are the Flex launch's own, which it builds. A GPU the
+  launch asked for and that works is kept, whatever the default is. A model
+  the registry does not know, and a fake client, are left alone. `params`
+  carry the file's hardware already (`with_file_hardware`)."""
+  out = dict(params)
+  if params.get("client_type") != "vllm":
+    return out, []
+  model_uri = _served_model(config, layers)
+  known = _verdicts(model_uri)
+  asked = cli_text(params.get("gpu"))
+  if known is None or asked in known[1]["gpus"]:
+    return out, []
+  label, verdicts = known
+  why = _GPU_PROBLEMS[verdicts["why"][asked]].format(gpu=asked)
+  if not verdicts["gpus"]:
+    raise PlanError(f"{label} ({model_uri!r}) runs on no GPU profile of "
+                    f"{list(GPU_PROFILES)}: {why}")
+  runs_on = list(verdicts["gpus"])
+  out["gpu"] = runs_on[0]
+  return out, [
+      f"gpu {asked} -> {runs_on[0]} | {label} ({model_uri}): {why}; "
+      f"it runs on {runs_on}"
+  ]
+
+
+def _file_value(config: ConfigInput, section: str, key: str) -> Any:
+  """A config file's section.key, None when the file does not set it."""
+  values = parse_config(config).get(section)
+  if values is None:
+    return None
+  if not isinstance(values, Mapping):
+    raise PlanError(f"config_uri: section {section!r} must be a mapping, got "
+                    f"{values!r}")
+  return values.get(key)
+
+
+def check_nemo_base(params: Mapping[str, Any], config: ConfigInput,
+                    layers: Layers) -> None:
+  """Refuse a b5_nemo_safe_synthesizer launch whose base model names no
+  family NeMo Safe Synthesizer has, before any launch (ADR 0054).
+
+  The launcher refuses it too (sdfb_beam.nemo.launch.check_launch), but only
+  once the Flex launcher has pulled its image. The engine and the model are
+  read as the launcher reads them: the config file's generation.engine and
+  serving.model_uri win over the param and the overlay. A fake client
+  fine-tunes nothing, so its launch is not checked. `params` carry the
+  file's hardware already (`with_file_hardware`)."""
+  engine = _file_value(config, "generation", "engine")
+  if engine is None:
+    engine = params.get("engine", "")
+  if cli_text(engine) != NEMO_ENGINE or params.get("client_type") == "fake":
+    return
+  uri = _served_model(config, layers)
+  if any(name in uri.lower() for name in NEMO_BASE_FAMILIES):
+    return
+  families = ", ".join(NEMO_BASE_FAMILIES)
+  raise PlanError(
+      f"engine={NEMO_ENGINE} fine-tunes serving.model_uri, and NeMo Safe "
+      f"Synthesizer picks the model's family from a name in its path: "
+      f"{uri!r} holds none of {families}. Set serving.model_uri in the "
+      "launch's config_uri file to a base model staged under a path that "
+      "names it (docs/MODEL_LAYOUT.md).")
 
 
 def resolve_tables_mode(params: Mapping[str, object],
@@ -880,19 +1261,20 @@ def launch_environment(params: Mapping[str, Any], *,
   the machines). Each conditional experiment is `upload_graph` when it does
   not apply, as master renders it (Dataflow drops the duplicate)."""
   vllm = params["client_type"] == "vllm"
-  l4 = params["gpu"] == "l4"
+  # A profile the table does not hold is the T4's, as it was when the choice
+  # was l4 or not.
+  gpu_machine, accelerator = GPU_PROFILES.get(params["gpu"], GPU_PROFILES["t4"])
   single = vllm and params["sdk_containers"] == "single"
   experiments = [
       "use_runner_v2",
       "upload_graph",
       "enable_secure_boot",
-      (L4_ACCELERATOR if l4 else T4_ACCELERATOR) if vllm else "upload_graph",
+      accelerator if vllm else "upload_graph",
       "automatically_use_created_reservation" if vllm else "upload_graph",
       "no_use_multiple_sdk_containers" if single else "upload_graph",
       *constants["network_tag_experiments"],
   ]
-  machine = (("g2-standard-8" if l4 else "n1-standard-8")
-             if vllm else "e2-standard-8")
+  machine = gpu_machine if vllm else "e2-standard-8"
   bucket = constants["bucket_path"]
   return {
       "tempLocation": f"gs://{bucket}/temp/",

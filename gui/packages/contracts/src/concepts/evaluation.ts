@@ -12,6 +12,7 @@ const SCHEMAS = `${REPO}/packages/sdfb-evaluation/src/sdfb_evaluation/schemas`;
 const RELATIONSHIPS = `${REPO}/config/relationships/README.md`;
 const CONTRACTS = `${REPO}/gui/docs/DATA_CONTRACTS.md`;
 const ADR_0038 = `${REPO}/docs/adr/0038-measured-conflicts-adjust-the-model.md`;
+const ADR_0051 = `${REPO}/docs/adr/0051-column-routes-on-record.md`;
 
 const catalogueLink = { label: "Metric catalogue (metrics.yaml)", url: CATALOGUE, kind: "code" } as const;
 
@@ -481,6 +482,53 @@ export const concepts = defineConcepts([
       tip: "“Other status” counts rows whose status is newer than this GUI's vocabulary; they are shown as plain text wherever they appear. Every breakdown here adds up to its total.",
     },
     links: [catalogueLink],
+  },
+  {
+    id: "eval:engine-route",
+    title: "Engine route and evaluator kind",
+    purpose:
+      "The engine's route is how the generation produced a column, written into its record before the job (derived.generation_plan); the evaluator's kind is how it scored the column, decided from the source's statistics. A flag marks the two disagreements that change what the scores mean: a column a model wrote, scored as categorical, and a column scored as free text that no model wrote.",
+    interpretation: {
+      tip: "A launch from before ADR 0051, or an engine that does not say, recorded no route: only the kind is shown.",
+    },
+    links: [{ label: "ADR 0051 — column routes on the record", url: ADR_0051, kind: "adr" }],
+  },
+  {
+    id: "eval:sweep",
+    title: "Seed sweep",
+    purpose:
+      "Runs that differ only in their seed: the same engine, generator version, tables, rows requested and generation parameters with the seed removed, read from the registry. Its readings are means with a seed-to-seed standard deviation, and two sweeps differ on a reading only beyond that spread: a Welch interval at 95 % for the comparison as a whole, shared out over the readings judged, with three seeds a side at least.",
+    pitfalls:
+      "A run whose seed is derived stays single, and each run keeps its own config digest (it includes the seed). Two runs that agree by chance are no spread: below three seeds nothing is judged.",
+    links: [
+      {
+        label: "scripts/local/sweeps.py — the rule the GUI ports",
+        url: `${REPO}/scripts/local/sweeps.py`,
+        kind: "code",
+      },
+      {
+        label: "Welch 1947 — the generalization of Student's problem",
+        url: "https://doi.org/10.1093/biomet/34.1-2.28",
+        kind: "paper",
+      },
+    ],
+  },
+  {
+    id: "eval:engines",
+    title: "Engines side by side",
+    purpose:
+      "The latest evaluation of each engine for one set of tables and one row count, per metric family; an evaluation that is a run of a seed sweep stands for its sweep. Engine names come from the registry.",
+    links: [catalogueLink],
+  },
+  {
+    id: "eval:row-rules",
+    title: "Rules within a row",
+    purpose:
+      "Rules the source obeys inside each row — an order between two columns, columns NULL on the same rows, a value that fixes another, a calendar part of a timestamp — discovered on a source sample and counted on the landed rows. A correlation near the source's can hide many rows that break such a rule, which the share broken shows next to the source's own share.",
+    pitfalls:
+      "Catalogue 1.1.0 and later only; a table whose source obeys no rule writes no row, which is not a failure.",
+    links: [{ label: "ADR 0051 — rules within a row as metrics (D3)", url: ADR_0051, kind: "adr" }],
+    level: "pair",
   },
   {
     id: "eval:heatmap",

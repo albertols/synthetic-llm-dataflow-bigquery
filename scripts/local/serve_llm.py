@@ -46,7 +46,7 @@ from sdfb_beam.handlers.vllm_local_client import (
     VLLMLocalModelClient,
     server_environment,
 )
-from sdfb_core.config.model import DEFAULT_CONFIG
+from sdfb_core.config.model import DEFAULT_CONFIG, server_flags
 
 REPO = Path(__file__).resolve().parents[2]
 # Relative to the repository root: the served name is this string, and it is
@@ -54,9 +54,14 @@ REPO = Path(__file__).resolve().parents[2]
 DEFAULT_MODEL = "models/qwen-2.5-7b-instruct/v1"
 
 
-def server_command(model: str, max_model_len: str) -> list[str]:
+def server_command(model: str,
+                   max_model_len: str,
+                   server_args: str = "") -> list[str]:
   """The argv a launch with these settings starts the server with."""
-  client = VLLMLocalModelClient(model_uri=model, max_model_len=max_model_len)
+  client = VLLMLocalModelClient(
+      model_uri=model,
+      max_model_len=max_model_len,
+      server_flags=server_flags(server_args))
   # The inherited hook that builds the argv; a public name would have to be
   # added to the production client too.
   return client._server_command()  # pylint: disable=protected-access
@@ -75,6 +80,12 @@ def main(argv: list[str] | None = None) -> int:
       default=str(DEFAULT_CONFIG.serving.vllm_max_model_len),
       help="context cap, the launch's serving.vllm_max_model_len "
       "(default: %(default)s)")
+  parser.add_argument(
+      "--server_args",
+      default=DEFAULT_CONFIG.serving.vllm_server_args,
+      help="more server flags, the launch's serving.vllm_server_args: "
+      "`flag` or `flag=value` without the dashes, separated by spaces "
+      "(e.g. language-model-only)")
   args = parser.parse_args(sys.argv[1:] if argv is None else argv)
   os.chdir(REPO)
   if not (REPO / args.model / "config.json").is_file():
@@ -83,7 +94,7 @@ def main(argv: list[str] | None = None) -> int:
         "scripts/local/bootstrap_macos.sh --weights",
         file=sys.stderr)
     return 1
-  command = server_command(args.model, args.max_model_len)
+  command = server_command(args.model, args.max_model_len, args.server_args)
   print(" ".join(command), flush=True)
   os.execve(command[0], command, server_environment())
   return 0  # pragma: no cover - execve does not return

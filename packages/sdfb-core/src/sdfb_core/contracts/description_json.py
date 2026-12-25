@@ -18,7 +18,10 @@ object is expected. The scanner walks brace-balanced candidates (string- and
 escape-aware) and returns the first that parses AND carries the marker key.
 A candidate that merely *mentions* the marker but does not parse raises —
 a half-written contract silently dropped is worse than a loud stop
-(2026-08-05 spec, WS-A parsing rule 2).
+(ADR 0024).
+
+Design: docs/DESIGN.md §5 Fidelity
+(ADR 0024).
 """
 
 from __future__ import annotations

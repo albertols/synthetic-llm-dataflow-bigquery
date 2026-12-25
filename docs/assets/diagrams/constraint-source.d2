@@ -1,0 +1,41 @@
+# Claim: a launch reads constraints from the landing table's column
+# descriptions; the source table's descriptions are dropped, and a _ddl.json
+# is read only when the live read of the source table fails.
+# Code: sdfb_beam/cli/run_pipeline.py::resolve_schemas,
+#       _overlay_target_metadata; sdfb_beam/cli/preflight.py
+...@_style
+direction: down
+
+schema: "a_table.schema.json\nTerraform or bq" {
+  class: [data; with-icon]
+  icon: ../icons/file.svg
+}
+ddl: "_ddl.json of a_table\noffline fallback" {
+  class: [data; with-icon]
+  icon: ../icons/file.svg
+}
+landing: "Landing table\ncolumn descriptions" {
+  class: [gcp; with-icon]
+  icon: ../icons/BigQuery-512-color.svg
+}
+source: "Source table\ndescriptions dropped" {
+  class: [gcp; with-icon]
+  icon: ../icons/BigQuery-512-color.svg
+}
+launcher: "Launcher preflight\nparses every constraint" {
+  class: [code; with-icon]
+  icon: ../icons/terminal.svg
+}
+engine: "Engine\nchooses each column's generator" {
+  class: [code; with-icon]
+  icon: ../icons/settings.svg
+}
+
+schema -> landing: "apply" {class: flow}
+landing -> launcher: "constraints" {class: flow}
+source -> launcher: "columns, types, sample rows" {class: flow}
+ddl -> launcher: "if the source read fails" {
+  class: flow
+  style.stroke-dash: 5
+}
+launcher -> engine: "one constraint per column" {class: flow}

@@ -11,7 +11,7 @@
 #  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
-"""Regenerate the parent-driven fan-out concept figure (design 2026-09-10).
+"""Regenerate the parent-driven fan-out concept figure (ADR 0036).
 
     uv run --no-sync python3 scripts/doc/make_fanout_figures.py
 
