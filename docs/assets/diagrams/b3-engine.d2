@@ -1,0 +1,51 @@
+# Claim: b3_diffusion fits one model of whole rows per worker process, then
+# samples and decodes rows in bulk and adds what the model does not hold.
+# Code: sdfb_core/engines/b3_diffusion/engine.py::B3DiffusionEngine.setup,
+#       _fit_row_model, generate_batch; fit.py::fit_model;
+#       encoding.py::TableEncoder
+...@_style
+grid-columns: 2
+grid-gap: 150
+
+setup: "setup(): once per worker process" {
+  class: [code; group]
+  grid-columns: 1
+  grid-gap: 40
+  ref: "Reference rows\nup to about 10,000" {
+    class: [data; small-icon]
+    width: 270
+    icon: ../icons/table.svg
+  }
+  encode: "Encode each row\nas one vector" {class: code; width: 270; height: 64}
+  fit: "Fit the denoiser\n3,000 steps, seeded" {
+    class: [code; small-icon]
+    width: 270
+    icon: ../icons/layers.svg
+  }
+  cal: "Calibrate the decoder\non the model's rows" {class: code; width: 270; height: 64}
+  ref -> encode -> fit -> cal: {class: flow}
+}
+batch: "generate_batch(n): many times" {
+  class: [code; group]
+  grid-columns: 1
+  grid-gap: 40
+  sample: "Sample rows\nDDIM, 50 steps" {
+    class: [code; small-icon]
+    width: 270
+    icon: ../icons/dice.svg
+  }
+  decode: "Decode values\nand NULLs" {class: code; width: 270; height: 64}
+  add: "Add keys, text\nand constants\nb2_library code" {
+    class: [code; small-icon]
+    width: 270
+    height: 84
+    icon: ../icons/key.svg
+  }
+  check: "Validate\nyield every row" {
+    class: [code; small-icon]
+    width: 270
+    icon: ../icons/check.svg
+  }
+  sample -> decode -> add -> check: {class: flow}
+}
+setup -> batch: "model, decoder" {class: flow}

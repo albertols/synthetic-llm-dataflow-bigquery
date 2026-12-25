@@ -9,6 +9,15 @@ Measured numbers behind these releases live in [`docs/releases/`](docs/releases/
 ## [Unreleased]
 
 ### 🚀 Added
+- **`--engine b3_diffusion`: a tabular diffusion model of whole rows** ([ADR 0052](docs/adr/0052-b3-tabular-diffusion-engine.md), [README](packages/sdfb-core/src/sdfb_core/engines/b3_diffusion/README.md)). `b1_rag` and `b2_library` draw from column profiles. This engine fits one model of the row on the reference sample, once per worker process, and emits the values that the model decodes. The method is TabDDPM's, written here on PyTorch alone.
+  - **Inside the model:** numbers, instants, categories, and one NULL flag per block of columns that are NULL together. A string code list that the sample has saturated is a category (`free_text.closed_vocabulary_unseen_mass`, the test of `b1_rag`). Above `max_categories` values, the rest share one slot. A decoded value keeps its column's type, range and scale.
+  - **Outside it, through the machinery of `b2_library`:** keys, FK tuples, a driven child's fan-out columns, free text, shaped identifiers, constants, nested and REPEATED columns. Columns past the encoded-width cap are outside too, and the plan names them.
+  - **The fit is seeded** from the reference digest, the table and the settings. It has a step budget and a time cap. The pool branch fits nothing. Sampling is deterministic DDIM, seeded per batch. The decoder is calibrated on the model's own output, so NULL rates, category shares and numeric marginals follow the sample.
+  - **A row that the record model refuses is not dropped.** The validation stage sends it to the DLQ.
+  - **Every launch surface accepts it:** the launcher, the Composer DAG, the Flex template, `run_local.py` and `loop.py`. It needs PyTorch on the worker (the `embedding` extra, which the GPU image has). Without it, `setup()` fails and says what to install.
+  - Measured on a laptop CPU and on the local loop. **Not yet run on a GPU or on Dataflow.**
+- **A `diffusion` section in `generator.yaml`**: `fit_steps`, `fit_seconds_max`, `batch_rows`, `hidden_width`, `layers`, `sample_steps`, `max_categories`, `max_encoded_width`. They are file keys (`--config_uri`). None shapes a cache key, so stored rows stay valid.
+- **Opt-in pytest marker `torch`** for the tests that fit the `b3_diffusion` model. The default selection needs no PyTorch.
 
 ### 🔧 Changed
 

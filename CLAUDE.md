@@ -6,7 +6,7 @@
 
 Generate fictitious but realistic rows for a BigQuery table, from its DDL and a live reference sample. The pipeline is Apache Beam (Python) on Dataflow with L4 GPU workers. The LLM runs **inside** the DAG: the engine calls a `ModelClient` that owns a vLLM server on the worker. The model gets O(1) calls per run, so this is deliberately **not** `RunInference` (ADR 0014).
 
-Three engines share one interface: `b1_rag` (default), `b2_library`, and the opt-in `b5_nemo_safe_synthesizer`, which fine-tunes the base model once per table in a fit stage (ADR 0054).
+Four engines share one interface: `b1_rag` (default), `b2_library`, `b3_diffusion`, and the opt-in `b5_nemo_safe_synthesizer`. `b3_diffusion` fits a small PyTorch model of whole rows in each worker process (ADR 0052). `b5_nemo_safe_synthesizer` fine-tunes the base model once per table in a fit stage (ADR 0054).
 
 ## Hard constraints — do not violate without explicit user confirmation
 
@@ -25,7 +25,7 @@ Rationale: [ADR 0001](docs/adr/0001-no-managed-gcp-services.md), [0011](docs/adr
 - **Apple Silicon Mac, local stack** (ADR 0047): the pipeline end to end with a **real LLM** and BigQuery/GCS emulators, no GCP. It measures correctness, never L4/T4 throughput. Nothing in `packages/` may import `scripts/local/`. Public data goes into `data/` and is never committed. **Real rows of `housing_es` and `mortgages` never leave `data/`**, not even as an example.
 - **A machine with GCP credentials:** Dataflow launches, BigQuery reads, GPU timing.
 
-Tests: mark GPU or GCP tests `@pytest.mark.gpu` / `@pytest.mark.gcp` (the default run excludes them). Local-stack tests carry `local_llm` and/or `emulator`: skipped unless `-m` names the marker.
+Tests: mark GPU or GCP tests `@pytest.mark.gpu` / `@pytest.mark.gcp` (the default run excludes them). Local-stack tests carry `local_llm` and/or `emulator`: skipped unless `-m` names the marker. So do the tests that fit `b3_diffusion` (`torch`): `uv sync --frozen --all-packages --group dev --extra embedding`, then `uv run pytest -m torch -q`. On macOS, run them apart from the default selection: FAISS and PyTorch in one process can abort.
 
 Machine setup: [`MAC_SETUP_FROM_SCRATCH.md`](MAC_SETUP_FROM_SCRATCH.md).
 
@@ -83,7 +83,7 @@ Python is **Google style, 2-space indent** (yapf `--style yapf`, pylint with `ds
 
 | Package | What it is |
 | :-- | :-- |
-| `packages/sdfb-core/` | no Beam, no GCP, no torch: contracts, codegen, engines, prompts, config, compatibility registry |
+| `packages/sdfb-core/` | no Beam, no GCP, no torch at import (`b3_diffusion` imports it in `setup()`): contracts, codegen, engines, prompts, config, compatibility registry |
 | `packages/sdfb-beam/` | the pipeline, DoFns and `ModelClient`s. Extras: `[gpu]`, `[embedding]`, `[library]`, `[local]` |
 | `packages/sdfb-tests/` | imports both; pytest, hypothesis, DirectRunner fixtures |
 | `packages/sdfb-evaluation/` | **standalone** (own lock, imports none of the above, ADR 0041): a CPU job that scores landed tables → `synthetic_data_quality.evaluation_*` |
@@ -99,6 +99,7 @@ Import direction is **strict**: `sdfb-beam` depends on `sdfb-core`, never the ot
 | a setting or its default | `sdfb_core/config/`: `generator.yaml` holds every value (`config/generator.yaml` links to it), `catalogue.yaml` the prose its comments are rendered from (ADR 0043) |
 | the DAG of the pipeline | `packages/sdfb-beam/src/sdfb_beam/pipeline.py` (`build_pipeline()`), launched by `sdfb_beam/cli/run_pipeline.py` |
 | the generation record, the version | `sdfb_core/record.py`, `sdfb_core/version.py` (ADR 0044) |
+| b3 | `engines/b3_diffusion/` in core: `encoding.py` (NumPy), `model.py` and `fit.py` (PyTorch), `engine.py`; the `diffusion` section of `generator.yaml` |
 | b5 | `engines/b5_nemo_safe_synthesizer/` in core; `sdfb_beam/dofns/adapters.py`, `sdfb_beam/nemo/`; `packages/sdfb-nemo/`; `docker/nemo/Dockerfile` |
 | which GPU, dtype and context a model gets | `sdfb_core/compatibility/registry.yaml` (ADR 0055); then `scripts/composer/sync_compatibility.py --fix` |
 | the Composer DAG | `composer/synthetic_beam_bigquery.py`, with `sdfb_batches.py` (planner mirror) and `sdfb_env.yaml` (overlay) (ADR 0045 D6) |
@@ -141,6 +142,7 @@ Status and open work: [`docs/ROADMAP.md`](docs/ROADMAP.md).
 | What a log line means | [`docs/LOG_MILESTONES.md`](docs/LOG_MILESTONES.md): a new milestone gets a row there |
 | What the untracked GitHub workflows must do | [`docs/DEPLOY_WORKFLOWS.md`](docs/DEPLOY_WORKFLOWS.md) |
 | Moving a deployment to a new release; its open acceptance | [`docs/UPGRADE_ACCEPTANCE.md`](docs/UPGRADE_ACCEPTANCE.md) |
+| What `b3_diffusion` models, what stays outside, how it is fitted and seeded | [ADR 0052](docs/adr/0052-b3-tabular-diffusion-engine.md), its [README](packages/sdfb-core/src/sdfb_core/engines/b3_diffusion/README.md) |
 | Launching `b5_nemo_safe_synthesizer` | [`docs/NEMO_LAUNCH.md`](docs/NEMO_LAUNCH.md); decision [ADR 0054](docs/adr/0054-b5-nemo-safe-synthesizer.md); runtime [`packages/sdfb-nemo/README.md`](packages/sdfb-nemo/README.md) |
 | Declaring PK, FK and identity | [`config/relationships/README.md`](config/relationships/README.md), [ADR 0032](docs/adr/0032-relationships-as-config.md) |
 | Declaring per-column prompt constraints | [`docs/DDL_CONTRACT_GUIDE.md`](docs/DDL_CONTRACT_GUIDE.md) |

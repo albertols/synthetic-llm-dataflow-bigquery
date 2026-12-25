@@ -38,7 +38,7 @@ Code: [`sdfb_beam/pipeline.py::build_pipeline`](../packages/sdfb-beam/src/sdfb_b
 The cost of the model grows with the number of text columns, not with the number
 of rows ([ADR 0013](adr/0013-distribution-estimator-spine.md)).
 
-![b1_rag and b2_library build value pools once per text column and sample every row without the model; b5 fine-tunes once per table and writes every row with the model](assets/diagrams/engines-overview.svg)
+![b1_rag, b2_library and b3_diffusion build value pools once per text column and sample every row without the LLM, b3 from a diffusion model of whole rows; b5 fine-tunes once per table and writes every row with the LLM](assets/diagrams/engines-overview.svg)
 
 All engines implement `GenerationEngine` and reach the model through the
 `ModelClient` Protocol ([ADR 0006](adr/0006-generation-engine-abc.md)). An engine
@@ -49,9 +49,18 @@ Mac, the production client runs against a local server ([ADR 0047](adr/0047-loca
 | :-- | :-- | :-- |
 | `b1_rag` (default) | Finds typical rows in an exact vector index and puts them in the prompt. The index is our own, because the stored text must equal the embedded text byte for byte ([ADR 0017](adr/0017-custom-rag-layer-over-beam-ml-rag.md)). | It embeds only the columns that need it ([ADR 0019](adr/0019-rag-population-scoped-to-consumers.md)). |
 | `b2_library` | Fits a tabular sampler once per worker. | It was built for `sdgx` (CTGAN), but the locked version cannot run. A NumPy sampler does the work (`b2_backend_fallback`). |
+| `b3_diffusion` | Fits one small diffusion model of whole rows on the reference sample, once per worker process, and emits the values it decodes ([ADR 0052](adr/0052-b3-tabular-diffusion-engine.md)). | Keys, FK tuples, fan-out columns, free text, shaped identifiers, constants and nested columns come from the `b2_library` code. It needs PyTorch on the worker (the `embedding` extra). |
 | `b5_nemo_safe_synthesizer` (opt-in) | NVIDIA NeMo Safe Synthesizer fine-tunes the base model once per table with LoRA ([ADR 0054](adr/0054-b5-nemo-safe-synthesizer.md)). | It is the exception to the claim: the model writes every row. Keys still come from the `b2_library` code. |
 
 Each run logs one `generation_plan` line with the strategy of every column.
+
+**What the diffusion model holds.** Each row becomes one vector: numbers, instants
+and categories, and one NULL flag per block of columns that are NULL together. A
+string code list that the sample has saturated counts as a category. The model decides
+where a column is NULL even when the column's value comes from outside it, unless a key
+mechanism writes the column. The fit is seeded from the reference digest, and rows are
+sampled in bulk in a few dozen steps. The settings are the `diffusion` section of
+`generator.yaml`.
 
 **The b5 fit is a stage of the DAG.** An engine is built once per SDK process, so a
 fit in `setup()` would train the same table once per vCPU.
@@ -68,6 +77,7 @@ embeds (default 1,024). The writer and the reader use the same first N rows.
 Code: [`engines/base.py`](../packages/sdfb-core/src/sdfb_core/engines/base.py),
 [`b1_rag/`](../packages/sdfb-core/src/sdfb_core/engines/b1_rag),
 [`b2_library/`](../packages/sdfb-core/src/sdfb_core/engines/b2_library),
+[`b3_diffusion/`](../packages/sdfb-core/src/sdfb_core/engines/b3_diffusion),
 [`b5_nemo_safe_synthesizer/`](../packages/sdfb-core/src/sdfb_core/engines/b5_nemo_safe_synthesizer),
 [`dofns/adapters.py`](../packages/sdfb-beam/src/sdfb_beam/dofns/adapters.py),
 [`packages/sdfb-nemo/`](../packages/sdfb-nemo).
@@ -436,6 +446,7 @@ summarizes the decision and the full record.
 | 0048 | [§5 Fidelity](#5-fidelity-value-pools-and-constraints) | [The columns of a row are drawn together](adr/0048-row-coherent-sampling.md) |
 | 0050 | [§5 Fidelity](#5-fidelity-value-pools-and-constraints) | [What `b1_rag` asks the model is measurable, a pool round is sized from what the pool misses, and the server takes flags from the config](adr/0050-llm-requests-sized-and-observable.md) |
 | 0051 | [§11 Evaluation (sdfb-evaluation)](#11-evaluation-sdfb-evaluation) | [A generation records how it produced each column, and the evaluation reads it](adr/0051-column-routes-on-record.md) |
+| 0052 | [§2 Engines](#2-engines-and-the-llm-as-a-distribution-estimator) | [A tabular diffusion model of whole rows (`b3_diffusion`)](adr/0052-b3-tabular-diffusion-engine.md) |
 | 0054 | [§2 Engines](#2-engines-and-the-llm-as-a-distribution-estimator) | [NeMo Safe Synthesizer fine-tunes a base model once per table, inside the job, and the job's vLLM server writes the rows (`b5_nemo_safe_synthesizer`)](adr/0054-b5-nemo-safe-synthesizer.md) |
 | 0055 | [§3 Serving](#3-serving-a-vllm-server-owned-by-the-engine) | [One compatibility registry decides what a launch serves with: the model stays, and the dtype, the context and the GPU give way](adr/0055-serving-compatibility-registry.md) |
 | 0057 | [§10 Figure provenance](#10-figure-provenance) | [Diagrams are draw.io or D2 with official icons, and documents are short plain English](adr/0057-diagrams-and-plain-english.md) |

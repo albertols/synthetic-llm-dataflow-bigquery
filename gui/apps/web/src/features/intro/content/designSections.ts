@@ -81,7 +81,7 @@ export const DESIGN_SECTIONS: readonly DesignSection[] = [
     visual: {
       kind: "image",
       file: "engines-overview.svg",
-      alt: "b1_rag and b2_library build value pools and sample every row without the model; b5 fine-tunes once per table",
+      alt: "b1_rag, b2_library and b3_diffusion sample every row without the LLM; b5 fine-tunes once per table",
     },
     explore: { label: "Explore the RAG layer", target: { tab: "rag" } },
   },

@@ -35,7 +35,7 @@ Keep it compact, and keep what you explored: options, measurements, dead ends an
 
 ## Index
 
-Read the ADR for which part a later one changed. Numbers 0049, 0052, 0053 and 0056 belong to open pull requests.
+Read the ADR for which part a later one changed. Numbers 0049, 0053 and 0056 belong to open pull requests.
 
 | ADR | Decision | Status |
 | :-- | :-- | :-- |
@@ -89,6 +89,7 @@ Read the ADR for which part a later one changed. Numbers 0049, 0052, 0053 and 00
 | [0048](0048-row-coherent-sampling.md) | The columns of a row are drawn together | Accepted, the default (`row_structure: coupled`) |
 | [0050](0050-llm-requests-sized-and-observable.md) | Requests to the LLM are sized and measurable | Accepted, both settings are defaults. Amended by 0055. |
 | [0051](0051-column-routes-on-record.md) | A run records how it produced each column | Accepted |
+| [0052](0052-b3-tabular-diffusion-engine.md) | `b3_diffusion` fits a tabular diffusion model of whole rows | Proposed, not run on Dataflow |
 | [0054](0054-b5-nemo-safe-synthesizer.md) | `b5_nemo_safe_synthesizer` fine-tunes a model per table | Proposed, amended by 0055 |
 | [0055](0055-serving-compatibility-registry.md) | One registry says what each model can be served with | Proposed |
 | [0057](0057-diagrams-and-plain-english.md) | draw.io and D2 diagrams, and short plain English | Accepted |

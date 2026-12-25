@@ -52,12 +52,16 @@ const REWRITTEN_PROSE: Record<string, Partial<Record<ProseField, string>>> = {
     up: "l4: bfloat16, more VRAM. a100: 40 GB, the GPU fine-tuning is written for.",
     down: "t4: cheaper; float16 only, no Gemma.",
   },
-  // ADR 0054 adds a third engine to the list the purpose names.
+  // ADR 0052 and ADR 0054 each add an engine to the list the purpose names.
   engine: {
     purpose:
       "Which GenerationEngine runs, by its ENGINE_REGISTRY name: b1_rag (retrieval plus bounded LLM pools), " +
-      "b2_library (the sdgx wrapper) or b5_nemo_safe_synthesizer (a base model fine-tuned once per table " +
-      "writes the rows, opt-in; the nemo section).",
+      "b2_library (the sdgx wrapper), b3_diffusion (a tabular diffusion model of whole rows) or " +
+      "b5_nemo_safe_synthesizer (a base model fine-tuned once per table writes the rows, opt-in; the " +
+      "nemo section).",
+    up:
+      "b2_library fits a library model once per worker and keeps more joint structure; numerics interpolate " +
+      "through 11 deciles. b3_diffusion fits its own row model and emits the values it decodes.",
   },
   sdk_containers: {
     purpose: "SDK processes per worker.",
@@ -77,6 +81,9 @@ const REWRITTEN_PROSE: Record<string, Partial<Record<ProseField, string>>> = {
  * Each reads as master's in the snapshot only while it equals the text here.
  */
 const REWRITTEN_TIPS: Record<string, string | undefined> = {
+  // ADR 0052: the engine knob's tip says what b3_diffusion needs.
+  engine:
+    "The engines sit behind one interface, so the pipeline, validation and audit are identical; swap with the flag. b3_diffusion needs PyTorch on the workers (the embedding extra).",
   build_pool_layer: undefined,
   build_rag_layer: undefined,
   // ADR 0054 D14: the key also governs the samples b5 logs of the records it refused.

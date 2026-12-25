@@ -274,6 +274,12 @@ export const ADRS: readonly AdrRef[] = [
     file: "0051-column-routes-on-record.md",
   },
   {
+    number: "0052",
+    section: 2,
+    title: "A tabular diffusion model of whole rows (`b3_diffusion`)",
+    file: "0052-b3-tabular-diffusion-engine.md",
+  },
+  {
     number: "0054",
     section: 2,
     title:

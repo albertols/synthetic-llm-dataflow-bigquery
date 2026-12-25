@@ -621,8 +621,15 @@ default_dag_params = {
         Param(
             default=DEFAULTS["engine"],
             type="string",
-            enum=["b1_rag", "b2_library", "b5_nemo_safe_synthesizer"],
-            description="Generation engine. b5_nemo_safe_synthesizer "
+            enum=[
+                "b1_rag",
+                "b2_library",
+                "b3_diffusion",
+                "b5_nemo_safe_synthesizer",
+            ],
+            description="Generation engine. b3_diffusion fits a tabular "
+            "diffusion model of whole rows once per worker process (ADR "
+            "0052). b5_nemo_safe_synthesizer "
             "fine-tunes the model of the overlay's serving.model_uri once "
             "per table before generating (ADR 0054): its workers run the "
             "NeMo image, and the model's path must name its family "

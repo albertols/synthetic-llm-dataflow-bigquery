@@ -774,7 +774,10 @@ class Slice:
 def engine_effective(evaluation: Mapping[str, Any],
                      backends: Mapping[str, str]) -> str:
   """The engine as it actually generated: ``b2_library`` says which backend
-  only when the operator states it (BigQuery does not record it)."""
+  only when the operator states it (BigQuery does not record it).
+  ``b1_rag`` and ``b3_diffusion`` have one way of generating, so their name
+  is the whole label: a ``b3_diffusion`` run that could not fit its model
+  failed in setup and landed nothing to evaluate."""
   engine = str(evaluation.get("engine") or "unknown")
   if engine in backends:
     return f"{engine}[{backends[engine]}]"

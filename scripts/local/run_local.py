@@ -91,7 +91,7 @@ ONE_WORKER = {"--direct_running_mode": "in_memory", "--direct_num_workers": "1"}
 # the launch's model first (ADR 0054): it needs `packages/sdfb-nemo`'s
 # environment, a --model small enough for this machine, and
 # config/generator.local.nemo.example.yaml (docs/LOCAL_STACK.md).
-ENGINES = ("b1_rag", "b2_library", "b5_nemo_safe_synthesizer")
+ENGINES = ("b1_rag", "b2_library", "b3_diffusion", "b5_nemo_safe_synthesizer")
 
 
 class RunnerRefusedError(SystemExit):

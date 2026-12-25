@@ -18,6 +18,9 @@ new engines (B1RagEngine, B2LibraryEngine, …) to the `engine_class`
 fixture's `params` list as they land in the codebase — that's how the
 contract gate is enforced for all engines.
 
+`B3DiffusionEngine` fits a PyTorch model in `setup()`, so its five carry
+the opt-in `torch` marker: `uv run pytest -m torch -q` (ADR 0052).
+
 Contract (from `.claude/skills/engine-contract.md`):
 
   1. `test_setup_idempotent`        — `setup()` may be called twice safely.
@@ -27,7 +30,7 @@ Contract (from `.claude/skills/engine-contract.md`):
   5. `test_teardown_releases_state` — `generate_batch` after `teardown()` raises.
 
 Design: docs/DESIGN.md §2 Engines; §4 Relational generation
-(ADR 0036, 0054).
+(ADR 0036, 0052, 0054).
 """
 
 # Test module: pytest fixtures and white-box access are intentional.
@@ -35,12 +38,21 @@ Design: docs/DESIGN.md §2 Engines; §4 Relational generation
 
 from __future__ import annotations
 
+import inspect
+
 import pytest
 from sdfb_beam.nemo.fake_trainer import fake_manifest
 from sdfb_core.contracts import GeneratedRecord, TableSchema
-from sdfb_core.engines import GenerationConfig, GenerationContext, ModelClient
+from sdfb_core.engines import (
+    ENGINE_REGISTRY,
+    GenerationConfig,
+    GenerationContext,
+    ModelClient,
+    get_engine,
+)
 from sdfb_core.engines.b1_rag import B1RagEngine
 from sdfb_core.engines.b2_library import B2LibraryEngine
+from sdfb_core.engines.b3_diffusion import B3DiffusionEngine
 from sdfb_core.engines.b5_nemo_safe_synthesizer import B5NemoSafeSynthesizerEngine
 from sdfb_tests.fakes import FakeModelClient, MinimalEngine
 
@@ -70,6 +82,8 @@ class _B5WithAFittedAdapter(B5NemoSafeSynthesizerEngine):
         pytest.param(B1RagEngine, id="B1RagEngine"),
         pytest.param(
             lambda: B2LibraryEngine(use_sdgx=False), id="B2LibraryEngine"),
+        pytest.param(
+            B3DiffusionEngine, id="B3DiffusionEngine", marks=pytest.mark.torch),
         pytest.param(_B5WithAFittedAdapter, id="B5NemoSafeSynthesizerEngine"),
     ],)
 def engine_class(request):
@@ -220,15 +234,27 @@ def test_context_carries_the_fanout_payload():
   assert ctx.fanout is not None and ctx.fanout["driving_cols"] == ["ID"]  # pylint: disable=unsubscriptable-object
 
 
+@pytest.mark.parametrize("name", sorted(ENGINE_REGISTRY))
+def test_every_engine_takes_the_slices_of_a_hot_key(name):
+  """ADR 0036 D7: the pipeline passes `matches=` and `spans=` by name to
+    whichever engine the launch chose."""
+  accepted = inspect.signature(get_engine(name).generate_for_keys).parameters
+  assert {"matches", "spans"} <= set(accepted)
+
+
 def test_both_engines_implement_generate_for_keys():
-  """ADR 0036: a driven child is generated from parent keys; both
-    engines must own the entry point (the base refuses)."""
+  """ADR 0036: a driven child is generated from parent keys; every
+    bundled engine must own the entry point (the base refuses)."""
   from sdfb_core.engines import GenerationEngine, get_engine
   from sdfb_core.engines.b1_rag import B1RagEngine
   from sdfb_core.engines.b2_library import B2LibraryEngine
+  from sdfb_core.engines.b3_diffusion import B3DiffusionEngine
 
   assert B1RagEngine.generate_for_keys is not GenerationEngine.generate_for_keys
   assert B2LibraryEngine.generate_for_keys is not GenerationEngine.generate_for_keys
+  assert (B3DiffusionEngine.generate_for_keys
+          is not GenerationEngine.generate_for_keys)
+  assert get_engine("b3_diffusion") is B3DiffusionEngine
   assert (B5NemoSafeSynthesizerEngine.generate_for_keys
           is not B2LibraryEngine.generate_for_keys)
   assert get_engine("b1_rag") is B1RagEngine

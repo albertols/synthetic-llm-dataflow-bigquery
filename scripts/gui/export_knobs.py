@@ -158,6 +158,8 @@ CHANNELS = (
     ("free_text", "FREE TEXT",
      "The bounded LLM pool ladder for free-text columns."),
     ("rag", "RAG", "Row documents, value chunks, embedders and retrieval."),
+    ("diffusion", "DIFFUSION",
+     "The b3_diffusion row model: its size, its fit and its sampling."),
     ("nemo", "NEMO",
      "b5_nemo_safe_synthesizer: NeMo Safe Synthesizer fine-tunes the base "
      "model once per table and the model server writes the rows."),

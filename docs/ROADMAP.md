@@ -49,6 +49,7 @@ The runs used Qwen on a T4, on a personal project with a cost cap ([ADR 0016](ad
 - **The Dataflow acceptances in the table above.**
 - **A split of CPU and GPU workers** for the generation stage. A launch of 10 million rows used the model for about 9 of its 272 billed GPU minutes (ADR 0033).
 - **Relational models:** schedule tables of one level in parallel, and write a full production-shaped model in `config/relationships/`, which holds examples only.
+- **`b3_diffusion`:** run it on Dataflow, put its column plan on record, and keep it from landing a number that one sample row holds ([ADR 0052](adr/0052-b3-tabular-diffusion-engine.md#acceptance)).
 - **`b5_nemo_safe_synthesizer`:** compare how much its text copies with the text pools, and decide if `b2_library` should keep columns that look like identifiers.
 - **Privacy metrics for small sources.** Below 2 × `reference_rows_limit`, the source has too few rows for a holdout beside the reference sample. The metrics then read `not_evaluated`, with the reason. Deferred on 2026-10-26.
 - **Very small sources.** A launch that lands few rows, but not none, still reads `PASSED`. `row_projection_shortfall` is its only sign.
@@ -77,7 +78,7 @@ The comparison of engines that decides on a library is done on the local stack: 
 - **A second region:** at least `us-central1`, equal to `europe-west3` ([ADR 0004](adr/0004-europe-west3-region.md)).
 - **Quota:** read it before asking for workers, and fail with a clear message. Today, a batch job of a `tables=all` launch that fails for capacity is launched again.
 - **A comparison of `b1_rag` and `b2_library` on Dataflow:** fidelity, cost for 1,000 rows, throughput, and which engine suits which column.
-- **More engines** (`B.3`): diffusion or GAN models, if research supports them.
+- **More engines:** GAN models, if research supports them.
 - **A documentation site** built from `docs/`. The Markdown stays the source.
 
 ## How this page changes

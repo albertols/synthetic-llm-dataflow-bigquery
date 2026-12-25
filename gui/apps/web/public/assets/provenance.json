@@ -31,8 +31,8 @@
     {
       "file": "engines-overview.svg",
       "source": "docs/assets/diagrams/engines-overview.svg",
-      "sha256": "c4fb13cd99dc0aa935117d9dcf821c5096f33a7e32c7fa8cffd68a9f33243bc2",
-      "bytes": 68274,
+      "sha256": "1c708199f49f77f50ad34fecb8d4f269752a87e53b60bb76ff27072c5a028fd8",
+      "bytes": 88730,
       "generator": "docs/assets/diagrams/engines-overview.d2",
       "documentedIn": "docs/DESIGN.md",
       "attribution": "draw.io or D2 diagram that may embed the Apache Beam firefly mascot (© The Apache Software Foundation), the vLLM logo and Google Cloud product icons; see docs/assets/icons/icons.yaml and gui/ATTRIBUTION.md."
