@@ -1,5 +1,9 @@
 # B.2 library engine: what `sdgx` can do here, and the backend options
 
+> **What came of it.** [ADR 0049](../adr/0049-b2-sdgx-joint-model.md) took option C on 2026-12-03, and designed out the five defects of §4 ([readings](2026-12-03-b2-sdgx-backend.md)). On 2026-12-06 it took option B as well: the default backend is the Gaussian copula of `sdfb_core/engines/joint`, and `sdgx`'s CTGAN stays as `sdgx_ctgan`.
+>
+> Rows 7 to 9 of the probe were run on an Apple M6 on 2026-12-03: 7 passes on the CPU, 8 and 9 fail. The object cast alone does not get `Synthesizer.fit` past pandas 3. The text below is the assessment as written. `SdgxBackend._fit_sdgx` and `_reference_frame`, which it reads, no longer exist.
+
 **Status:** ASSESSMENT. No decision is taken and no engine code changes
 with this document. It records why `engine=b2_library` has never fitted
 `sdgx`, what it would take, and three ways forward, as the reference for

@@ -48,7 +48,7 @@ Mac, the production client runs against a local server ([ADR 0047](adr/0047-loca
 | Engine | How it works | Limit |
 | :-- | :-- | :-- |
 | `b1_rag` (default) | Finds typical rows in an exact vector index and puts them in the prompt. The index is our own, because the stored text must equal the embedded text byte for byte ([ADR 0017](adr/0017-custom-rag-layer-over-beam-ml-rag.md)). | It embeds only the columns that need it ([ADR 0019](adr/0019-rag-population-scoped-to-consumers.md)). |
-| `b2_library` | Fits a tabular sampler once per worker. | It was built for `sdgx` (CTGAN), but the locked version cannot run. A NumPy sampler does the work (`b2_backend_fallback`). |
+| `b2_library` | Profiles every column once per worker. A backend then links the columns of a row, and the profiles keep the values ([ADR 0049](adr/0049-b2-sdgx-joint-model.md)). | It has no retrieval. When a backend cannot fit a table, the columns are drawn alone, and `b2_backend_fallback` gives the reason. |
 | `b5_nemo_safe_synthesizer` (opt-in) | NVIDIA NeMo Safe Synthesizer fine-tunes the base model once per table with LoRA ([ADR 0054](adr/0054-b5-nemo-safe-synthesizer.md)). | It is the exception to the claim: the model writes every row. Keys still come from the `b2_library` code. |
 
 Each run logs one `generation_plan` line with the strategy of every column.
@@ -241,9 +241,10 @@ Code: [`engines/candidate_keys.py::CandidateKeyEncoder`](../packages/sdfb-core/s
 *Uniform sampling flattens a skewed column; sampling through its quantiles keeps the shape.*
 
 The method is inverse transform sampling through a piecewise-linear CDF
-([ADR 0022](adr/0022-stats-driven-generation.md)). The engines use a different
-number of points: `b1_rag` uses every value of the sorted sample, and `b2_library`
-uses 11 deciles, as in the figure.
+([ADR 0022](adr/0022-stats-driven-generation.md)). The figure uses 11 deciles, the
+points that the stored profile keeps. Both engines draw through every value of the
+sorted sample, so a shape inside a decile survives too
+([ADR 0049](adr/0049-b2-sdgx-joint-model.md)).
 
 - **Categories** come from the measured frequencies. The engine never invents one
   ([ADR 0025](adr/0025-marginal-fidelity-by-construction.md), refined by
@@ -261,18 +262,20 @@ uses 11 deciles, as in the figure.
   ([ADR 0028](adr/0028-constraint-router-relational-plan.md)). Examples:
   [`DDL_CONTRACT_GUIDE.md`](DDL_CONTRACT_GUIDE.md).
 
-**The columns of a row belong together** on `b1_rag`. `generation.row_structure`
-has two values. Both were compared on the local stack, not yet on Dataflow
-([ADR 0048](adr/0048-row-coherent-sampling.md)):
+**The columns of a row belong together.** Each engine has one key for it. The values
+were compared on the local stack, not yet on Dataflow
+([ADR 0048](adr/0048-row-coherent-sampling.md), [ADR 0049](adr/0049-b2-sdgx-joint-model.md)):
 
-| Value | Effect |
-| :-- | :-- |
-| `coupled` (default) | One Gaussian copula links the columns. The engine computes a column that is a function of others, and NULLs that appear together stay together. |
-| `independent` | Each column is drawn alone. The columns are right, the rows are not. |
+| `b1_rag`: `generation.row_structure` | `b2_library`: `generation.b2_backend` | Effect |
+| :-- | :-- | :-- |
+| `coupled` (default) | `copula` (default) | One Gaussian copula links the columns. The engine computes a column that is a function of others, and NULLs that appear together stay together. |
+| `independent` | `empirical` | Each column is drawn alone. The columns are right, the rows are not. |
+| | `sdgx_ctgan` | The GAN of the open-source `sdgx` links the columns. It computes no column. |
 
 A value from a text pool is still drawn independently of its row.
 
-Code: [`b1_rag/_fidelity.py::ColumnSampler`](../packages/sdfb-core/src/sdfb_core/engines/b1_rag/_fidelity.py),
+Code: [`engines/empirical_cdf.py`](../packages/sdfb-core/src/sdfb_core/engines/empirical_cdf.py),
+[`b1_rag/_fidelity.py::ColumnSampler`](../packages/sdfb-core/src/sdfb_core/engines/b1_rag/_fidelity.py),
 [`engines/joint/`](../packages/sdfb-core/src/sdfb_core/engines/joint/),
 [`stats/source_stats.py`](../packages/sdfb-core/src/sdfb_core/stats/source_stats.py).
 
@@ -434,6 +437,7 @@ summarizes the decision and the full record.
 | 0046 | [§4 Relational generation](#4-relational-generation) | [A driving tuple is a candidate key of its owner](adr/0046-driving-key-candidate-keys.md) |
 | 0047 | [§3 Serving](#3-serving-a-vllm-server-owned-by-the-engine) | [A local Apple Silicon stack: the production client over vllm-metal, BigQuery and GCS emulators](adr/0047-local-macos-inference-and-emulators.md) |
 | 0048 | [§5 Fidelity](#5-fidelity-value-pools-and-constraints) | [The columns of a row are drawn together](adr/0048-row-coherent-sampling.md) |
+| 0049 | [§2 Engines](#2-engines-and-the-llm-as-a-distribution-estimator) | [`b2_library` ties the columns of a row together with its own copula; the profiles keep the values](adr/0049-b2-sdgx-joint-model.md) |
 | 0050 | [§5 Fidelity](#5-fidelity-value-pools-and-constraints) | [What `b1_rag` asks the model is measurable, a pool round is sized from what the pool misses, and the server takes flags from the config](adr/0050-llm-requests-sized-and-observable.md) |
 | 0051 | [§11 Evaluation (sdfb-evaluation)](#11-evaluation-sdfb-evaluation) | [A generation records how it produced each column, and the evaluation reads it](adr/0051-column-routes-on-record.md) |
 | 0054 | [§2 Engines](#2-engines-and-the-llm-as-a-distribution-estimator) | [NeMo Safe Synthesizer fine-tunes a base model once per table, inside the job, and the job's vLLM server writes the rows (`b5_nemo_safe_synthesizer`)](adr/0054-b5-nemo-safe-synthesizer.md) |

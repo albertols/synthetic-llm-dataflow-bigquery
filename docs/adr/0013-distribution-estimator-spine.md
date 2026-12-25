@@ -1,6 +1,7 @@
 # ADR 0013 — Synthesis engines use an LLM-as-distribution-estimator spine, not per-row LLM generation
 
-**Status:** ACCEPTED (2026-05-21). Notes on the `sdgx` fit were added on 2026-11-13 and 2026-11-16.
+**Status:** ACCEPTED (2026-05-21). Notes on the `sdgx` fit were added on 2026-11-13, 2026-11-16 and 2026-12-06.
+**Amended by:** [ADR 0049](0049-b2-sdgx-joint-model.md). A fitted model of `b2_library` decides only how the columns of a row go together.
 **Exception:** `b5_nemo_safe_synthesizer` is opt-in and writes each row with a fine-tuned model ([ADR 0054](0054-b5-nemo-safe-synthesizer.md)).
 **Full text:** [v0.14.0](https://github.com/albertols/synthetic-llm-dataflow-bigquery/blob/v0.14.0/docs/adr/0013-distribution-estimator-spine.md)
 
@@ -22,7 +23,7 @@ The engines must produce about 1M rows per table at low cost, within the ranges 
 | Engine | Distribution model |
 | :-- | :-- |
 | `b1_rag` | Column profiles, with example values retrieved by embedding similarity (FAISS over `bge-small`) |
-| `b2_library` | A fitted library (`sdgx`), or the NumPy empirical backend |
+| `b2_library` | Column profiles. A backend links the columns: its own copula, or `sdgx` ([ADR 0049](0049-b2-sdgx-joint-model.md)) |
 
 ![Each column takes one route: constants, numbers, dates, categories, identifiers and keys need no model, and only free text calls it](../assets/diagrams/column-routes.svg)
 
@@ -41,7 +42,9 @@ The engines must produce about 1M rows per table at low cost, within the ranges 
 
 **Not built: sampling on the GPU.** The L4 is idle while rows are sampled. cuDF and CuPy (Apache 2.0) could use it, as a way to billions of rows. NumPy stays, because its draws are the ones the reproducibility tests pin.
 
-**The `sdgx` fit has never run (found 2026-11-13).** The locked 0.2.0 lacks a connector that the fit needs, and 0.2.1 to 0.2.4 require `numpy<2`. Every run used the NumPy backend. The engine now checks once per process and logs `b2_backend_fallback reason=sdgx_incompatible`. The decision holds without the library: learn once, sample in bulk, use the LLM for text. The [backend assessment](../designs/2026-11-16-b2-library-backend-assessment.md) (2026-11-16) lists the options and decides none.
+**The `sdgx` fit did not run before 2026-12-03 (found 2026-11-13).** The locked 0.2.0 lacked a connector that the fit needs, and 0.2.1 to 0.2.4 require `numpy<2`. Every run used the NumPy backend. The engine checks once per process and logs `b2_backend_fallback reason=sdgx_incompatible`. The decision holds without the library: learn once, sample in bulk, use the LLM for text. The [backend assessment](../designs/2026-11-16-b2-library-backend-assessment.md) (2026-11-16) lists the options and decides none.
+
+**What came of it.** [ADR 0049](0049-b2-sdgx-joint-model.md) made the fit run (2026-12-03), and then made the project's own Gaussian copula the default (2026-12-06). `sdgx`'s CTGAN stays as an option.
 
 ## Related
 

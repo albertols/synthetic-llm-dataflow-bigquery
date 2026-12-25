@@ -15,8 +15,8 @@
 
 The model is specified by ADR 0043.
 
-Design: docs/DESIGN.md §4 Relational generation; §8 Configuration
-(ADR 0043, 0045).
+Design: docs/DESIGN.md §2 Engines; §4 Relational generation; §8 Configuration
+(ADR 0043, 0045, 0049).
 """
 from __future__ import annotations
 
@@ -49,8 +49,10 @@ _MODEL_LAUNCH_IDENTITY = {
 def test_every_master_flag_has_one_field():
   master = set(_PARSER) - {"help"}
   assert set(FLAG_KEYS) | set(IDENTITY_KEYS) == (
-      master | _MODEL_LAUNCH_FLAGS | _MODEL_LAUNCH_IDENTITY)
-  assert len(FLAG_KEYS) == 55
+      master | _MODEL_LAUNCH_FLAGS | _MODEL_LAUNCH_IDENTITY
+      | cp.NEW_FLAG_ATTRS)
+  # 55 + ADR 0049's generation.b2_backend, a flag since 2026-12-06.
+  assert len(FLAG_KEYS) == 56
   assert set(IDENTITY_KEYS) == {"run_id"} | _MODEL_LAUNCH_IDENTITY
 
 

@@ -66,10 +66,10 @@ def _ctx(candidate_keys: list[dict] | None = None) -> GenerationContext:
   )
 
 
-def _engine(name: str, ctx: GenerationContext):
+def _engine(name: str, ctx: GenerationContext, b2_backend: str | None = None):
   engine = (
       B1RagEngine(embedder=HashingEmbedder(
-          dim=64)) if name == "b1_rag" else B2LibraryEngine(use_sdgx=False))
+          dim=64)) if name == "b1_rag" else B2LibraryEngine(backend=b2_backend))
   engine.setup(FakeModelClient(reference_pool=ctx.reference_rows), ctx)
   return engine
 
@@ -118,8 +118,11 @@ def test_both_engines_draw_the_same_discriminator():
 
 @pytest.mark.parametrize("engine_name", ["b1_rag", "b2_library"])
 def test_a_request_without_row_offset_keeps_the_per_column_draw(engine_name):
-  engine = _engine(engine_name, _ctx(_ENTRY))
-  baseline = _engine(engine_name, _ctx())
+  """b2 draws each column on its own here: under its default copula the
+    adopted columns stay out of the model (a launch overwrites them), so the
+    engine with the entry and the one without pair other columns."""
+  engine = _engine(engine_name, _ctx(_ENTRY), b2_backend="empirical")
+  baseline = _engine(engine_name, _ctx(), b2_backend="empirical")
   cfg = GenerationConfig(seed=3, batch_size=500)
   assert [r.R for r in engine.generate_batch(500, cfg)
          ] == [r.R for r in baseline.generate_batch(500, cfg)]

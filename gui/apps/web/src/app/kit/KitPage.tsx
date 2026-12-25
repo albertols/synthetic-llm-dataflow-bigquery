@@ -331,7 +331,7 @@ function ChartEventsDemo() {
 
 const ENGINES = [
   { value: "b1", label: "b1 — RAG", description: "retrieval-augmented engine" },
-  { value: "b2", label: "b2 — library", description: "sdgx library wrapper" },
+  { value: "b2", label: "b2 — library", description: "column profiles and a copula" },
 ];
 const TABLES = ["users", "orders", "order_items", "products"].map((t) => ({ value: t, label: t }));
 
@@ -355,8 +355,8 @@ function FeedbackComponents() {
           The landing table changed while the evaluation ran; results are not comparable.
         </Callout>
         <Callout tone="docs-differ">
-          DESIGN.md describes 11-point deciles; the b1 engine interpolates the full sample. This view shows what the
-          code does.
+          The figure draws an 11-point decile vector; both engines interpolate the full sorted sample. This view shows
+          what the code does.
         </Callout>
       </div>
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">

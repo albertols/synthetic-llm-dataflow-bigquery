@@ -261,6 +261,12 @@ export const ADRS: readonly AdrRef[] = [
     file: "0048-row-coherent-sampling.md",
   },
   {
+    number: "0049",
+    section: 2,
+    title: "`b2_library` ties the columns of a row together with its own copula; the profiles keep the values",
+    file: "0049-b2-sdgx-joint-model.md",
+  },
+  {
     number: "0050",
     section: 5,
     title:

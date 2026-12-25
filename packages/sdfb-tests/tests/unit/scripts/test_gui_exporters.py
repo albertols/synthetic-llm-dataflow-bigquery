@@ -277,10 +277,11 @@ def test_a_flag_the_evaluator_dropped_fails_the_export(knobs_module, tmp_path):
 
 def test_docs_differ_annotations_are_verified_in_code(knobs):
   annotations = {a["id"]: a for a in knobs["annotations"]}
-  assert {
-      "similarity-semantics", "inverse-cdf-resolution", "bge-pooling",
-      "fk-orphan-not-blocker"
-  } <= set(annotations)
+  assert {"similarity-semantics", "bge-pooling",
+          "fk-orphan-not-blocker"} <= set(annotations)
+  # Both engines draw through the whole sorted sample since 2026-12-06
+  # (ADR 0049, revised): the resolution no longer differs.
+  assert "inverse-cdf-resolution" not in annotations
   known = {k["id"] for k in knobs["knobs"]}
   for annotation in annotations.values():
     assert set(annotation["knobs"]) <= known, annotation["id"]
@@ -552,9 +553,10 @@ def test_every_generator_knob_has_a_guide(outputs):
   # 97 + serving.launcher_machine_type (gpu and sdk_containers were knobs)
   # + launch.generator_defaults_digest + ADR 0048's four (row_structure,
   # row_structure_llm, min_value_count, closed_vocabulary_unseen_mass)
-  # + ADR 0050's three (pool_max_sequences, vllm_server_args,
-  # code_max_mean_len) + ADR 0054's nine (the `nemo` section).
-  assert len(ids) == 115
+  # + ADR 0049's generation.b2_backend + ADR 0050's three
+  # (pool_max_sequences, vllm_server_args, code_max_mean_len) + ADR 0054's
+  # nine (the `nemo` section).
+  assert len(ids) == 116
 
 
 def test_knob_values_are_unchanged(knobs_module, outputs):

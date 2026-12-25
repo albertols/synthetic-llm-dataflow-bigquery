@@ -1,0 +1,81 @@
+# Claim: a backend of b2_library decides only how the columns of a row go
+# together; the column profiles decide the values under every backend.
+# Code: sdfb_core/engines/b2_library/engine.py::_make_backend;
+#       copula_backend.py; sdgx_backend.py;
+#       backends.py::EmpiricalBackend.sample_column; engines/joint/derive.py
+...@_style
+grid-columns: 1
+grid-gap: 24
+
+copula: "b2_backend: copula (default)" {
+  class: [code; group]
+  direction: right
+  a: "Gaussian copula\nfitted on the\nreference rows" {
+    class: [code; small-icon]
+    width: 250
+    height: 84
+    icon: ../icons/layers.svg
+  }
+  b: "Column profiles\nrank to value" {
+    class: [code; small-icon]
+    width: 250
+    height: 84
+    icon: ../icons/chart.svg
+  }
+  c: "Computed columns\norders, sums,\ncalendar, labels" {
+    class: [code; small-icon]
+    width: 270
+    height: 84
+    icon: ../icons/settings.svg
+  }
+  a -> b: "linked\nranks" {class: flow}
+  b -> c: "values" {class: flow}
+}
+empirical: "b2_backend: empirical (the way back)" {
+  class: [code; group]
+  direction: right
+  a: "Seeded generator\none column\nat a time" {
+    class: [code; small-icon]
+    width: 250
+    height: 84
+    icon: ../icons/dice.svg
+  }
+  b: "Column profiles\nrank to value" {
+    class: [code; small-icon]
+    width: 250
+    height: 84
+    icon: ../icons/chart.svg
+  }
+  c: "Rows whose columns\nare independent" {
+    class: [data; small-icon]
+    width: 250
+    height: 84
+    icon: ../icons/table.svg
+  }
+  a -> b: "independent\nranks" {class: flow}
+  b -> c: "values" {class: flow}
+}
+ctgan: "b2_backend: sdgx_ctgan (needs the library extra)" {
+  class: [code; group]
+  direction: right
+  a: "CTGAN of sdgx\ntrained per table,\non the CPU" {
+    class: [data; small-icon]
+    width: 250
+    height: 84
+    icon: ../icons/layers.svg
+  }
+  b: "Column profiles\nrank to value" {
+    class: [code; small-icon]
+    width: 250
+    height: 84
+    icon: ../icons/chart.svg
+  }
+  c: "Linked rows,\nno computed column" {
+    class: [data; small-icon]
+    width: 250
+    height: 84
+    icon: ../icons/table.svg
+  }
+  a -> b: "ranks of\nits sample" {class: flow}
+  b -> c: "values" {class: flow}
+}

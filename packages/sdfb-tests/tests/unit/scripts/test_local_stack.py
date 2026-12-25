@@ -573,6 +573,9 @@ def test_compose_pins_its_images_and_binds_loopback_only():
 @pytest.mark.parametrize("name", [
     "config/generator.local.example.yaml",
     "config/generator.local.fixtures.example.yaml",
+    "config/generator.local.sdgx.example.yaml",
+    "config/generator.local.copula.example.yaml",
+    "config/generator.local.empirical.example.yaml",
     "config/generator.local.coupled.example.yaml",
     "config/generator.local.independent.example.yaml"
 ])
@@ -618,6 +621,23 @@ def test_only_the_fixture_config_changes_free_text():
       "free_text_min_mean_len": 10,
       "freetext_expansion": "off"
   }
+
+
+@pytest.mark.parametrize("name,backend", [("sdgx", "sdgx_ctgan"),
+                                          ("copula", "copula"),
+                                          ("empirical", "empirical")])
+def test_a_backend_config_is_the_local_one_with_the_backend_on(name, backend):
+  """One key apart from generator.local.example.yaml: the b2 backend
+    (ADR 0049), pinned in a file so a measured command means what it meant
+    whatever the default is; `empirical` is the way back from the copula."""
+
+  def values(path: str) -> dict:
+    return parse_config_text((_REPO / path).read_text(), source=path)
+
+  plain = values("config/generator.local.example.yaml")
+  backed = values(f"config/generator.local.{name}.example.yaml")
+  assert backed.pop("generation") == {"b2_backend": backend}
+  assert backed == plain
 
 
 def test_the_coupled_config_is_the_local_one_plus_the_row_structure_keys():

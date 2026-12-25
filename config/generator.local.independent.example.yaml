@@ -12,12 +12,13 @@
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
 
-# Generator config for the local stack with every `b1_rag` default that has
-# moved AS IT WAS (ADR 0048 and ADR 0050, revised 2026-12-04): every column
-# drawn on its own, no value floor, no closed code lists, pool rounds of a
-# fixed width. The server flags are not here: they change no row. It is
-# the "before" of every comparison with the defaults, and what the loop's
-# baseline sweeps were measured under:
+# Generator config for the local stack with every default that moved AS IT
+# WAS: b1_rag's row-structure and pool keys (ADR 0048 and ADR 0050, revised
+# 2026-12-04) and b2_library's backend (ADR 0049, revised 2026-12-06). Every
+# column drawn on its own by either engine, no value floor, no closed code
+# lists, pool rounds of a fixed width. The server flags are not here: they
+# change no row. It is the "before" of every comparison with the defaults,
+# and what the loop's baseline sweeps were measured under:
 #
 #   uv run python scripts/local/loop.py sweep --table trips \
 #       --source_dataset nyc_taxi --seeds 5 --fresh \
@@ -50,6 +51,7 @@ io:
 generation:
   row_structure: independent
   min_value_count: 0
+  b2_backend: empirical
 free_text:
   # null is "off" here: the file pins it, the default is 0.01.
   closed_vocabulary_unseen_mass: null

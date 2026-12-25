@@ -174,8 +174,8 @@ Read these and summarise what each engine is *designed* to do (ground
    `profile.py` — `_mix_seed` (None→fixed default), free-text pool bound,
    column-kind thresholds.
 4. `packages/sdfb-core/src/sdfb_core/engines/b2_library/engine.py` +
-   `backends.py` + `freetext.py` — empirical sampling (the sdgx backend does not
-   run today: `b2_backend_fallback`), similarity→temperature, the `_blend_pools`
+   `backends.py` + `freetext.py` — sampling by `generation.b2_backend` (`copula` by default;
+   `b2_backend_fallback` when a fit cannot run), similarity→temperature, the `_blend_pools`
    reference-copy mass, and the LLM-failure fallback to observed exemplars (the
    memorization path, only without `strict_freetext`).
 5. `config/thresholds.yml` — BLOCKER/CRITICAL rules; whether a PK is registered.
@@ -269,7 +269,7 @@ It uses ADC to compute, generically (schema introspected from
   `validation.pydantic_valid`); job-message **phase markers** (launcher →
   workers-ready → cleanup) + dominant fused stage; and **worker-log engine
   milestones**: setup packages, **embedder warm-pull + load time**, **model
-  weights loading**, **vLLM ignition**, **sdgx/CTGAN fit** (absent while `b2_backend_fallback` fires), FAISS load, and the
+  weights loading**, **vLLM ignition**, **b2 fit**, FAISS load, and the
   **generation-stall max seconds** (read it as the longest
   `DoFn.setup()` / bundle-processor-creation stall, NOT a batch stall:
   the probe mines Beam's "Bundle processor … has been creating for at
@@ -277,6 +277,10 @@ It uses ADC to compute, generically (schema introspected from
   on the 2026-08-29 R6 cold run it was `_fetch_identifier_domains`
   paging 944k source values, ADR 0034) — with chronological durations between them,
   plus the worker image package versions (vllm/torch/transformers/faiss/sdgx).
+- **b2 fit** — for every b2 table, unless `generation.b2_backend` is
+  `empirical`: `b2_backend_fitted backend=… seconds=…` per table and process.
+  `b2_backend_fallback reason=…` means that the empirical draws generated the
+  table, whatever was asked.
 - **Batch ledger** — `engine_milestones.batch_ledger` per table: `batches`,
   `reexecuted_batches` (a `keys_digest` or `batch_id` seen under more than
   one `attempt=`), `unfinished_attempts` (a `batch_start` with no

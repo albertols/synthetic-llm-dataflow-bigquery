@@ -39,15 +39,23 @@ numpy, pandas, pyarrow, scipy and scikit-learn), so it never touches the
 workspace's own environment. It prints one markdown table: the evidence
 table of docs/designs/2026-11-16-b2-library-backend-assessment.md.
 
-Each stage is one step of what `SdgxBackend._fit_sdgx`
-(`sdfb_core/engines/b2_library/backends.py`) asks of sdgx, on a seeded toy
-frame (no source data). The last two stages are that method's call sequence
-verbatim; they need torch, so they report SKIP on a machine with no torch
-wheel for Python 3.14 and run on the M4 or a Linux runner.
+Each stage is one step of what the wrapper of that date,
+`SdgxBackend._fit_sdgx`, asked of sdgx through its `Synthesizer`, on a
+seeded toy frame (no source data). The last two stages are that method's
+call sequence verbatim; they need torch, so they report SKIP on a machine
+with no torch wheel for Python 3.14.
 
-`expected` is what the 2026-11-16 run on this repository's laptop observed
-(`?` = not run there). A row whose outcome differs from it is news: sdgx,
-pandas or numpy moved, and the assessment needs a second look.
+That wrapper is gone. ADR 0049's backend
+(`sdfb_core/engines/b2_library/sdgx_backend.py`) fits sdgx's models directly
+over an in-memory frame, which is the route stages 8 and 9 show the
+`Synthesizer` does not offer on pandas 3; its own tests
+(`test_b2_sdgx_backend.py`) are the check that it runs. This probe stays as
+the record of why.
+
+`expected` is what was observed: stages 1 to 6 on 2026-11-16 on this
+repository's laptop, stages 8 and 9 on 2026-12-03 on an Apple M6 (stage 7
+prints the machine's device, so it has no expectation). A row whose outcome
+differs is news: sdgx, pandas or numpy moved.
 """
 
 # The probed library is imported by name, stage by stage, so that a failed
@@ -223,7 +231,7 @@ def stage_fit_object(state) -> str:
   return _fit_and_sample(_strings_as_object(state["frame"]))
 
 
-# (stage, what it asks of sdgx, needs torch, expected on 2026-11-16).
+# (stage, what it asks of sdgx, needs torch, expected: see the docstring).
 STAGES = (
     (stage_imports, "import connector, loader, metadata", False, "ok"),
     (stage_metadata, "infer metadata from the frame", False, "ok"),
@@ -234,8 +242,8 @@ STAGES = (
     (stage_transformer_object, "CTGAN transformer, strings cast to `object`",
      False, "ok"),
     (stage_default_device, "CTGAN's default device here", True, "?"),
-    (stage_fit_str, "`_fit_sdgx` calls as written, then sample", True, "?"),
-    (stage_fit_object, "the same with strings cast to `object`", True, "?"),
+    (stage_fit_str, "`_fit_sdgx` calls as written, then sample", True, "FAIL"),
+    (stage_fit_object, "the same with strings cast to `object`", True, "FAIL"),
 )
 
 
@@ -277,7 +285,7 @@ def main() -> None:
       news += 1
     print(f"| {i} | {label} | {outcome} | {expected} | {detail} |")
   print()
-  print(f"{news} stage(s) differ from the 2026-11-16 expectation.")
+  print(f"{news} stage(s) differ from the recorded expectation.")
 
 
 if __name__ == "__main__":

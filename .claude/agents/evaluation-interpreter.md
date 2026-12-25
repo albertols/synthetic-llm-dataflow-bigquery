@@ -97,8 +97,9 @@ space, with these parts:
 - **A hypothesis the code refutes is a result**, not a failure of the
   report. Say it plainly and early.
 - **Never "b2_library" without its backend**: the bundle labels runs
-  `b2_library[empirical]` or `b2_library[backend unverified]`; a finding on
-  the first says nothing about the sdgx model.
+  `b2_library[copula]`, `b2_library[empirical]`, `b2_library[sdgx_ctgan]` or
+  `b2_library[backend unverified]`; a finding on one says nothing about
+  another.
 
 ## NOT in scope
 

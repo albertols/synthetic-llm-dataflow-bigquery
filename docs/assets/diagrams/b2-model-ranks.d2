@@ -1,0 +1,72 @@
+# Claim: a row of the fitted sdgx model never lands: each cell becomes its
+# rank in the model's own marginal, and the profile turns the rank into a
+# value.
+# Code: sdfb_core/engines/b2_library/sdgx_backend.py::joint_frame,
+#       SdgxBackend.fit, SdgxBackend._uniforms;
+#       backends.py::EmpiricalBackend.sample_column
+...@_style
+grid-columns: 1
+grid-gap: 24
+
+fit: "Once per worker, in setup()" {
+  class: [code; group]
+  direction: right
+  a: "Reference rows" {
+    class: [data; small-icon]
+    width: 215
+    height: 84
+    icon: ../icons/table.svg
+  }
+  b: "Frame\nscores, tokens,\nNULL pattern" {
+    class: [code; small-icon]
+    width: 235
+    height: 84
+    icon: ../icons/layers.svg
+  }
+  c: "sdgx model\nfitted in memory,\non the CPU" {
+    class: [data; small-icon]
+    width: 235
+    height: 84
+    icon: ../icons/settings.svg
+  }
+  d: "Its marginals\nread from\n20,000 draws" {
+    class: [code; small-icon]
+    width: 235
+    height: 84
+    icon: ../icons/chart.svg
+  }
+  a -> b: {class: flow}
+  b -> c: {class: flow}
+  c -> d: {class: flow}
+}
+batch: "Every batch" {
+  class: [code; group]
+  direction: right
+  a: "Model sample\nn rows" {
+    class: [data; small-icon]
+    width: 215
+    height: 84
+    icon: ../icons/dice.svg
+  }
+  b: "Rank of each cell\nin the model's\nmarginal" {
+    class: [code; small-icon]
+    width: 235
+    height: 84
+    icon: ../icons/shuffle.svg
+  }
+  c: "Column profile\nrank to value" {
+    class: [code; small-icon]
+    width: 235
+    height: 84
+    icon: ../icons/chart.svg
+  }
+  d: "n rows with\nvalues of the\nprofiles" {
+    class: [data; small-icon]
+    width: 235
+    height: 84
+    icon: ../icons/table.svg
+  }
+  a -> b: {class: flow}
+  b -> c: {class: flow}
+  c -> d: {class: flow}
+}

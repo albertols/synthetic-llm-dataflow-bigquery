@@ -110,6 +110,7 @@ plain_english:
   - docs/adr/0046-driving-key-candidate-keys.md
   - docs/adr/0047-local-macos-inference-and-emulators.md
   - docs/adr/0048-row-coherent-sampling.md
+  - docs/adr/0049-b2-sdgx-joint-model.md
   - docs/adr/0050-llm-requests-sized-and-observable.md
   - docs/adr/0051-column-routes-on-record.md
   - docs/adr/0054-b5-nemo-safe-synthesizer.md
@@ -121,6 +122,7 @@ plain_english:
   - docs/designs/2026-08-05-source-table-stats.md
   - docs/designs/2026-09-07-generation-throughput-where-time-goes.md
   - docs/designs/2026-12-01-local-llm-server-bakeoff.md
+  - docs/designs/2026-12-03-b2-sdgx-backend.md
   - docs/designs/2026-12-03-local-inner-loop-baseline.md
   - docs/designs/2026-12-03-local-loop-at-scale.md
   - docs/designs/2026-12-03-row-coherent-sampling.md
@@ -137,6 +139,8 @@ plain_english:
   - gui/docs/DATA_CONTRACTS.md
   - gui/docs/UX.md
   - gui/docs/assets/README.md
+  - packages/sdfb-core/src/sdfb_core/engines/b2_library/README.md
+  - packages/sdfb-core/src/sdfb_core/engines/b2_library/SPIKE_LIBRARY_CHOICE.md
   - packages/sdfb-evaluation/GUI.md
   - packages/sdfb-evaluation/README.md
   - packages/sdfb-evaluation/docs/CLI.md
@@ -152,4 +156,3 @@ plain_english:
 mermaid_allowed:
   docs/designs/2026-07-07-evaluation-framework-design.md: 33
   docs/designs/2026-11-16-b2-library-backend-assessment.md: 2
-  packages/sdfb-core/src/sdfb_core/engines/b2_library/README.md: 1

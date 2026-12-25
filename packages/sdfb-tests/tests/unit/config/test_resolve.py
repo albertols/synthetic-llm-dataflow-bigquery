@@ -13,8 +13,8 @@
 #  limitations under the License.
 """File > flag > default, with provenance and named errors (ADR 0043).
 
-Design: docs/DESIGN.md §4 Relational generation; §8 Configuration
-(ADR 0043, 0045).
+Design: docs/DESIGN.md §2 Engines; §4 Relational generation; §8 Configuration
+(ADR 0043, 0045, 0049).
 """
 from __future__ import annotations
 
@@ -108,8 +108,8 @@ def test_namespace_values_cover_every_flag():
   assert values["build_rag_layer"] == "true"
   assert values["vllm_max_model_len"] == "8192"
   # master's 47 + the eight ADR 0045 keys + the three serving launch keys
-  # + the generator defaults digest (Task 5)
-  assert len(values) == 59
+  # + the generator defaults digest (Task 5) + ADR 0049's b2_backend
+  assert len(values) == 60
 
 
 def test_a_file_null_on_a_null_default_leaves_the_key_to_the_flag():

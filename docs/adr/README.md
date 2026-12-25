@@ -35,7 +35,7 @@ Keep it compact, and keep what you explored: options, measurements, dead ends an
 
 ## Index
 
-Read the ADR for which part a later one changed. Numbers 0049, 0052, 0053 and 0056 belong to open pull requests.
+Read the ADR for which part a later one changed. Numbers 0052, 0053 and 0056 belong to open pull requests.
 
 | ADR | Decision | Status |
 | :-- | :-- | :-- |
@@ -87,6 +87,7 @@ Read the ADR for which part a later one changed. Numbers 0049, 0052, 0053 and 00
 | [0046](0046-driving-key-candidate-keys.md) | A key that drives a grandchild must be unique in its table | Accepted |
 | [0047](0047-local-macos-inference-and-emulators.md) | The pipeline on a Mac, with a real LLM and emulators | Accepted, supersedes 0010 |
 | [0048](0048-row-coherent-sampling.md) | The columns of a row are drawn together | Accepted, the default (`row_structure: coupled`) |
+| [0049](0049-b2-sdgx-joint-model.md) | `b2_library` ties the columns of a row together with its own copula | Accepted on the local stack, revised 2026-12-06, not run on Dataflow |
 | [0050](0050-llm-requests-sized-and-observable.md) | Requests to the LLM are sized and measurable | Accepted, both settings are defaults. Amended by 0055. |
 | [0051](0051-column-routes-on-record.md) | A run records how it produced each column | Accepted |
 | [0054](0054-b5-nemo-safe-synthesizer.md) | `b5_nemo_safe_synthesizer` fine-tunes a model per table | Proposed, amended by 0055 |

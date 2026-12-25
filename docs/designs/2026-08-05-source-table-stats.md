@@ -32,7 +32,7 @@ Code: `source_stats.py::_add_value_mix`.
 If `U` is uniform on (0, 1), then `F⁻¹(U)` has the distribution `F` ([Devroye 1986](http://luc.devroye.org/rnbookindex.html), chapter II). `b2_library` stores 11 quantiles, p0 to p100, and interpolates between them in a straight line. `b1_rag` interpolates over all the sorted sample values.
 
 The limit of 11 points is the tail: the mass from p90 to p100 is spread evenly over that range.
-Code: `b2_library/fidelity.py::_decile_points`, `backends.py::_sample_one`.
+Code: `b2_library/fidelity.py::_decile_points`, `backends.py::sample_column`.
 
 ## 3. Deciles of dates
 
@@ -107,7 +107,7 @@ A statistic that goes into a prompt is a constant per column, and it goes last:
 | Method | Why not |
 | :-- | :-- |
 | [GReaT](https://arxiv.org/abs/2210.06280): a fine-tuned LLM writes each row | One model call per row. The 10M-row run took 26 minutes at 6,300 rows per second because it samples on the CPU. `b5_nemo_safe_synthesizer` offers that method as an option ([ADR 0054](../adr/0054-b5-nemo-safe-synthesizer.md)) |
-| [CTGAN](https://arxiv.org/abs/1907.00503): a trained generator for the joint distribution | Needs training per table. The `sdgx` backend of `b2_library` was meant for it and never fits today. `b1_rag` uses a copula instead (ADR 0048) |
+| [CTGAN](https://arxiv.org/abs/1907.00503): a trained generator for the joint distribution | Needs training per table. The `sdgx` backend of `b2_library` fits it as an option (`sdgx_ctgan`). Both engines use a copula by default (ADR 0048, ADR 0049) |
 
 How `b1_rag` picks the examples of a prompt: [retrieval geometry](https://github.com/albertols/synthetic-llm-dataflow-bigquery/blob/v0.14.0/docs/designs/2026-07-25-rag-retrieval-geometry-roadmap.md).
 

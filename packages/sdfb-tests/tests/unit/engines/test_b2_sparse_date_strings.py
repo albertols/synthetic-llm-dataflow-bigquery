@@ -110,7 +110,7 @@ def test_engine_generates_valid_dates_and_keeps_the_null_rate() -> None:
       reference_digest="sparse-date-digest",
       pipeline_run_id="b2-sparse-date-run",
   )
-  engine = B2LibraryEngine(use_sdgx=False)
+  engine = B2LibraryEngine()
   engine.setup(FakeModelClient(responses=rows), ctx)
   records = list(
       engine.generate_batch(20_000, GenerationConfig(seed=7,

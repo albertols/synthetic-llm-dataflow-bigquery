@@ -9,16 +9,29 @@ Measured numbers behind these releases live in [`docs/releases/`](docs/releases/
 ## [Unreleased]
 
 ### 🚀 Added
+- **`b2_library` draws the columns of a row together** ([ADR 0049](docs/adr/0049-b2-sdgx-joint-model.md) and its revision of 2026-12-06; [sdgx's two models measured](docs/designs/2026-12-03-b2-sdgx-backend.md)). `generation.b2_backend` picks what pairs them: `copula` (the default, see **Changed**), the Gaussian copula of `sdfb_core/engines/joint` that `b1_rag` uses, fitted once per worker on the reference rows, NumPy only; `sdgx_ctgan`, the open-source `sdgx`'s CTGAN, fitted in memory, on the CPU and seeded (the `library` extra); `empirical`, each column on its own. The column profiles still decide the values, so marginals, NULL rates, ranges and `similarity` are the same under every backend. Columns that rise and fall together in the source do so in what lands, and columns NULL on the same rows stay NULL together. Under `copula` the columns that are a function of others are computed, not drawn: an instant that follows another, a total and its parts, a calendar part of an instant, a code and its label. When a fit cannot run the table is generated as `empirical` and `b2_backend_fallback` says why. Not run on Dataflow yet.
+- The local stack's config with each backend: [`config/generator.local.copula.example.yaml`](config/generator.local.copula.example.yaml), [`generator.local.empirical.example.yaml`](config/generator.local.empirical.example.yaml) and [`generator.local.sdgx.example.yaml`](config/generator.local.sdgx.example.yaml) (`uv sync … --extra library` installs `sdgx` and torch).
 
 ### 🔧 Changed
+- The `library` extra pins `sdgx==0.2.4` (was `>=0.2.0`, locked at 0.2.0, which could not fit); its `numpy<2` requirement is replaced by one workspace `override-dependencies` entry. No other locked version moves.
+- `generation_plan` reports the backend that sampled each b2 table (`copula`, `empirical`, `sdgx_ctgan`, or `copula_fallback_empirical` / `sdgx_fallback_empirical` when a fit could not run; every b2 run said `sdgx_fallback_empirical` before), and a job at the defaults logs `b2_backend_fallback` only for a table it could not fit. `B2LibraryEngine(use_sdgx=…)` is replaced by `B2LibraryEngine(backend=…)`.
+- The texts that said b2 "keeps more joint structure" (the `generation.engine` catalogue entry, the flex template's `engine` help) now say what it does.
+- **`b2_library` draws numbers and instants through their whole sorted sample**, as `b1_rag` does, instead of interpolating through 11 deciles ([ADR 0049](docs/adr/0049-b2-sdgx-joint-model.md), revised 2026-12-06). Both engines call one module for it, `sdfb_core/engines/empirical_cdf.py`. A spike at zero, a run of round amounts and the top of a long tail now survive, under every `b2_backend`; an instant that fewer than ten sample rows share is moved off itself, so no rare real instant comes back, and one a load job stamped on many rows lands at its share. `similarity` and `temporal_max_age_years_b2` mean what they did. **Every b2 row with a number or an instant changes**, `empirical` included: the parity goldens' `b2_library` scenario is captured again at this change (`sdfb_tests/config_parity.py::RECAPTURED`), and master's golden file is not edited. The GUI's docs-differ note `inverse-cdf-resolution` is retired with it: the engines no longer differ there.
+- **`generation.b2_backend` defaults to `copula`, and is a flag** (`--b2_backend`), a Composer DAG parameter and a Flex Template parameter ([ADR 0049](docs/adr/0049-b2-sdgx-joint-model.md), revised 2026-12-06). A launch without a config file draws the columns of a `b2_library` row together and computes the columns that are functions of others; a table with fewer than 30 reference rows is still drawn as `empirical`, and `b2_backend_fallback reason=nothing_to_couple` says so. Not yet run on Dataflow.
+  - **The way back** is `empirical` on the flag, the DAG parameter, or in a config file: [`config/generator.local.empirical.example.yaml`](config/generator.local.empirical.example.yaml) locally, and [`generator.local.independent.example.yaml`](config/generator.local.independent.example.yaml), the "before" of every comparison with the defaults, now holds it beside b1's three keys.
+  - The key shapes no stored cache, so no pool, chunk or fan-out measurement is built again.
+  - `sdgx_copula` is still accepted, as the deprecated name of `copula` (a `b2_backend_renamed` WARNING once per process); the DAG's trigger form does not offer it. `sdgx_ctgan` is the one sdgx backend.
 
 ### ⚡ Performance
 
 ### 🐛 Fixed
+- **`b2_library` kept a constant column's NULLs off every row.** A column NULL on most rows and one value on the others is profiled as a constant, and the post-hoc clamp (`fidelity.py::enforce_value`) copied that value over the NULLs the draw had placed, so a column NULL on 99.7 % of the source landed NULL on none of the rows. A drawn NULL now stays NULL wherever the column is nullable; a column that is not keeps getting its value. Present on master and in every release with the clamp.
 
 ### 🗑️ Removed
 
 ### 📗 Docs
+- **[ADR 0049](docs/adr/0049-b2-sdgx-joint-model.md) says what `b2_library` does now**: its own copula, the rules of a row, the marginals, the default, the readings on the open datasets, and what is open on Dataflow. The engine's README, its library choice, the design document and the local-stack page follow it, with two new figures.
+- The evaluation and validation prompts read a `b2_library` run by its backend. The default label is `b2_library=copula`, and a fit counts only when its log line exists.
 
 ## [v0.14.1] — 2026-12-25
 

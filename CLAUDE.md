@@ -144,6 +144,7 @@ Status and open work: [`docs/ROADMAP.md`](docs/ROADMAP.md).
 | Launching `b5_nemo_safe_synthesizer` | [`docs/NEMO_LAUNCH.md`](docs/NEMO_LAUNCH.md); decision [ADR 0054](docs/adr/0054-b5-nemo-safe-synthesizer.md); runtime [`packages/sdfb-nemo/README.md`](packages/sdfb-nemo/README.md) |
 | Declaring PK, FK and identity | [`config/relationships/README.md`](config/relationships/README.md), [ADR 0032](docs/adr/0032-relationships-as-config.md) |
 | Declaring per-column prompt constraints | [`docs/DDL_CONTRACT_GUIDE.md`](docs/DDL_CONTRACT_GUIDE.md) |
+| What links the columns of a `b2_library` row (`generation.b2_backend`) | [ADR 0049](docs/adr/0049-b2-sdgx-joint-model.md): `copula` by default, no extra needed; the extra `[library]` (sdgx 0.2.4, torch) is for `sdgx_ctgan` only |
 | Which GPU, dtype and context a model gets, and why a launch was moved | [ADR 0055](docs/adr/0055-serving-compatibility-registry.md). A launch's model is never replaced |
 | What `b1_rag` asks the model, and how requests are sized | [ADR 0050](docs/adr/0050-llm-requests-sized-and-observable.md), measured in [`2026-12-04-llm-requests-b1.md`](docs/designs/2026-12-04-llm-requests-b1.md) |
 | Running on a Mac with a real LLM and no GCP; judging an engine change there | [`docs/LOCAL_STACK.md`](docs/LOCAL_STACK.md) (§8: the loop), [baseline](docs/designs/2026-12-03-local-inner-loop-baseline.md), [a million rows](docs/designs/2026-12-03-local-loop-at-scale.md) |

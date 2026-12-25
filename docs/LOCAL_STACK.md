@@ -415,6 +415,29 @@ uv run python scripts/local/loop.py run --table transactions --source_dataset pa
 
 Seconds and memory per size are in [the scale write-up](designs/2026-12-03-local-loop-at-scale.md).
 
+### `b2_library` backends
+
+![Under each value of b2_backend, a source of ranks feeds the column profiles, which give the values; only the copula also computes columns](assets/diagrams/b2-backends.svg)
+
+`generation.b2_backend` decides what links the columns of a row ([ADR 0049](adr/0049-b2-sdgx-joint-model.md)). `copula` is the default. Set the key with `--b2_backend` or in a config file; a file wins. `sdgx_ctgan` needs the `library` extra (`sdgx` 0.2.4 and torch, about 0.5 GB):
+
+```bash
+uv run python scripts/local/loop.py run --table trips --source_dataset nyc_taxi --engine b2_library --fresh \
+    --config config/generator.local.empirical.example.yaml -- --client_type=fake    # the way back
+uv sync --all-packages --group dev --extra local --extra library
+uv run python scripts/local/loop.py run --table trips --source_dataset nyc_taxi --engine b2_library --fresh \
+    --config config/generator.local.sdgx.example.yaml -- --client_type=fake
+grep -o "name=b2_backend_[a-z]* [^\"]*" runs/local_loop/<RUN>/launch.log    # fitted, or why not
+```
+
+| Log line | Meaning |
+| :-- | :-- |
+| `b2_backend_fitted backend=copula columns=… relations=… seconds=…` | what was fitted |
+| `b2_backend_fallback reason=nothing_to_couple` | too few reference rows, so the run is an `empirical` one |
+| `b2_backend_fallback reason=sdgx_not_installed` | the extra is missing, so the run is an `empirical` one |
+
+`uv sync --group dev` removes the extra again. [The readings per backend](designs/2026-12-03-b2-sdgx-backend.md) come from these scenarios.
+
 ## 9. Tests
 
 ```bash

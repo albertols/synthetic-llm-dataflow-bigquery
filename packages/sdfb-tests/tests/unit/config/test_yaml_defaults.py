@@ -16,7 +16,7 @@
 
 Design: docs/DESIGN.md §2 Engines; §4 Relational generation; §5 Fidelity;
 §8 Configuration
-(ADR 0043, 0045, 0048, 0050, 0054).
+(ADR 0043, 0045, 0048, 0049, 0050, 0054).
 """
 from __future__ import annotations
 
@@ -185,6 +185,9 @@ _DEFAULTS_DIGEST_KEY_LINES = 8
 # launch.max_parallel_jobs' purpose names both of its readers and the
 # Variable over them (ADR 0045, revised 2026-10-31): one line more.
 _MAX_PARALLEL_JOBS_PURPOSE_LINE = 1
+# ADR 0049's generation.b2_backend names three values and what each keeps:
+# blank + 8 comment lines + the value.
+_B2_BACKEND_KEY_LINES = 10
 # ADR 0048's generation.row_structure: blank, three lines of purpose, three
 # of ↑/↓ (two modes, each said in full), the value.
 _ROW_STRUCTURE_KEY_LINES = 8
@@ -223,9 +226,9 @@ _LINE_BUDGET = (
     _DEFAULTS_DIGEST_KEY_LINES + _MAX_PARALLEL_JOBS_PURPOSE_LINE +
     _ROW_STRUCTURE_KEY_LINES + _CLOSED_VOCABULARY_KEY_LINES +
     _ROW_STRUCTURE_LLM_KEY_LINES + _MIN_VALUE_COUNT_KEY_LINES +
-    _POOL_MAX_SEQUENCES_KEY_LINES + _VLLM_SERVER_ARGS_KEY_LINES +
-    _CODE_MAX_MEAN_LEN_KEY_LINES + _NEMO_SECTION_FRAME_LINES +
-    _NEMO_KEYS_LINES + _B5_ENGINE_AND_A100_LINES)
+    _B2_BACKEND_KEY_LINES + _POOL_MAX_SEQUENCES_KEY_LINES +
+    _VLLM_SERVER_ARGS_KEY_LINES + _CODE_MAX_MEAN_LEN_KEY_LINES +
+    _NEMO_SECTION_FRAME_LINES + _NEMO_KEYS_LINES + _B5_ENGINE_AND_A100_LINES)
 
 
 def test_reference_is_compact():

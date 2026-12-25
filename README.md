@@ -63,7 +63,7 @@ uv run pytest -m "not gpu and not gcp" -q
 | Engine | Use it when | Status |
 | :-- | :-- | :-- |
 | `b1_rag` | you want the default: rows whose columns agree with each other | run on Dataflow at 1M and 10M rows |
-| `b2_library` | you want a simpler sampler with no retrieval | run on Dataflow; a NumPy sampler replaces `sdgx` ([why](packages/sdfb-core/src/sdfb_core/engines/b2_library/README.md)) |
+| `b2_library` | you want a simpler sampler with no retrieval; its rows agree too | run on Dataflow before its columns were linked by a copula, not since ([ADR 0049](docs/adr/0049-b2-sdgx-joint-model.md)) |
 | `b5_nemo_safe_synthesizer` | you accept a fine-tuning step, and a model that writes every row | opt-in, run on Dataflow with L4 GPUs ([ADR 0054](docs/adr/0054-b5-nemo-safe-synthesizer.md)) |
 
 How each column gets its values with `b1_rag` and `b2_library`:
@@ -71,7 +71,7 @@ How each column gets its values with `b1_rag` and `b2_library`:
 | Column | Values come from |
 | :-- | :-- |
 | Constant, category, boolean | the frequencies of the sample; never a new category |
-| Number, date, timestamp | the quantiles of the sample, so skew stays |
+| Number, date, timestamp | the whole sorted sample, so skew stays |
 | Identifier, primary key | a hash of the run, the batch and the row; never the source |
 | Free text | a pool that the LLM writes and that rejects values of the source |
 
