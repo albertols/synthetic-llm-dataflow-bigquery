@@ -112,6 +112,7 @@ plain_english:
   - docs/adr/0048-row-coherent-sampling.md
   - docs/adr/0050-llm-requests-sized-and-observable.md
   - docs/adr/0051-column-routes-on-record.md
+  - docs/adr/0053-b4-language-model-row-writer.md
   - docs/adr/0054-b5-nemo-safe-synthesizer.md
   - docs/adr/0055-serving-compatibility-registry.md
   - docs/adr/0057-diagrams-and-plain-english.md
@@ -137,6 +138,7 @@ plain_english:
   - gui/docs/DATA_CONTRACTS.md
   - gui/docs/UX.md
   - gui/docs/assets/README.md
+  - packages/sdfb-core/src/sdfb_core/engines/b4_great/README.md
   - packages/sdfb-evaluation/GUI.md
   - packages/sdfb-evaluation/README.md
   - packages/sdfb-evaluation/docs/CLI.md

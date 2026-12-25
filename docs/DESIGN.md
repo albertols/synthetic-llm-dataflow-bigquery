@@ -38,7 +38,7 @@ Code: [`sdfb_beam/pipeline.py::build_pipeline`](../packages/sdfb-beam/src/sdfb_b
 The cost of the model grows with the number of text columns, not with the number
 of rows ([ADR 0013](adr/0013-distribution-estimator-spine.md)).
 
-![b1_rag and b2_library build value pools once per text column and sample every row without the model; b5 fine-tunes once per table and writes every row with the model](assets/diagrams/engines-overview.svg)
+![b1_rag and b2_library build value pools once per text column and sample every row without the model; b4 and b5 fine-tune a model and write every row with it](assets/diagrams/engines-overview.svg)
 
 All engines implement `GenerationEngine` and reach the model through the
 `ModelClient` Protocol ([ADR 0006](adr/0006-generation-engine-abc.md)). An engine

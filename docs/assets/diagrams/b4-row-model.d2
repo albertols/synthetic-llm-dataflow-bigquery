@@ -1,0 +1,70 @@
+# Claim: the model is fitted once per worker process; every batch then draws
+# sentences, refuses the ones that do not parse, and draws again.
+# Code: sdfb_core/engines/b4_great/engine.py::_fit_row_model, _written,
+#       _sample_rows; b4_great/serialise.py::plan_columns, encode_row,
+#       parse_sentence; b4_great/model.py::RowModel
+...@_style
+direction: down
+
+setup: "1. Setup: once per worker process" {
+  class: group
+  direction: right
+  plan: "Choose the columns\nmax_columns, 0.8 context" {
+    class: [code; small-icon]
+    width: 275
+    icon: ../icons/table.svg
+  }
+  text: "Rows as sentences\norder shuffled" {
+    class: [code; small-icon]
+    width: 230
+    icon: ../icons/text.svg
+  }
+  fit: "Fine-tune\nstep and time cap" {
+    class: [code; small-icon]
+    width: 220
+    icon: ../icons/settings.svg
+  }
+  plan -> text: {class: flow}
+  text -> fit: {class: flow}
+}
+batch: "2. Every batch" {
+  class: group
+  direction: right
+  sample: "Sample sentences\ntemperature 1.0" {
+    class: [code; small-icon]
+    width: 230
+    icon: ../icons/dice.svg
+  }
+  parse: "Parse and check\ntype, domain, range" {
+    class: [code; small-icon]
+    width: 250
+    icon: ../icons/check.svg
+  }
+  rows: "Rows\nfewer if refused" {
+    class: [data; small-icon]
+    width: 210
+    icon: ../icons/table.svg
+  }
+  b2: "b2_library's code\nkeys, text, the rest" {
+    class: [code; small-icon]
+    width: 250
+    icon: ../icons/key.svg
+  }
+  sample -> parse: {class: flow}
+  parse -> sample: "refused: again" {class: wait}
+  parse -> rows: "model's columns" {class: flow}
+  b2 -> rows: "all other columns" {class: flow}
+}
+ref: "Reference rows" {
+  class: [data; small-icon]
+  width: 210
+  icon: ../icons/table.svg
+}
+base: "Base model\nlocal directory" {
+  class: [data; small-icon]
+  width: 210
+  icon: ../icons/file.svg
+}
+ref -> setup.plan: {class: flow}
+base -> setup.fit: "safetensors, offline" {class: flow}
+setup.fit -> batch.sample: "fitted model, in memory" {class: flow}

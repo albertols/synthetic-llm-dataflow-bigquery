@@ -6,7 +6,7 @@
 
 Generate fictitious but realistic rows for a BigQuery table, from its DDL and a live reference sample. The pipeline is Apache Beam (Python) on Dataflow with L4 GPU workers. The LLM runs **inside** the DAG: the engine calls a `ModelClient` that owns a vLLM server on the worker. The model gets O(1) calls per run, so this is deliberately **not** `RunInference` (ADR 0014).
 
-Four engines share one interface: `b1_rag` (default), `b2_library`, the opt-in `b5_nemo_safe_synthesizer`, which fine-tunes the base model once per table in a fit stage (ADR 0054), and `b4_great`, a small fine-tuned model on the **local loop only** (ADR 0053).
+Four engines share one interface: `b1_rag` (default), `b2_library`, `b4_great` and `b5_nemo_safe_synthesizer`. The last two are opt-in and write rows with a fine-tuned model. `b4_great` runs on the **local loop only** (ADR 0053). `b5` fine-tunes the base model once per table in a fit stage (ADR 0054).
 
 ## Hard constraints — do not violate without explicit user confirmation
 

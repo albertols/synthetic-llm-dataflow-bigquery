@@ -22,7 +22,7 @@ export const CITES = {
     excerpt: "BigQuery itself refuses at load time",
   },
   skillLoadNoDlq: { source: ".claude/skills/validation-mode-a.md:44", excerpt: "## The load itself has no DLQ" },
-  designUniqueness: { source: "docs/DESIGN.md:307", excerpt: "4. **Uniqueness.**" },
+  designUniqueness: { source: "docs/DESIGN.md:309", excerpt: "4. **Uniqueness.**" },
   gateRatio: {
     source: "packages/sdfb-core/src/sdfb_core/validation/summary.py:227",
     excerpt: "observed = (blocker_count / total)",

@@ -58,7 +58,7 @@ uv run pytest -m "not gpu and not gcp" -q
 
 ## Choose an engine
 
-![b1_rag and b2_library build value pools once per text column and sample every row without the model; b5 fine-tunes once per table and writes every row with the model](docs/assets/diagrams/engines-overview.svg)
+![b1_rag and b2_library build value pools once per text column and sample every row without the model; b4 and b5 fine-tune a model and write every row with it](docs/assets/diagrams/engines-overview.svg)
 
 | Engine | Use it when | Status |
 | :-- | :-- | :-- |
