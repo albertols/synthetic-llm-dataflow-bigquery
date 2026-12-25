@@ -56,6 +56,9 @@ grep -o 'name=[a-z_]*' worker_logs.jsonl | sort | uniq -c | sort -rn
 | `source_stats_exact_failed` W | The full-table query failed. The run uses the sample's statistics. |
 | `temporal_range_clamped` | The lower end of a date column was moved to ten years ago. |
 | `row_structure_plan` | How the columns of a row are drawn. `fitted=False`: the table has fewer than two columns to couple ([ADR 0048](adr/0048-row-coherent-sampling.md)). |
+| `b3_fit` | `b3_diffusion` fitted its row model: rows, encoded width, steps, seconds, loss, device. As a warning, `stopped=seconds`: the time cap ended the fit, so it depends on the machine ([ADR 0052](adr/0052-b3-tabular-diffusion-engine.md)). |
+| `b3_fit_skipped` | The pool stage built this engine for its text pools only. Nothing was fitted. |
+| `b3_rows_invalid` W | `b3_diffusion` made rows that the record model refuses. They go to the DLQ. |
 | `categorical_value_floor` | Categories shared by fewer than `min_count` source rows were dropped. `source=sample`: only the sample was available. |
 | `numeric_value_floor` | Repeated non-integer amounts were moved one step away from themselves. |
 | `value_floor_skipped` W | The floor would have emptied the column, so it kept every value. |

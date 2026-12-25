@@ -1,0 +1,34 @@
+# Claim: a long string column enters the model as a category only when the
+# sample has seen nearly all its values; with null, no such column does.
+# Code: sdfb_core/engines/b3_diffusion/engine.py::_keep_code_lists;
+#       generator.yaml free_text.closed_vocabulary_unseen_mass
+...@_style
+grid-columns: 1
+grid-gap: 28
+
+on: "closed_vocabulary_unseen_mass: 0.01 (default)" {
+  class: [code; group]
+  direction: right
+  col: "STRING column\nover 50 values" {
+    class: [data; small-icon]
+    width: 205
+    icon: ../icons/text.svg
+  }
+  test: "Rows with a value\nseen once: 1 % or less?" {class: code}
+  cat: "Category in the model\n31 slots and 1 shared" {class: code; width: 230}
+  text: "Text, outside the model\nNULL flag inside" {class: data; width: 230}
+  col -> test: {class: flow}
+  test -> cat: "yes" {class: flow}
+  test -> text: "no" {class: flow}
+}
+off: "closed_vocabulary_unseen_mass: null" {
+  class: [code; group]
+  direction: right
+  col: "STRING column\nover 50 values" {
+    class: [data; small-icon]
+    width: 205
+    icon: ../icons/text.svg
+  }
+  text: "Text, outside the model\nNULL flag inside" {class: data; width: 230}
+  col -> text: "no test" {class: flow}
+}

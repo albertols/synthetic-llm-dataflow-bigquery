@@ -1,0 +1,36 @@
+# Claim: the model decides where a column is NULL, even when the value comes
+# from outside it; only key mechanisms bring their own NULLs.
+# Code: sdfb_core/engines/b3_diffusion/engine.py::_FLAGGED_OUTSIDE, _draw;
+#       encoding.py::TableEncoder.null_masks
+...@_style
+grid-columns: 1
+grid-gap: 24
+
+a: "Numbers, instants, categories" {
+  class: [code; group]
+  direction: right
+  v: "Value: the model" {class: code; width: 270}
+  n: "NULL: the model,\none flag per NULL block" {class: code; width: 270}
+  r: "Row" {class: [data; small-icon]; width: 130; icon: ../icons/table.svg}
+  v -> n -> r: {class: flow}
+}
+b: "Free text, shaped identifiers, constants, nested, over the width cap" {
+  class: [code; group]
+  direction: right
+  v: "Value: b2_library code,\ndrawn without NULLs" {class: code; width: 270}
+  n: "NULL: the model's mask,\nlaid over the value" {class: code; width: 270}
+  r: "Row" {class: [data; small-icon]; width: 130; icon: ../icons/table.svg}
+  v -> n -> r: {class: flow}
+}
+c: "Keys, FK tuples, fan-out columns" {
+  class: group
+  direction: right
+  v: "Value: the key code" {
+    class: [data; small-icon]
+    width: 270
+    icon: ../icons/key.svg
+  }
+  n: "NULL: the key's own" {class: data; width: 270; height: 64}
+  r: "Row" {class: [data; small-icon]; width: 130; icon: ../icons/table.svg}
+  v -> n -> r: {class: flow}
+}
